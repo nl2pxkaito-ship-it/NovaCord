@@ -16,6 +16,8 @@ describe('Nitro billing API client', () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       plan: 'deluxe',
       active: true,
+      free: false,
+      hasStripeCustomer: false,
       currentPeriodEnd: 1_800_000_000,
     })))
     vi.stubGlobal('fetch', fetchMock)
@@ -24,12 +26,34 @@ describe('Nitro billing API client', () => {
     await expect(fetchNitroSubscription()).resolves.toEqual({
       plan: 'deluxe',
       active: true,
+      free: false,
+      hasStripeCustomer: false,
       currentPeriodEnd: 1_800_000_000,
     })
     expect(fetchMock).toHaveBeenCalledWith('https://api.example.com/api/nitro/status', expect.objectContaining({
       method: 'GET',
       headers: { Authorization: 'Bearer firebase-id-token' },
     }))
+  })
+
+  it('accepts a free Owner entitlement and reports whether a paid Stripe account still exists', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      plan: 'perqui',
+      active: true,
+      free: true,
+      hasStripeCustomer: true,
+      currentPeriodEnd: null,
+    }))))
+    const { fetchNitroSubscription } = await import('./nitroBilling')
+
+    await expect(fetchNitroSubscription()).resolves.toEqual({
+      plan: 'perqui',
+      active: true,
+      free: true,
+      hasStripeCustomer: true,
+      currentPeriodEnd: null,
+    })
   })
 
   it('starts checkout only for a valid Stripe checkout URL', async () => {

@@ -1,5 +1,6 @@
 import Stripe from 'stripe'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { hasFreeNitroEntitlement } from './ownerNitro'
 
 type NitroPlan = 'perqui' | 'deluxe' | 'kaitoune'
 
@@ -60,7 +61,7 @@ function getStripe(env: Env): Stripe {
   })
 }
 
-async function authenticatedUid(request: Request, env: Env): Promise<{ uid: string; email?: string }> {
+async function authenticatedUid(request: Request, env: Env): Promise<{ uid: string; idToken: string; email?: string }> {
   const authorization = request.headers.get('Authorization') ?? ''
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : ''
   if (!token) throw new HttpError(401, 'Connecte-toi pour continuer.')
@@ -74,6 +75,7 @@ async function authenticatedUid(request: Request, env: Env): Promise<{ uid: stri
     if (typeof payload.sub !== 'string' || !payload.sub) throw new Error('Missing Firebase user ID.')
     return {
       uid: payload.sub,
+      idToken: token,
       ...(typeof payload.email === 'string' ? { email: payload.email } : {}),
     }
   } catch {
@@ -108,23 +110,27 @@ async function getSubscription(env: Env, uid: string): Promise<SubscriptionRow |
 
 async function getStatus(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET') throw new HttpError(405, 'Méthode non autorisée.')
-  const { uid } = await authenticatedUid(request, env)
+  const { uid, idToken } = await authenticatedUid(request, env)
+  const free = await hasFreeNitroEntitlement(uid, idToken, env.FIREBASE_PROJECT_ID)
   const subscription = await getSubscription(env, uid)
-  const active = Boolean(
+  const paidSubscriptionActive = Boolean(
     subscription?.plan
       && (subscription.status === 'active' || subscription.status === 'trialing')
       && (subscription.current_period_end === null || subscription.current_period_end * 1000 > Date.now()),
   )
+  const active = free || paidSubscriptionActive
   return jsonResponse(request, env, {
-    plan: active ? subscription?.plan ?? null : null,
+    plan: free ? 'perqui' : paidSubscriptionActive ? subscription?.plan ?? null : null,
     active,
-    currentPeriodEnd: active ? subscription?.current_period_end ?? null : null,
+    free,
+    hasStripeCustomer: Boolean(subscription?.stripe_customer_id),
+    currentPeriodEnd: free || !paidSubscriptionActive ? null : subscription?.current_period_end ?? null,
   })
 }
 
 async function createCheckout(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') throw new HttpError(405, 'Méthode non autorisée.')
-  const { uid, email } = await authenticatedUid(request, env)
+  const { uid, idToken, email } = await authenticatedUid(request, env)
   const body: unknown = await request.json().catch(() => null)
   if (typeof body !== 'object' || body === null || !('plan' in body)) {
     throw new HttpError(400, 'Sélectionne une offre Nitro valide.')
@@ -132,6 +138,9 @@ async function createCheckout(request: Request, env: Env): Promise<Response> {
   const plan = body.plan
   if (plan !== 'perqui' && plan !== 'deluxe' && plan !== 'kaitoune') {
     throw new HttpError(400, 'Sélectionne une offre Nitro valide.')
+  }
+  if (await hasFreeNitroEntitlement(uid, idToken, env.FIREBASE_PROJECT_ID)) {
+    throw new HttpError(409, 'Nitro Perqui est offert gratuitement avec le badge Owner.')
   }
 
   const existing = await getSubscription(env, uid)

@@ -4,6 +4,8 @@ export type NitroPlan = 'perqui' | 'deluxe' | 'kaitoune'
 export type NitroSubscriptionStatus = {
   plan: NitroPlan | null
   active: boolean
+  free: boolean
+  hasStripeCustomer: boolean
   currentPeriodEnd: number | null
 }
 
@@ -48,6 +50,8 @@ export async function fetchNitroSubscription(): Promise<NitroSubscriptionStatus>
   if (
     !isRecord(result)
     || typeof result.active !== 'boolean'
+    || typeof result.free !== 'boolean'
+    || typeof result.hasStripeCustomer !== 'boolean'
     || !(result.plan === null || result.plan === 'perqui' || result.plan === 'deluxe' || result.plan === 'kaitoune')
     || !(result.currentPeriodEnd === null || typeof result.currentPeriodEnd === 'number')
   ) {
@@ -56,6 +60,8 @@ export async function fetchNitroSubscription(): Promise<NitroSubscriptionStatus>
   return {
     plan: result.plan,
     active: result.active,
+    free: result.free,
+    hasStripeCustomer: result.hasStripeCustomer,
     currentPeriodEnd: result.currentPeriodEnd,
   }
 }

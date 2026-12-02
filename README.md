@@ -38,6 +38,8 @@ Déploie les règles avec `firebase deploy --only firestore:rules`. Les règles 
 
 Le statut Nitro est vérifié côté serveur et n’est pas accordé à partir du stockage local. Pour activer les paiements :
 
+Le compte propriétaire et tous les comptes détenteurs du badge Owner reçoivent gratuitement l’offre Nitro Perqui. Le Worker vérifie le badge Owner dans Firestore, et bloque la création d’un paiement Stripe pour ces comptes. Si un tel compte possède déjà un client Stripe, il peut encore ouvrir le portail pour résilier un ancien abonnement payant.
+
 1. Crée dans Stripe trois tarifs récurrents mensuels, un par offre. Utilise leurs identifiants `price_...` pour les variables ci-dessous et teste d’abord en mode test.
 2. Crée une base D1 avec `npm run worker:db:create`, puis reporte le `database_id` fourni dans `wrangler.jsonc`. Vérifie que `APP_ORIGIN` y correspond à l’URL exacte du site.
 3. Configure les secrets du Worker avec `npx wrangler secret put STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_NITRO_PERQUI`, `STRIPE_PRICE_NITRO_DELUXE` et `STRIPE_PRICE_NITRO_KAITOUNE`. Pour chacun, exécute la commande `npx wrangler secret put <NOM>` et saisis la valeur dans l’invite; ne place pas ces valeurs dans le dépôt.
