@@ -231,11 +231,10 @@ export async function updateFirebaseUsername(uid: string, input: string): Promis
 }
 
 export function subscribeFirebaseProfileFrames(
-  uid: string,
   onFrames: (frames: FirebaseProfileFrame[]) => void,
   onError: (error: Error) => void,
 ): Unsubscribe {
-  return onSnapshot(collection(getFirebaseFirestore(), 'users', uid, 'profileFrames'), (snapshot) => {
+  return onSnapshot(collection(getFirebaseFirestore(), 'profileFrames'), (snapshot) => {
     try {
       const frames = snapshot.docs.map((frame) => {
         const data = frame.data()
@@ -257,12 +256,12 @@ export function subscribeFirebaseProfileFrames(
   }, onError)
 }
 
-export async function addFirebaseProfileFrame(uid: string, name: string, image: string): Promise<FirebaseProfileFrame> {
+export async function addFirebaseProfileFrame(name: string, image: string): Promise<FirebaseProfileFrame> {
   const cleanName = name.trim().slice(0, 40) || 'Cadre personnalisé'
   if (image.length > 100_000 || !/^data:image\/(?:png|gif);base64,/.test(image)) {
     throw new Error('Le cadre doit être un PNG ou GIF de moins de 70 Ko.')
   }
-  const framesRef = collection(getFirebaseFirestore(), 'users', uid, 'profileFrames')
+  const framesRef = collection(getFirebaseFirestore(), 'profileFrames')
   const currentFrames = await getDocs(query(framesRef, limit(12)))
   if (currentFrames.size >= 12) throw new Error('La bibliothèque est limitée à 12 cadres.')
   const frameRef = await addDoc(framesRef, {
@@ -273,8 +272,8 @@ export async function addFirebaseProfileFrame(uid: string, name: string, image: 
   return { id: frameRef.id, name: cleanName, image }
 }
 
-export async function deleteFirebaseProfileFrame(uid: string, frameId: string): Promise<void> {
-  await deleteDoc(doc(getFirebaseFirestore(), 'users', uid, 'profileFrames', frameId))
+export async function deleteFirebaseProfileFrame(frameId: string): Promise<void> {
+  await deleteDoc(doc(getFirebaseFirestore(), 'profileFrames', frameId))
 }
 
 export async function updateFirebasePublicProfile(

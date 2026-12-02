@@ -206,21 +206,6 @@ service cloud.firestore {
         allow delete: if signedIn() && request.auth.uid == uid;
       }
 
-      match /profileFrames/{frameId} {
-        allow get, list: if signedIn() && request.auth.uid == uid;
-        allow create: if signedIn()
-          && request.auth.uid == uid
-          && request.resource.data.keys().hasOnly(['name', 'image', 'createdAt'])
-          && request.resource.data.name is string
-          && request.resource.data.name.size() >= 1
-          && request.resource.data.name.size() <= 40
-          && request.resource.data.image is string
-          && request.resource.data.image.size() <= 100000
-          && request.resource.data.image.matches('^data:image/(png|gif);base64,.*$')
-          && request.resource.data.createdAt == request.time;
-        allow delete: if signedIn() && request.auth.uid == uid;
-        allow update: if false;
-      }
     }
 
     match /usernames/{usernameLower} {
@@ -238,6 +223,21 @@ service cloud.firestore {
         && getAfter(
           /databases/$(database)/documents/users/$(request.auth.uid)
         ).data.usernameLower != usernameLower;
+      allow update: if false;
+    }
+
+    match /profileFrames/{frameId} {
+      allow get, list: if signedIn();
+      allow create: if isConfiguredBadgeOwner()
+        && request.resource.data.keys().hasOnly(['name', 'image', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 40
+        && request.resource.data.image is string
+        && request.resource.data.image.size() <= 100000
+        && request.resource.data.image.matches('^data:image/(png|gif);base64,.*$')
+        && request.resource.data.createdAt == request.time;
+      allow delete: if isConfiguredBadgeOwner();
       allow update: if false;
     }
 

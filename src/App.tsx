@@ -2621,12 +2621,11 @@ function SettingsView({
   const [adminNotice, setAdminNotice] = useState('')
   const hideFromSearchKey = userStorageKey(profileId, 'hide-profile-from-search')
   const [hideFromSearch, setHideFromSearch] = useState(() => localStorage.getItem(hideFromSearchKey) === 'true')
-  const firebaseUid = authUser.authUid ?? authUser.id
 
-  useEffect(() => subscribeFirebaseProfileFrames(firebaseUid, setProfileFrames, (error) => {
+  useEffect(() => subscribeFirebaseProfileFrames(setProfileFrames, (error) => {
     console.error('Impossible de synchroniser les cadres du profil.', error)
     setProfileFrameError(error.message)
-  }), [firebaseUid])
+  }), [])
 
   useEffect(() => {
     try {
@@ -2753,7 +2752,7 @@ function SettingsView({
         return
       }
       const frameName = file.name.replace(/\.[^.]+$/, '').trim().slice(0, 40) || 'Cadre personnalisé'
-      void addFirebaseProfileFrame(firebaseUid, frameName, image).then((frame) => {
+      void addFirebaseProfileFrame(frameName, image).then((frame) => {
         setProfileFrames((current) => current.some((saved) => saved.id === frame.id) ? current : [frame, ...current])
         activateProfileFrame(frame.image)
       }).catch((error: unknown) => {
@@ -2771,7 +2770,7 @@ function SettingsView({
     setDeletingFrameId(frame.id)
     setProfileFrameError('')
     try {
-      await deleteFirebaseProfileFrame(firebaseUid, frame.id)
+      await deleteFirebaseProfileFrame(frame.id)
       setProfileFrames((current) => current.filter((saved) => saved.id !== frame.id))
       onAppearanceChange((current) => current.avatarOverlay === frame.image
         ? { ...current, avatarOverlay: '' }
@@ -3050,7 +3049,7 @@ function SettingsView({
             </button>
           </div>
           <small className="banner-gif-note">Les GIF d’avatar et les cadres GIF animés sont pris en charge.</small>
-          <div className="profile-frame-library" aria-label="Bibliothèque de cadres personnels">
+          <div className="profile-frame-library" aria-label="Galerie des cadres NovaCord">
             {profileFrames.map((frame) => (
               <div className="profile-frame-library-item" key={frame.id}>
                 <button
@@ -3063,30 +3062,38 @@ function SettingsView({
                   <img src={frame.image} alt="" aria-hidden="true" />
                   <span>{frame.name}</span>
                 </button>
-                <button
-                  type="button"
-                  className="profile-frame-delete"
-                  aria-label={`Supprimer le cadre ${frame.name}`}
-                  title={`Supprimer ${frame.name}`}
-                  disabled={deletingFrameId === frame.id}
-                  onClick={() => void removeProfileFrame(frame)}
-                ><Trash2 size={12} /></button>
+                {isOwner && (
+                  <button
+                    type="button"
+                    className="profile-frame-delete"
+                    aria-label={`Supprimer le cadre ${frame.name}`}
+                    title={`Supprimer ${frame.name}`}
+                    disabled={deletingFrameId === frame.id}
+                    onClick={() => void removeProfileFrame(frame)}
+                  ><Trash2 size={12} /></button>
+                )}
               </div>
             ))}
-            <label className="profile-frame-upload" title="Ajouter un cadre PNG ou GIF">
-              <Upload size={17} /><small>{profileFrameSaving ? 'Importation…' : 'Ajouter un cadre'}</small>
-              <input
-                type="file"
-                accept="image/png,image/gif"
-                disabled={profileFrameSaving}
-                onChange={(event) => {
-                  void loadProfileFrame(event.currentTarget.files?.[0])
-                  event.currentTarget.value = ''
-                }}
-              />
-            </label>
+            {isOwner && (
+              <label className="profile-frame-upload" title="Ajouter un cadre PNG ou GIF pour toute la communauté">
+                <Upload size={17} /><small>{profileFrameSaving ? 'Importation…' : 'Ajouter pour tous'}</small>
+                <input
+                  type="file"
+                  accept="image/png,image/gif"
+                  disabled={profileFrameSaving}
+                  onChange={(event) => {
+                    void loadProfileFrame(event.currentTarget.files?.[0])
+                    event.currentTarget.value = ''
+                  }}
+                />
+              </label>
+            )}
           </div>
-          {profileFrames.length === 0 && <small className="banner-gif-note">Tes cadres importés seront conservés ici pour les prochaines fois.</small>}
+          {profileFrames.length === 0 && (
+            <small className="banner-gif-note">
+              {isOwner ? 'Ajoute ici tes cadres pour les proposer à tous les membres.' : 'Aucun cadre personnalisé n’a encore été ajouté.'}
+            </small>
+          )}
           {profileFrameError && <p className="upload-error" role="alert">{profileFrameError}</p>}
           {appearance.avatarOverlay && (
             <button type="button" className="remove-banner" onClick={() => onAppearanceChange((current) => ({ ...current, avatarOverlay: '' }))}>
