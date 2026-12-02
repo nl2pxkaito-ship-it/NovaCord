@@ -17,6 +17,7 @@ import {
   type FirebaseAccountStatus,
   type FirebaseAuthSnapshot,
 } from './firebaseAuth'
+import { grantFirebaseBadge, subscribeFirebaseBadgeAssignments, type BadgeId } from './firebaseBadges'
 import {
   acceptFirebaseFriendRequest,
   declineFirebaseFriendRequest,
@@ -51,8 +52,9 @@ type ScheduledMessage = { id: string; channelId: string; text: string; sendAt: n
 type Friend = FriendContact
 type BannedMember = Friend & { reason: string; bannedAt: string }
 type ModerationAction = { id: string; action: 'warning' | 'ban' | 'unban'; memberId: string; memberName: string; handle: string; reason: string; createdAt: string }
-type BadgeId = 'tenure' | 'booster' | 'nitro' | 'exclusive' | 'mutual' | 'bot' | 'partner' | 'event' | 'reactive' | 'eco' | 'verified' | 'moderator' | 'owner'
 type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible'
+const OWNER_FIREBASE_UID = '60Px00unZucT52b2DDAONEsqNj32'
+const OWNER_PUBLIC_ID = '125561944236878744'
 
 const VoiceRoomView = lazy(() => import('./VoiceRoomView').then(({ VoiceRoomView }) => ({ default: VoiceRoomView })))
 
@@ -69,14 +71,14 @@ const badgeCatalog: { id: BadgeId; icon: string; image?: string; name: string; d
   { id: 'nitro', icon: '💎', name: 'Nitro', description: 'Attribué automatiquement avec une offre Nitro.' },
   { id: 'exclusive', icon: '✨', image: '/badges/exclusive.png', name: 'Badge exclusif', description: 'Inclus avec les offres Perqui et Deluxe.' },
   { id: 'mutual', icon: '🤝', image: '/badges/mutual.png', name: 'Amis en commun', description: 'Attribué dès qu’au moins un ami est enregistré.' },
-  { id: 'bot', icon: '🤖', image: '/badges/bot.png', name: 'Bot', description: 'Badge administré manuellement par le propriétaire.' },
-  { id: 'partner', icon: '🌐', image: '/badges/partner.png', name: 'Partenaire', description: 'Badge administré manuellement par le propriétaire.' },
-  { id: 'event', icon: '🌟', image: '/badges/event.png', name: 'Événement', description: 'Badge administré manuellement par le propriétaire.' },
+  { id: 'bot', icon: '🤖', image: '/badges/bot.png', name: 'Bot', description: 'Badge administré manuellement par le propriétaire ou un détenteur du badge Owner.' },
+  { id: 'partner', icon: '🌐', image: '/badges/partner.png', name: 'Partenaire', description: 'Badge administré manuellement par le propriétaire ou un détenteur du badge Owner.' },
+  { id: 'event', icon: '🌟', image: '/badges/event.png', name: 'Événement', description: 'Badge administré manuellement par le propriétaire ou un détenteur du badge Owner.' },
   { id: 'reactive', icon: '💖', image: '/badges/reactive.png', name: 'Super réactif', description: 'Attribué automatiquement après 50 messages.' },
   { id: 'eco', icon: '🍃', image: '/badges/eco.png', name: 'Éco-responsable', description: 'Attribué automatiquement dans cette simulation.' },
-  { id: 'verified', icon: '🛡️', image: '/badges/verified.png', name: 'Vérifié', description: 'Attribué par un modérateur ou le propriétaire.' },
-  { id: 'moderator', icon: '🔨', image: '/badges/moderator.png', name: 'Modérateur', description: 'Attribué par le propriétaire à l’aide de l’ID du profil.' },
-  { id: 'owner', icon: '👑', image: '/badges/owner.png', name: 'Owner', description: 'Badge du propriétaire de cette application.' },
+  { id: 'verified', icon: '🛡️', image: '/badges/verified.png', name: 'Vérifié', description: 'Attribué par le propriétaire ou un détenteur du badge Owner.' },
+  { id: 'moderator', icon: '🔨', image: '/badges/moderator.png', name: 'Modérateur', description: 'Attribué par le propriétaire ou un détenteur du badge Owner à l’aide de l’ID public.' },
+  { id: 'owner', icon: '👑', image: '/badges/owner.png', name: 'Owner', description: 'Attribué par le propriétaire ou un détenteur du badge Owner; il permet d’attribuer tous les badges.' },
 ]
 
 function BadgeMark({ image, fallback, className }: {
@@ -267,26 +269,6 @@ function isBadgeId(value: unknown): value is BadgeId {
   return typeof value === 'string' && badgeCatalog.some((badge) => badge.id === value)
 }
 
-function readBadgeAssignments(key: string): Record<string, BadgeId[]> {
-  const saved = localStorage.getItem(key)
-  if (!saved) return {}
-  try {
-    const parsed: unknown = JSON.parse(saved)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      throw new Error('Les attributions de badges enregistrées sont invalides.')
-    }
-    return Object.fromEntries(
-      Object.entries(parsed).map(([profileId, badges]) => [
-        profileId,
-        Array.isArray(badges) ? badges.filter(isBadgeId) : [],
-      ]),
-    )
-  } catch (error) {
-    console.error('Impossible de lire les attributions de badges.', error)
-    return {}
-  }
-}
-
 const permissionOptions: { key: Permission; label: string; description: string }[] = [
   { key: 'viewChannels', label: 'Voir les salons', description: 'Accéder aux salons du serveur.' },
   { key: 'sendMessages', label: 'Envoyer des messages', description: 'Écrire dans les salons textuels.' },
@@ -448,10 +430,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const firebaseUid = authUser.authUid ?? authUser.id
   const publicProfileId = authUser.publicId ?? ''
   const profileCreatedAt = authUser.createdAt
-  const [ownerId] = useState(() => authUser.username.toLowerCase() === 'kaitodevall'
-    ? profileId
-    : localStorage.getItem('aura-owner-id') || profileId)
-  const [badgeAssignments, setBadgeAssignments] = useState<Record<string, BadgeId[]>>(() => readBadgeAssignments(userStorageKey(authUser.id, 'badge-assignments')))
+  const [badgeAssignments, setBadgeAssignments] = useState<Record<string, BadgeId[]>>({})
   const [boostedServerIds, setBoostedServerIds] = useState<string[]>(() => readStoredStrings(userStorageKey(authUser.id, 'boosted-servers')))
   const [currentTime, setCurrentTime] = useState(() => Date.now())
   const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessage[]>([])
@@ -580,12 +559,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     (total, threadMessages) => total + threadMessages.filter((message) => message.author === profile.name).length,
     0,
   )
-  const isOwner = profileId === ownerId
+  const isOwner = firebaseUid === OWNER_FIREBASE_UID && publicProfileId === OWNER_PUBLIC_ID
   const activePresence = presenceOptions.find((option) => option.id === presenceStatus) ?? presenceOptions[0]
   const presenceDescription = presenceStatus === 'online'
     ? profile.status || activePresence.description
     : activePresence.description
-  const currentBadges = new Set<BadgeId>(badgeAssignments[profileId] ?? [])
+  const currentBadges = new Set<BadgeId>(badgeAssignments[firebaseUid] ?? [])
   const hasStaffAccess = isOwner || currentBadges.has('moderator')
   const earnedBadges = new Set<BadgeId>(currentBadges)
   if (isOwner) earnedBadges.add('owner')
@@ -617,6 +596,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       unsubscribeRequests()
     }
   }, [firebaseUid])
+
+  useEffect(() => subscribeFirebaseBadgeAssignments(setBadgeAssignments, (error) => {
+    console.error('Impossible de synchroniser les badges.', error)
+    setSocialError(error.message)
+  }), [])
 
   useEffect(() => {
     if (view !== 'dm' || !activeDmFriend) return
@@ -705,14 +689,17 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   useEffect(() => {
     try {
-      localStorage.setItem('aura-owner-id', ownerId)
-      localStorage.setItem(userStorageKey(authUser.id, 'badge-assignments'), JSON.stringify(badgeAssignments))
       localStorage.setItem(userStorageKey(authUser.id, 'boosted-servers'), JSON.stringify(boostedServerIds))
     } catch (error) {
-      console.error('Impossible d’enregistrer les badges et avantages Nitro.', error)
-      setStorageError('Impossible d’enregistrer vos badges et avantages Nitro dans ce navigateur.')
+      console.error('Impossible d’enregistrer les avantages Nitro.', error)
+      setStorageError('Impossible d’enregistrer vos avantages Nitro dans ce navigateur.')
     }
-  }, [authUser.id, ownerId, badgeAssignments, boostedServerIds])
+  }, [authUser.id, boostedServerIds])
+
+  useEffect(() => {
+    localStorage.removeItem('aura-owner-id')
+    localStorage.removeItem(userStorageKey(authUser.id, 'badge-assignments'))
+  }, [authUser.id])
 
   useEffect(() => {
     try {
@@ -1299,10 +1286,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onManageNitroSubscription={manageNitroSubscription}
             onRefreshNitroSubscription={() => void refreshNitroSubscription()}
             profileId={profileId}
+            publicId={publicProfileId}
             isOwner={isOwner}
+            canManageBadges={isOwner || currentBadges.has('owner')}
             earnedBadges={earnedBadges}
-            badgeAssignments={badgeAssignments}
-            onBadgeAssignmentsChange={setBadgeAssignments}
+            onAssignBadge={grantFirebaseBadge}
             boostedServerIds={boostedServerIds}
             onBoostedServerIdsChange={setBoostedServerIds}
             presenceStatus={presenceStatus}
@@ -2152,10 +2140,11 @@ function SettingsView({
   onManageNitroSubscription,
   onRefreshNitroSubscription,
   profileId,
+  publicId,
   isOwner,
+  canManageBadges,
   earnedBadges,
-  badgeAssignments,
-  onBadgeAssignmentsChange,
+  onAssignBadge,
   boostedServerIds,
   onBoostedServerIdsChange,
   presenceStatus,
@@ -2178,10 +2167,11 @@ function SettingsView({
   onManageNitroSubscription: () => void
   onRefreshNitroSubscription: () => void
   profileId: string
+  publicId: string
   isOwner: boolean
+  canManageBadges: boolean
   earnedBadges: Set<BadgeId>
-  badgeAssignments: Record<string, BadgeId[]>
-  onBadgeAssignmentsChange: Dispatch<SetStateAction<Record<string, BadgeId[]>>>
+  onAssignBadge: (targetPublicId: string, badgeId: BadgeId) => Promise<void>
   boostedServerIds: string[]
   onBoostedServerIdsChange: Dispatch<SetStateAction<string[]>>
   presenceStatus: PresenceStatus
@@ -2191,7 +2181,7 @@ function SettingsView({
   const [showProfileEditor, setShowProfileEditor] = useState(false)
   const [activeAccountSection, setActiveAccountSection] = useState('account-info')
   const [settingsCategory, setSettingsCategory] = useState<'account' | 'privacy' | 'messaging' | 'notifications'>('account')
-  const [adminTargetId, setAdminTargetId] = useState(profileId)
+  const [adminTargetId, setAdminTargetId] = useState(publicId)
   const [adminBadgeId, setAdminBadgeId] = useState<BadgeId>('verified')
   const [adminNotice, setAdminNotice] = useState('')
   const hideFromSearchKey = userStorageKey(profileId, 'hide-profile-from-search')
@@ -2257,32 +2247,21 @@ function SettingsView({
   const bannerStyle = appearance.bannerImage
     ? { backgroundImage: `url("${appearance.bannerImage}")`, backgroundColor: appearance.bannerColor }
     : { backgroundColor: appearance.bannerColor }
-  const currentBadges = new Set<BadgeId>(badgeAssignments[profileId] ?? [])
   const hasNitro = nitroPlan !== null
-  const hasBoostedServer = boostedServerIds.length > 0
-  const isModerator = currentBadges.has('moderator')
 
-  const assignBadge = () => {
+  const assignBadge = async () => {
     const targetId = adminTargetId.trim()
-    if (!targetId) {
-      setAdminNotice('Saisis l’ID du profil.')
+    if (!/^\d{18}$/.test(targetId)) {
+      setAdminNotice('Saisis un identifiant public NovaCord à 18 chiffres.')
       return
     }
-    if (!isOwner && (adminBadgeId !== 'verified' || !isModerator)) {
-      setAdminNotice('Seuls le propriétaire et les modérateurs peuvent attribuer le badge Vérifié.')
-      return
+    setAdminNotice('')
+    try {
+      await onAssignBadge(targetId, adminBadgeId)
+      setAdminNotice(`Badge « ${badgeCatalog.find((badge) => badge.id === adminBadgeId)?.name ?? adminBadgeId} » attribué à ${targetId}.`)
+    } catch (error) {
+      setAdminNotice(error instanceof Error ? error.message : 'Impossible d’attribuer ce badge.')
     }
-    if (adminBadgeId === 'booster' && (!hasNitro || !hasBoostedServer)) {
-      setAdminNotice('Le badge Booster nécessite une offre Nitro active et un serveur boosté.')
-      return
-    }
-    onBadgeAssignmentsChange((current) => ({
-      ...current,
-      [targetId]: current[targetId]?.includes(adminBadgeId)
-        ? current[targetId]
-        : [...(current[targetId] ?? []), adminBadgeId],
-    }))
-    setAdminNotice(`Badge « ${badgeCatalog.find((badge) => badge.id === adminBadgeId)?.name ?? adminBadgeId} » attribué à l’ID ${targetId}.`)
   }
 
   const scrollToAccountSection = (sectionId: string) => {
@@ -2430,33 +2409,23 @@ function SettingsView({
                     )
                   })}
                 </section>
-                {(isOwner || isModerator) && (
+                {canManageBadges && (
                   <section className="badge-admin-panel">
-                    <h3>{isOwner ? 'Panneau Owner' : 'Panneau Modérateur'}</h3>
+                    <h3>{isOwner ? 'Panneau propriétaire' : 'Panneau Owner'}</h3>
                     <p className="account-settings-note">
-                      ID de ton profil : <code>{profileId}</code>
-                      {isOwner ? ' — Tu peux gérer les badges et attribuer le rôle Modérateur.' : ' — Tu peux attribuer uniquement le badge Vérifié.'}
+                      Ton ID public : <code>{publicId}</code>
+                      {' — Tu peux attribuer tous les badges, y compris Owner.'}
                     </p>
-                    <label>ID du profil<input value={adminTargetId} onChange={(event) => setAdminTargetId(event.target.value)} placeholder="ID du profil à gérer" /></label>
+                    <label>ID public NovaCord<input value={adminTargetId} onChange={(event) => setAdminTargetId(event.target.value)} placeholder="Identifiant public à 18 chiffres" inputMode="numeric" maxLength={18} /></label>
                     <label>Badge à attribuer
                       <select value={adminBadgeId} onChange={(event) => {
                         if (isBadgeId(event.target.value)) setAdminBadgeId(event.target.value)
                       }}>
-                        {badgeCatalog
-                          .filter((badge) => isOwner || badge.id === 'verified')
-                          .map((badge) => <option key={badge.id} value={badge.id}>{badge.name}</option>)}
+                        {badgeCatalog.map((badge) => <option key={badge.id} value={badge.id}>{badge.name}</option>)}
                       </select>
                     </label>
                     <button className="badge-admin-submit" onClick={assignBadge}>Attribuer le badge</button>
                     {adminNotice && <p className="admin-notice" role="status">{adminNotice}</p>}
-                    <div className="admin-known-profiles">
-                      <strong>Profils connus</strong>
-                      <button onClick={() => setAdminTargetId(profileId)}>Moi · <code>{profileId}</code></button>
-                      {friends.map((friend) => <button key={friend.id} onClick={() => setAdminTargetId(friend.id)}>{friend.name} · <code>{friend.id}</code></button>)}
-                    </div>
-                    {Object.entries(badgeAssignments).filter(([id]) => id !== profileId).map(([id, badges]) => (
-                      <p className="admin-assignment" key={id}><code>{id}</code> : {badges.map((badgeId) => badgeCatalog.find((badge) => badge.id === badgeId)?.name ?? badgeId).join(', ')}</p>
-                    ))}
                   </section>
                 )}
               </section>

@@ -28,6 +28,12 @@ Les profils publiés dans Firestore ne contiennent pas l’adresse e-mail. Les r
 
 L’application affiche une erreur si Firestore n’est pas créé, si les règles ne sont pas déployées ou si l’accès au service est refusé.
 
+## Attribution des badges
+
+Les attributions de badges sont stockées dans Firestore et contrôlées par les règles serveur. Le propriétaire est vérifié avec son UID Firebase Auth et l’ID public configurés dans `firestore.rules` et `src/App.tsx`. Lui et tout compte détenteur du badge Owner peuvent attribuer tous les badges à partir de l’identifiant public NovaCord à 18 chiffres. Les attributions locales précédentes sont ignorées; les badges automatiques (ancienneté, Nitro, etc.) restent calculés par l’application.
+
+Déploie les règles avec `firebase deploy --only firestore:rules`. Les règles Firestore protègent l’attribution sans nécessiter Cloud Functions ni le forfait Blaze. N’accorde le badge Owner qu’aux personnes auxquelles tu fais confiance : il permet à son détenteur de déléguer tous les badges, y compris Owner.
+
 ## Paiements Nitro avec Stripe et Cloudflare
 
 Le statut Nitro est vérifié côté serveur et n’est pas accordé à partir du stockage local. Pour activer les paiements :

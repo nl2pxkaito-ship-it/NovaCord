@@ -6,6 +6,31 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isConfiguredBadgeOwner() {
+      return signedIn()
+        && request.auth.uid == '60Px00unZucT52b2DDAONEsqNj32'
+        && get(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.publicId == '125561944236878744';
+    }
+
+    function hasOwnerBadge() {
+      return signedIn()
+        && exists(
+          /databases/$(database)/documents/badgeAssignments/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/badgeAssignments/$(request.auth.uid)
+        ).data.badges is list
+        && 'owner' in get(
+          /databases/$(database)/documents/badgeAssignments/$(request.auth.uid)
+        ).data.badges;
+    }
+
+    function canAssignBadges() {
+      return isConfiguredBadgeOwner() || hasOwnerBadge();
+    }
+
     function isPair(firstUid, secondUid) {
       return firstUid != secondUid;
     }
@@ -189,6 +214,34 @@ service cloud.firestore {
           ).data.lastMessageAt == request.time;
         allow update, delete: if false;
       }
+    }
+
+    match /badgeAssignments/{uid} {
+      allow get, list: if signedIn();
+      function isValidAssignment() {
+        return request.resource.data.keys().hasAll(['publicId', 'badges', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['publicId', 'badges', 'updatedAt'])
+          && request.resource.data.publicId is string
+          && request.resource.data.publicId.matches('^[0-9]{18}$')
+          && request.resource.data.publicId == get(
+            /databases/$(database)/documents/users/$(uid)
+          ).data.publicId
+          && request.resource.data.badges is list
+          && request.resource.data.badges.size() <= 13
+          && request.resource.data.badges.hasOnly([
+            'tenure', 'booster', 'nitro', 'exclusive', 'mutual',
+            'bot', 'partner', 'event', 'reactive', 'eco', 'verified',
+            'moderator', 'owner'
+          ])
+          && request.resource.data.updatedAt == request.time;
+      }
+
+      allow create: if canAssignBadges() && isValidAssignment();
+      allow update: if canAssignBadges()
+        && isValidAssignment()
+        && resource.data.badges is list
+        && request.resource.data.badges.hasAll(resource.data.badges);
+      allow delete: if false;
     }
 
     match /{document=**} {
