@@ -75,6 +75,20 @@ export type FirebasePublicProfile = FirebaseProfileAppearance & {
   bannerColor: string
 }
 
+export type FirebaseProfileFrame = {
+  id: string
+  name: string
+  image: string
+}
+
+export function normalizeFirebaseUsername(input: string): { username: string; usernameLower: string } {
+  const username = input.trim().replace(/^@/, '')
+  if (!/^[a-zA-Z0-9._]{3,24}$/.test(username)) {
+    throw new Error('Le nom d’utilisateur doit contenir 3 à 24 lettres, chiffres, points ou tirets bas.')
+  }
+  return { username, usernameLower: username.toLowerCase() }
+}
+
 function mapFriend(id: string, value: DocumentData): FriendContact {
   if (
     typeof value.name !== 'string'
@@ -120,17 +134,147 @@ export function directConversationId(firstUid: string, secondUid: string): strin
 export async function ensureFirebasePublicProfile(uid: string, account: LocalAccount): Promise<void> {
   const db = getFirebaseFirestore()
   const profileRef = doc(db, 'users', uid)
+  const initialProfile = await getDoc(profileRef)
+  const initialData = initialProfile.data()
+  const username = initialProfile.exists() && typeof initialData?.username === 'string'
+    ? initialData.username
+    : account.username
+  const { usernameLower } = normalizeFirebaseUsername(username)
+  const usernameRef = doc(db, 'usernames', usernameLower)
+  const matchingProfiles = await getDocs(query(collection(db, 'users'), where('usernameLower', '==', usernameLower)))
+  const takenByAnotherProfile = matchingProfiles.docs.some((match) => match.id !== uid)
+
   await runTransaction(db, async (transaction) => {
-    const snapshot = await transaction.get(profileRef)
-    if (snapshot.exists()) return
+    const [snapshot, usernameReservation] = await Promise.all([
+      transaction.get(profileRef),
+      transaction.get(usernameRef),
+    ])
+    const storedProfile = snapshot.data()
+
+    if (snapshot.exists()) {
+      if (!initialProfile.exists() || storedProfile?.username !== username) {
+        throw new Error('Le profil a changé pendant la vérification. Reconnecte-toi puis réessaie.')
+      }
+      if (
+        !takenByAnotherProfile
+        && (!usernameReservation.exists() || usernameReservation.data().uid === uid)
+      ) {
+        if (storedProfile?.usernameLower !== usernameLower) {
+          transaction.update(profileRef, { usernameLower })
+        }
+        if (!usernameReservation.exists()) {
+          transaction.set(usernameRef, { uid, createdAt: serverTimestamp() })
+        }
+      }
+      return
+    }
+
+    if (
+      initialProfile.exists()
+      || takenByAnotherProfile
+      || (usernameReservation.exists() && usernameReservation.data().uid !== uid)
+    ) {
+      throw new Error('Ce nom d’utilisateur est déjà utilisé. Connecte-toi avec un nom d’utilisateur unique.')
+    }
     transaction.set(profileRef, {
-      username: account.username,
-      usernameLower: account.username.toLowerCase(),
+      username,
+      usernameLower,
       nickname: account.nickname,
       publicId: account.publicId ?? '',
       createdAt: account.createdAt,
     })
+    if (!usernameReservation.exists()) {
+      transaction.set(usernameRef, { uid, createdAt: serverTimestamp() })
+    }
   })
+}
+
+export async function updateFirebaseUsername(uid: string, input: string): Promise<string> {
+  const { username, usernameLower } = normalizeFirebaseUsername(input)
+  const db = getFirebaseFirestore()
+  const profileRef = doc(db, 'users', uid)
+  const newReservationRef = doc(db, 'usernames', usernameLower)
+  const matchingProfiles = await getDocs(query(collection(db, 'users'), where('usernameLower', '==', usernameLower)))
+  const takenByAnotherProfile = matchingProfiles.docs.some((match) => match.id !== uid)
+  if (takenByAnotherProfile) throw new Error('Ce nom d’utilisateur est déjà pris.')
+
+  await runTransaction(db, async (transaction) => {
+    const profileSnapshot = await transaction.get(profileRef)
+    if (!profileSnapshot.exists()) throw new Error('Le profil public est introuvable.')
+    const currentProfile = profileSnapshot.data()
+    const previousUsernameLower = typeof currentProfile.usernameLower === 'string'
+      ? currentProfile.usernameLower
+      : typeof currentProfile.username === 'string'
+        ? currentProfile.username.toLowerCase()
+        : ''
+    const oldReservationRef = previousUsernameLower && previousUsernameLower !== usernameLower
+      ? doc(db, 'usernames', previousUsernameLower)
+      : null
+    const [reservation, oldReservation] = await Promise.all([
+      transaction.get(newReservationRef),
+      oldReservationRef ? transaction.get(oldReservationRef) : Promise.resolve(null),
+    ])
+    if (reservation.exists() && reservation.data().uid !== uid) {
+      throw new Error('Ce nom d’utilisateur est déjà pris.')
+    }
+
+    transaction.update(profileRef, { username, usernameLower })
+    if (!reservation.exists()) {
+      transaction.set(newReservationRef, { uid, createdAt: serverTimestamp() })
+    }
+    if (oldReservation?.exists() && oldReservation.data().uid === uid && oldReservationRef) {
+      transaction.delete(oldReservationRef)
+    }
+  })
+
+  return username
+}
+
+export function subscribeFirebaseProfileFrames(
+  uid: string,
+  onFrames: (frames: FirebaseProfileFrame[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  return onSnapshot(collection(getFirebaseFirestore(), 'users', uid, 'profileFrames'), (snapshot) => {
+    try {
+      const frames = snapshot.docs.map((frame) => {
+        const data = frame.data()
+        if (
+          typeof data.name !== 'string'
+          || typeof data.image !== 'string'
+          || data.name.length > 40
+          || data.image.length > 100_000
+          || !/^data:image\/(?:png|gif);base64,/.test(data.image)
+        ) {
+          throw new Error('Un cadre de profil enregistré est invalide.')
+        }
+        return { id: frame.id, name: data.name, image: data.image }
+      })
+      onFrames(frames)
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error('Impossible de lire les cadres de profil.'))
+    }
+  }, onError)
+}
+
+export async function addFirebaseProfileFrame(uid: string, name: string, image: string): Promise<FirebaseProfileFrame> {
+  const cleanName = name.trim().slice(0, 40) || 'Cadre personnalisé'
+  if (image.length > 100_000 || !/^data:image\/(?:png|gif);base64,/.test(image)) {
+    throw new Error('Le cadre doit être un PNG ou GIF de moins de 70 Ko.')
+  }
+  const framesRef = collection(getFirebaseFirestore(), 'users', uid, 'profileFrames')
+  const currentFrames = await getDocs(query(framesRef, limit(12)))
+  if (currentFrames.size >= 12) throw new Error('La bibliothèque est limitée à 12 cadres.')
+  const frameRef = await addDoc(framesRef, {
+    name: cleanName,
+    image,
+    createdAt: serverTimestamp(),
+  })
+  return { id: frameRef.id, name: cleanName, image }
+}
+
+export async function deleteFirebaseProfileFrame(uid: string, frameId: string): Promise<void> {
+  await deleteDoc(doc(getFirebaseFirestore(), 'users', uid, 'profileFrames', frameId))
 }
 
 export async function updateFirebasePublicProfile(
@@ -360,6 +504,15 @@ export async function sendFirebaseFriendRequest(
   const uid = account.authUid ?? account.id
   if (uid === target.id) throw new Error('Tu ne peux pas t’ajouter toi-même.')
   const db = getFirebaseFirestore()
+  const profileSnapshot = await getDoc(doc(db, 'users', uid))
+  const profile = profileSnapshot.data()
+  if (
+    !profileSnapshot.exists()
+    || typeof profile?.nickname !== 'string'
+    || typeof profile.username !== 'string'
+  ) {
+    throw new Error('Ton profil public est incomplet. Reconnecte-toi puis réessaie.')
+  }
   const targetFriendRef = doc(db, 'users', uid, 'friends', target.id)
   if ((await getDoc(targetFriendRef)).exists()) throw new Error('Cette personne est déjà dans tes amis.')
   const [outgoingRequests, incomingRequests] = await Promise.all([
@@ -377,8 +530,8 @@ export async function sendFirebaseFriendRequest(
   await addDoc(collection(db, 'friendRequests'), {
     fromUid: uid,
     toUid: target.id,
-    fromName: account.nickname,
-    fromHandle: account.username,
+    fromName: profile.nickname,
+    fromHandle: profile.username,
     status: 'pending',
     createdAt: serverTimestamp(),
   })
@@ -412,20 +565,25 @@ export async function acceptFirebaseFriendRequest(uid: string, requestId: string
     if (senderFriend.exists() || receiverFriend.exists()) throw new Error('Cette personne est déjà dans tes amis.')
     const sender = senderProfile.data()
     const receiver = receiverProfile.data()
-    if (typeof sender.username !== 'string' || typeof receiver.username !== 'string') {
+    if (
+      typeof sender.username !== 'string'
+      || typeof sender.nickname !== 'string'
+      || typeof receiver.username !== 'string'
+      || typeof receiver.nickname !== 'string'
+    ) {
       throw new Error('Les profils de ces comptes sont incomplets.')
     }
 
     transaction.update(requestRef, { status: 'accepted' })
     transaction.set(senderFriendRef, {
-      name: request.fromName,
-      handle: request.fromHandle,
+      name: sender.nickname,
+      handle: sender.username,
       color: colorForUid(request.fromUid),
       requestId,
       createdAt: serverTimestamp(),
     })
     transaction.set(receiverFriendRef, {
-      name: typeof receiver.nickname === 'string' ? receiver.nickname : receiver.username,
+      name: receiver.nickname,
       handle: receiver.username,
       color: colorForUid(uid),
       requestId,

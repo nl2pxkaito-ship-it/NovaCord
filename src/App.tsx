@@ -20,8 +20,10 @@ import {
 import { grantFirebaseBadge, subscribeFirebaseBadgeAssignments, type BadgeId } from './firebaseBadges'
 import {
   acceptFirebaseFriendRequest,
+  addFirebaseProfileFrame,
   blockFirebaseUser,
   declineFirebaseFriendRequest,
+  deleteFirebaseProfileFrame,
   removeFirebaseFriend,
   reportFirebaseUser,
   searchFirebaseUsers,
@@ -32,10 +34,13 @@ import {
   subscribeFirebaseFriendRequests,
   subscribeFirebaseFriends,
   subscribeFirebasePublicProfile,
+  subscribeFirebaseProfileFrames,
   unblockFirebaseUser,
   updateFirebasePublicProfile,
+  updateFirebaseUsername,
   type DirectMessage,
   type FirebaseProfileAppearance,
+  type FirebaseProfileFrame,
   type FirebasePublicProfile,
   type AvatarFrame,
   type ProfileEffect,
@@ -376,7 +381,9 @@ function readAccountProfile(key: string, account: LocalAccount): Profile {
     if (!isRecord(parsed)) throw new Error('Le profil enregistré est invalide.')
     return {
       name: typeof parsed.name === 'string' ? parsed.name : defaults.name,
-      handle: account.username,
+      handle: typeof parsed.handle === 'string' && /^[a-zA-Z0-9._]{3,24}$/.test(parsed.handle)
+        ? parsed.handle
+        : defaults.handle,
       about: typeof parsed.about === 'string' ? parsed.about : defaults.about,
       status: typeof parsed.status === 'string' ? parsed.status : defaults.status,
       serverTag: typeof parsed.serverTag === 'string' ? parsed.serverTag : defaults.serverTag,
@@ -550,6 +557,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [showBadges, setShowBadges] = useState(false)
   const [profile, setProfile] = useState(() => readAccountProfile(userStorageKey(authUser.id, 'profile'), authUser))
   const [profileAppearance, setProfileAppearance] = useState<ProfileAppearance>(() => readProfileAppearance(userStorageKey(authUser.id, 'appearance')))
+  const displayFriends = useMemo(() => friends.map((friend) => ({
+    ...friend,
+    name: friendProfiles[friend.id]?.name ?? friend.name,
+    handle: friendProfiles[friend.id]?.handle ?? friend.handle,
+  })), [friends, friendProfiles])
 
   const refreshNitroSubscription = useCallback(async () => {
     setNitroSubscriptionLoading(true)
@@ -686,13 +698,17 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   useEffect(() => {
     let active = true
-    const unsubscribeProfiles = friends.map((friend) => subscribeFirebasePublicProfile(
-      friend.id,
+    const profileUids = [...new Set([
+      ...friends.map((friend) => friend.id),
+      ...friendRequests.map((request) => request.fromUid),
+    ])]
+    const unsubscribeProfiles = profileUids.map((uid) => subscribeFirebasePublicProfile(
+      uid,
       (friendProfile) => {
-        if (active) setFriendProfiles((current) => ({ ...current, [friend.id]: friendProfile }))
+        if (active) setFriendProfiles((current) => ({ ...current, [uid]: friendProfile }))
       },
       (error) => {
-        console.error(`Impossible de synchroniser le profil de ${friend.name}.`, error)
+        console.error(`Impossible de synchroniser le profil de ${uid}.`, error)
         if (active) setSocialError(error.message)
       },
     ))
@@ -700,7 +716,16 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       active = false
       unsubscribeProfiles.forEach((unsubscribe) => unsubscribe())
     }
-  }, [friends])
+  }, [friends, friendRequests])
+
+  useEffect(() => subscribeFirebasePublicProfile(firebaseUid, (publicProfile) => {
+    setProfile((current) => current.handle === publicProfile.handle
+      ? current
+      : { ...current, handle: publicProfile.handle })
+  }, (error) => {
+    console.error('Impossible de synchroniser ton nom d’utilisateur.', error)
+    setSocialError(error.message)
+  }), [firebaseUid])
 
   useEffect(() => subscribeFirebaseBadgeAssignments(setBadgeAssignments, (error) => {
     console.error('Impossible de synchroniser les badges.', error)
@@ -894,10 +919,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [scheduledMessages, profile.name])
 
   const visibleFriends = useMemo(() => (
-    friends.filter((friend) =>
+    displayFriends.filter((friend) =>
       `${friend.name} ${friend.handle}`.toLowerCase().includes(friendFilter.toLowerCase()),
     )
-  ), [friends, friendFilter])
+  ), [displayFriends, friendFilter])
 
   const filteredMessages = useMemo(() => {
     if (!search.trim()) return activeMessages
@@ -955,7 +980,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }
 
   const updateProfile = (updated: Profile) => {
-    setProfile({ ...updated, handle: authUser.username })
+    setProfile((current) => ({ ...updated, handle: current.handle }))
+  }
+
+  const saveUsername = async (username: string) => {
+    const savedUsername = await updateFirebaseUsername(firebaseUid, username)
+    setProfile((current) => ({ ...current, handle: savedUsername }))
+    return savedUsername
   }
 
   const openCommunityDialog = () => {
@@ -1262,7 +1293,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             <div className="home-sidebar">
               <button className={view === 'friends' ? 'home-sidebar-active' : ''} onClick={() => setView('friends')}><Users size={16} /> Amis</button>
               <div className="friend-sidebar-heading">AMIS <button aria-label="Ajouter un ami" onClick={() => { setFriendName(''); setDialog('friend') }}><Plus size={14} /></button></div>
-              {friends.length === 0 ? <p className="friend-sidebar-empty">Votre liste d’amis est vide.</p> : friends.map((friend) => (
+              {displayFriends.length === 0 ? <p className="friend-sidebar-empty">Votre liste d’amis est vide.</p> : displayFriends.map((friend) => (
                 <div className={`friend-sidebar-row ${activeDmFriend?.id === friend.id && view === 'dm' ? 'active' : ''}`} key={friend.id}>
                   <ProfileAvatar
                     image={friendProfiles[friend.id]?.avatar ?? ''}
@@ -1474,11 +1505,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           <SettingsView
             profile={profile}
             onProfileChange={updateProfile}
+            onUpdateUsername={saveUsername}
             authUser={authUser}
             appearance={profileAppearance}
             onAppearanceChange={setProfileAppearance}
             communities={communities}
-            friends={friends}
+            friends={displayFriends}
             friendsCount={friends.length}
             nitroPlan={nitroPlan}
             nitroIsFree={nitroIsFree}
@@ -1810,8 +1842,8 @@ function FriendsView({
             <div className="friends-rows">
               {incomingRequests.map((request) => (
                 <article className="friend-card-row" key={request.id}>
-                  <div className="friend-card-avatar" style={{ backgroundColor: '#806cff' }}>{request.fromName.slice(0, 2).toUpperCase()}<span /></div>
-                  <div className="friend-card-identity"><strong>{request.fromName}</strong><small>@{request.fromHandle}</small></div>
+                  <div className="friend-card-avatar" style={{ backgroundColor: '#806cff' }}>{(friendProfiles[request.fromUid]?.name ?? request.fromName).slice(0, 2).toUpperCase()}<span /></div>
+                  <div className="friend-card-identity"><strong>{friendProfiles[request.fromUid]?.name ?? request.fromName}</strong><small>@{friendProfiles[request.fromUid]?.handle ?? request.fromHandle}</small></div>
                   <button className="accept-friend-button" disabled={pendingActionId === request.id} onClick={() => onAccept(request)}>{pendingActionId === request.id ? '…' : 'Accepter'}</button>
                   <button className="remove-friend-button" title="Refuser la demande" aria-label={`Refuser la demande de ${request.fromName}`} disabled={pendingActionId === request.id} onClick={() => onDecline(request)}><X size={15} /></button>
                 </article>
@@ -2504,6 +2536,7 @@ type Profile = { name: string; handle: string; about: string; status: string; se
 function SettingsView({
   profile,
   onProfileChange,
+  onUpdateUsername,
   authUser,
   appearance,
   onAppearanceChange,
@@ -2536,6 +2569,7 @@ function SettingsView({
 }: {
   profile: Profile
   onProfileChange: (profile: Profile) => void
+  onUpdateUsername: (username: string) => Promise<string>
   authUser: LocalAccount
   appearance: ProfileAppearance
   onAppearanceChange: Dispatch<SetStateAction<ProfileAppearance>>
@@ -2567,6 +2601,18 @@ function SettingsView({
   onClose: () => void
 }) {
   const [uploadError, setUploadError] = useState('')
+  const [profileFrames, setProfileFrames] = useState<FirebaseProfileFrame[]>([])
+  const [profileFrameError, setProfileFrameError] = useState('')
+  const [profileFrameSaving, setProfileFrameSaving] = useState(false)
+  const [deletingFrameId, setDeletingFrameId] = useState('')
+  const [usernameDraftState, setUsernameDraftState] = useState(() => ({
+    source: profile.handle,
+    value: profile.handle,
+  }))
+  const usernameDraft = usernameDraftState.source === profile.handle ? usernameDraftState.value : profile.handle
+  const [usernameSaving, setUsernameSaving] = useState(false)
+  const [usernameNotice, setUsernameNotice] = useState('')
+  const [usernameError, setUsernameError] = useState('')
   const [showProfileEditor, setShowProfileEditor] = useState(false)
   const [activeAccountSection, setActiveAccountSection] = useState('account-info')
   const [settingsCategory, setSettingsCategory] = useState<'account' | 'privacy' | 'messaging' | 'notifications'>('account')
@@ -2575,6 +2621,12 @@ function SettingsView({
   const [adminNotice, setAdminNotice] = useState('')
   const hideFromSearchKey = userStorageKey(profileId, 'hide-profile-from-search')
   const [hideFromSearch, setHideFromSearch] = useState(() => localStorage.getItem(hideFromSearchKey) === 'true')
+  const firebaseUid = authUser.authUid ?? authUser.id
+
+  useEffect(() => subscribeFirebaseProfileFrames(firebaseUid, setProfileFrames, (error) => {
+    console.error('Impossible de synchroniser les cadres du profil.', error)
+    setProfileFrameError(error.message)
+  }), [firebaseUid])
 
   useEffect(() => {
     try {
@@ -2584,14 +2636,19 @@ function SettingsView({
     }
   }, [hideFromSearch, hideFromSearchKey])
 
-  const loadImage = (file: File | undefined, key: 'avatar' | 'bannerImage' | 'avatarOverlay') => {
+  const activateProfileFrame = (image: string) => {
+    if (appearance.avatar.length + appearance.bannerImage.length + image.length > 850_000) {
+      setProfileFrameError('Les images du profil dépassent la limite partagée. Réduis ton avatar ou ta bannière.')
+      return
+    }
+    onAppearanceChange((current) => ({ ...current, avatarOverlay: image }))
+    setProfileFrameError('')
+  }
+
+  const loadImage = (file: File | undefined, key: 'avatar' | 'bannerImage') => {
     if (!file) return
     if (!file.type.startsWith('image/')) {
       setUploadError('Veuillez choisir un fichier image.')
-      return
-    }
-    if (key === 'avatarOverlay' && file.type !== 'image/png' && file.type !== 'image/gif') {
-      setUploadError('Choisis un overlay PNG transparent ou un GIF animé.')
       return
     }
     if (file.size > 10 * 1024 * 1024) {
@@ -2614,15 +2671,6 @@ function SettingsView({
       const image = reader.result
       if (typeof image !== 'string') {
         setUploadError("L'image n'a pas pu être lue.")
-        return
-      }
-
-      if (key === 'avatarOverlay') {
-        if (image.length > 100_000) {
-          setUploadError('L’overlay PNG ou GIF doit rester sous 70 Ko pour être partagé.')
-          return
-        }
-        saveProfileImage('avatarOverlay', image)
         return
       }
 
@@ -2677,6 +2725,77 @@ function SettingsView({
     }
     reader.onerror = () => setUploadError("L'image n'a pas pu être chargée.")
     reader.readAsDataURL(file)
+  }
+
+  const loadProfileFrame = (file: File | undefined) => {
+    if (!file) return
+    if (file.type !== 'image/png' && file.type !== 'image/gif') {
+      setProfileFrameError('Choisis un cadre au format PNG ou GIF.')
+      return
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setProfileFrameError('Choisis un fichier de moins de 10 Mo.')
+      return
+    }
+    setProfileFrameError('')
+    setProfileFrameSaving(true)
+    const reader = new FileReader()
+    reader.onload = () => {
+      const image = reader.result
+      if (typeof image !== 'string') {
+        setProfileFrameError("L'image n'a pas pu être lue.")
+        setProfileFrameSaving(false)
+        return
+      }
+      if (image.length > 100_000) {
+        setProfileFrameError('Le cadre PNG/GIF doit rester sous 70 Ko.')
+        setProfileFrameSaving(false)
+        return
+      }
+      const frameName = file.name.replace(/\.[^.]+$/, '').trim().slice(0, 40) || 'Cadre personnalisé'
+      void addFirebaseProfileFrame(firebaseUid, frameName, image).then((frame) => {
+        setProfileFrames((current) => current.some((saved) => saved.id === frame.id) ? current : [frame, ...current])
+        activateProfileFrame(frame.image)
+      }).catch((error: unknown) => {
+        setProfileFrameError(error instanceof Error ? error.message : 'Impossible d’ajouter ce cadre.')
+      }).finally(() => setProfileFrameSaving(false))
+    }
+    reader.onerror = () => {
+      setProfileFrameError("L'image n'a pas pu être lue.")
+      setProfileFrameSaving(false)
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const removeProfileFrame = async (frame: FirebaseProfileFrame) => {
+    setDeletingFrameId(frame.id)
+    setProfileFrameError('')
+    try {
+      await deleteFirebaseProfileFrame(firebaseUid, frame.id)
+      setProfileFrames((current) => current.filter((saved) => saved.id !== frame.id))
+      onAppearanceChange((current) => current.avatarOverlay === frame.image
+        ? { ...current, avatarOverlay: '' }
+        : current)
+    } catch (error) {
+      setProfileFrameError(error instanceof Error ? error.message : 'Impossible de supprimer ce cadre.')
+    } finally {
+      setDeletingFrameId('')
+    }
+  }
+
+  const saveUsername = async () => {
+    setUsernameSaving(true)
+    setUsernameNotice('')
+    setUsernameError('')
+    try {
+      const savedUsername = await onUpdateUsername(usernameDraft)
+      setUsernameDraftState({ source: profile.handle, value: savedUsername })
+      setUsernameNotice(`Ton nom d’utilisateur est maintenant @${savedUsername}.`)
+    } catch (error) {
+      setUsernameError(error instanceof Error ? error.message : 'Impossible de modifier le nom d’utilisateur.')
+    } finally {
+      setUsernameSaving(false)
+    }
   }
 
   const bannerStyle = appearance.bannerImage
@@ -2929,15 +3048,49 @@ function SettingsView({
               <span className={`avatar-frame-sample ${appearance.avatarFrame}`}><Plus size={19} /></span>
               <small>Cadre</small>
             </button>
-            <label className="avatar-overlay-upload" title="Importer un overlay de profil transparent">
-              <Upload size={16} /><small>{appearance.avatarOverlay ? 'Changer l’overlay' : 'Importer un overlay PNG/GIF'}</small>
-              <input type="file" accept="image/png,image/gif" onChange={(event) => loadImage(event.target.files?.[0], 'avatarOverlay')} />
+          </div>
+          <small className="banner-gif-note">Les GIF d’avatar et les cadres GIF animés sont pris en charge.</small>
+          <div className="profile-frame-library" aria-label="Bibliothèque de cadres personnels">
+            {profileFrames.map((frame) => (
+              <div className="profile-frame-library-item" key={frame.id}>
+                <button
+                  type="button"
+                  className={`profile-frame-choice ${appearance.avatarOverlay === frame.image ? 'selected' : ''}`}
+                  aria-pressed={appearance.avatarOverlay === frame.image}
+                  title={`Utiliser le cadre ${frame.name}`}
+                  onClick={() => activateProfileFrame(frame.image)}
+                >
+                  <img src={frame.image} alt="" aria-hidden="true" />
+                  <span>{frame.name}</span>
+                </button>
+                <button
+                  type="button"
+                  className="profile-frame-delete"
+                  aria-label={`Supprimer le cadre ${frame.name}`}
+                  title={`Supprimer ${frame.name}`}
+                  disabled={deletingFrameId === frame.id}
+                  onClick={() => void removeProfileFrame(frame)}
+                ><Trash2 size={12} /></button>
+              </div>
+            ))}
+            <label className="profile-frame-upload" title="Ajouter un cadre PNG ou GIF">
+              <Upload size={17} /><small>{profileFrameSaving ? 'Importation…' : 'Ajouter un cadre'}</small>
+              <input
+                type="file"
+                accept="image/png,image/gif"
+                disabled={profileFrameSaving}
+                onChange={(event) => {
+                  void loadProfileFrame(event.currentTarget.files?.[0])
+                  event.currentTarget.value = ''
+                }}
+              />
             </label>
           </div>
-          <small className="banner-gif-note">Les GIF d’avatar et les overlays GIF animés sont pris en charge.</small>
+          {profileFrames.length === 0 && <small className="banner-gif-note">Tes cadres importés seront conservés ici pour les prochaines fois.</small>}
+          {profileFrameError && <p className="upload-error" role="alert">{profileFrameError}</p>}
           {appearance.avatarOverlay && (
             <button type="button" className="remove-banner" onClick={() => onAppearanceChange((current) => ({ ...current, avatarOverlay: '' }))}>
-              Retirer l’overlay
+              Retirer le cadre actif
             </button>
           )}
         </section>
@@ -3072,7 +3225,30 @@ function SettingsView({
           </div>
         </article>
         <div className="profile-edit-fields">
-          <label><span>Nom d’utilisateur unique</span><div><b>@</b><input value={profile.handle} readOnly aria-describedby="username-account-note" /></div><small id="username-account-note">Identifiant choisi à l’inscription.</small></label>
+          <label>
+            <span>Nom d’utilisateur unique</span>
+            <div className="username-edit-control">
+              <b>@</b>
+              <input
+                value={usernameDraft}
+                maxLength={24}
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-describedby="username-account-note"
+                onChange={(event) => {
+                  setUsernameDraftState({ source: profile.handle, value: event.target.value })
+                  setUsernameNotice('')
+                  setUsernameError('')
+                }}
+              />
+              <button type="button" disabled={usernameSaving || usernameDraft.trim() === profile.handle} onClick={() => void saveUsername()}>
+                {usernameSaving ? '…' : 'Enregistrer'}
+              </button>
+            </div>
+            <small id="username-account-note">3 à 24 lettres, chiffres, points ou tirets bas. Le nom doit être unique.</small>
+            {usernameNotice && <small className="username-save-notice" role="status">{usernameNotice}</small>}
+            {usernameError && <small className="username-save-error" role="alert">{usernameError}</small>}
+          </label>
           <label><span>Statut personnalisé</span><input value={profile.status} maxLength={60} onChange={(event) => onProfileChange({ ...profile, status: event.target.value })} placeholder="Disponible pour discuter" /></label>
           <label><span>Niveau de compte personnalisé {nitroPlan ? '' : '(Nitro requis)'}</span><input type="number" min={1} max={100} disabled={!nitroPlan} value={profile.level} onChange={(event) => {
             const level = Number(event.target.value)

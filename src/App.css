@@ -795,6 +795,17 @@ button { border: 0; color: inherit; background: none; }
 .avatar-overlay-upload small { max-width:110px;font-size:8px; }
 .avatar-frame-tile { gap:4px;color:#b9bbc4; }
 .avatar-frame-tile small,.banner-upload-tile small,.profile-effect-options small { font-size:8px; }
+.profile-frame-library { margin:8px 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px; }
+.profile-frame-library-item { min-width:0;position:relative; }
+.profile-frame-choice,.profile-frame-upload { width:100%;height:68px;border:1px solid rgba(255,255,255,.08);border-radius:8px;background:#41434a;color:#c8cad1;display:grid;place-items:center;gap:3px;position:relative;overflow:hidden; }
+.profile-frame-choice.selected { border-color:#9c8cff;background:rgba(128,108,255,.16); }
+.profile-frame-choice img { width:38px;height:38px;object-fit:contain; }
+.profile-frame-choice span,.profile-frame-upload small { max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:7px; }
+.profile-frame-delete { width:19px;height:19px;border-radius:50%;background:#27282f;color:#f1a5a9;display:grid;place-items:center;position:absolute;top:3px;right:3px; }
+.profile-frame-delete:disabled { opacity:.5; }
+.profile-frame-upload { border-style:dashed;cursor:pointer; }
+.profile-frame-upload input { position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer; }
+.profile-frame-upload input:disabled { cursor:wait; }
 .avatar-frame-sample,.effect-avatar { width:56px;height:56px;border-radius:50%;background:#575963;color:#fff;display:grid;place-items:center; }
 .avatar-frame-sample.violet,.effect-avatar.violet { box-shadow:0 0 0 3px #8e7bff,0 0 18px #8272ff; }
 .avatar-frame-sample.gold,.effect-avatar.gold { box-shadow:0 0 0 3px #edba58,0 0 18px #df9d41; }
@@ -867,6 +878,12 @@ button { border: 0; color: inherit; background: none; }
 .profile-edit-fields label > div { display:flex;align-items:center;gap:5px; }
 .profile-edit-fields label > div b { color:#8d8890; }
 .profile-edit-fields label > div input { border:0;background:transparent;padding:0;outline:0; }
+.profile-edit-fields .username-edit-control { gap:6px; }
+.profile-edit-fields .username-edit-control input { min-width:0;flex:1; }
+.profile-edit-fields .username-edit-control button { height:25px;padding:0 8px;border-radius:5px;background:#6c5ce7;color:white;font-size:8px;font-weight:700;white-space:nowrap; }
+.profile-edit-fields .username-edit-control button:disabled { opacity:.55;cursor:not-allowed; }
+.profile-edit-fields .username-save-notice { color:#318455; }
+.profile-edit-fields .username-save-error { color:#b43e48; }
 
 .ai-panel { border-left:1px solid var(--line);background:var(--panel);padding:10px;overflow:hidden; }
 .ai-panel-head { height:38px;display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:800; }
