@@ -112,7 +112,7 @@ button { border: 0; color: inherit; background: none; }
 .user-bar { height:58px;padding:8px 8px;display:flex;align-items:center;gap:7px;background:#14151c;border-top:1px solid var(--line); }
 .light .user-bar { background:#eff1f5; }
 .avatar { width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:white;font-size:9px;font-weight:800;position:relative;flex:0 0 auto; }
-.avatar span { position:absolute;width:9px;height:9px;border-radius:50%;background:#55cb8e;border:2px solid var(--panel);right:-1px;bottom:-1px; }
+.avatar .presence-dot { position:absolute;width:9px;height:9px;border-radius:50%;background:#55cb8e;border:2px solid var(--panel);right:-1px;bottom:-1px; }
 .avatar span.presence-dot.idle,.profile-popover-avatar span.presence-dot.idle,.full-profile-avatar > span.presence-dot.idle { background:#faa61a; }
 .avatar span.presence-dot.dnd,.profile-popover-avatar span.presence-dot.dnd,.full-profile-avatar > span.presence-dot.dnd { background:#ed4245; }
 .avatar span.presence-dot.invisible { background:var(--panel);border-color:#747f8d; }
