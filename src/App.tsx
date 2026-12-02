@@ -27,7 +27,10 @@ import {
   subscribeFirebaseDirectMessages,
   subscribeFirebaseFriendRequests,
   subscribeFirebaseFriends,
+  subscribeFirebasePublicProfile,
+  updateFirebasePublicProfile,
   type DirectMessage,
+  type FirebasePublicProfile,
   type FirebaseUserSearchResult,
   type FriendContact,
   type FriendRequest,
@@ -426,6 +429,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [socialError, setSocialError] = useState('')
   const [activeDmFriend, setActiveDmFriend] = useState<Friend | null>(null)
   const [directMessages, setDirectMessages] = useState<DirectMessage[]>([])
+  const [dmFriendProfile, setDmFriendProfile] = useState<FirebasePublicProfile | null>(null)
   const [dmDraft, setDmDraft] = useState('')
   const [dmError, setDmError] = useState('')
   const [bannedMembers, setBannedMembers] = useState<BannedMember[]>(() => readStoredRecords(userStorageKey(authUser.id, 'banned-members'), isBannedMember))
@@ -623,6 +627,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [activeDmFriend, firebaseUid, view])
 
   useEffect(() => {
+    if (view !== 'dm' || !activeDmFriend) return
+    return subscribeFirebasePublicProfile(activeDmFriend.id, setDmFriendProfile, (error) => {
+      console.error('Impossible de synchroniser le profil de cet ami.', error)
+      setDmError(error.message)
+    })
+  }, [activeDmFriend, view])
+
+  useEffect(() => {
     if (!showCommunityMenu) return
     const closeOnOutsideClick = (event: PointerEvent) => {
       if (event.target instanceof Node && !communityTitleRef.current?.contains(event.target)) {
@@ -710,6 +722,21 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       console.error('Impossible d’enregistrer le profil local.', error)
     }
   }, [authUser.id, profile, profileAppearance])
+
+  useEffect(() => {
+    if (profile.name.trim().length < 2) return
+    const timer = window.setTimeout(() => {
+      void updateFirebasePublicProfile(firebaseUid, {
+        name: profile.name,
+        avatar: profileAppearance.avatar,
+        about: profile.about,
+      }).catch((error: unknown) => {
+        console.error('Impossible de synchroniser le profil public.', error)
+        setSocialError(error instanceof Error ? error.message : 'Impossible de synchroniser le profil public.')
+      })
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [firebaseUid, profile.name, profile.about, profileAppearance.avatar])
 
   useEffect(() => {
     try {
@@ -897,16 +924,18 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setMobileSidebarOpen(false)
   }
 
-  const sendDirectMessage = async () => {
-    if (!activeDmFriend) return
+  const sendDirectMessage = async (): Promise<boolean> => {
+    if (!activeDmFriend) return false
     const text = dmDraft.trim()
-    if (!text) return
+    if (!text) return false
     setDmError('')
     try {
       await sendFirebaseDirectMessage(firebaseUid, activeDmFriend.id, profile.name, text)
       setDmDraft('')
+      return true
     } catch (error) {
       setDmError(error instanceof Error ? error.message : 'Impossible d’envoyer ce message.')
+      return false
     }
   }
 
@@ -1242,11 +1271,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         ) : view === 'dm' && activeDmFriend ? (
           <DirectMessageView
             friend={activeDmFriend}
+            profile={dmFriendProfile?.uid === activeDmFriend.id ? dmFriendProfile : null}
+            currentUserId={firebaseUid}
+            currentAvatar={profileAppearance.avatar}
             messages={directMessages}
             draft={dmDraft}
             error={dmError}
             onDraftChange={setDmDraft}
-            onSend={() => void sendDirectMessage()}
+            onSend={sendDirectMessage}
           />
         ) : view === 'settings' ? (
           <SettingsView
@@ -1616,6 +1648,9 @@ function FriendsView({
 
 function DirectMessageView({
   friend,
+  profile,
+  currentUserId,
+  currentAvatar,
   messages,
   draft,
   error,
@@ -1623,51 +1658,129 @@ function DirectMessageView({
   onSend,
 }: {
   friend: Friend
+  profile: FirebasePublicProfile | null
+  currentUserId: string
+  currentAvatar: string
   messages: DirectMessage[]
   draft: string
   error: string
   onDraftChange: (value: string) => void
-  onSend: () => void
+  onSend: () => Promise<boolean>
 }) {
   const messageListRef = useRef<HTMLDivElement>(null)
+  const cooldownTimer = useRef<number | null>(null)
+  const [isSending, setIsSending] = useState(false)
+  const [isCoolingDown, setIsCoolingDown] = useState(false)
+  const [showFriendProfile, setShowFriendProfile] = useState(false)
+  const friendName = profile?.name ?? friend.name
+  const friendHandle = profile?.handle ?? friend.handle
+  const friendAvatar = profile?.avatar ?? ''
 
   useEffect(() => {
     messageListRef.current?.scrollTo({ top: messageListRef.current.scrollHeight })
   }, [messages])
+
+  useEffect(() => () => {
+    if (cooldownTimer.current !== null) window.clearTimeout(cooldownTimer.current)
+  }, [])
+
+  const sendMessage = async () => {
+    if (isSending || isCoolingDown || !draft.trim()) return
+    setIsSending(true)
+    try {
+      if (await onSend()) {
+        setIsCoolingDown(true)
+        cooldownTimer.current = window.setTimeout(() => {
+          setIsCoolingDown(false)
+          cooldownTimer.current = null
+        }, 1000)
+      }
+    } finally {
+      setIsSending(false)
+    }
+  }
 
   return (
     <div className="dm-page">
       <header className="topbar">
         <div className="channel-heading">
           <MessageCircle size={18} />
-          <strong>{friend.name}</strong>
+          <strong>{friendName}</strong>
           <span className="heading-divider" />
-          <small>@{friend.handle}</small>
+          <small>@{friendHandle}</small>
         </div>
       </header>
       <div className="dm-conversation">
         <div className="dm-messages" ref={messageListRef} aria-live="polite">
           <div className="dm-welcome">
-            <div className="friend-card-avatar" style={{ backgroundColor: friend.color }}>{friend.name.slice(0, 2).toUpperCase()}</div>
-            <h1>{friend.name}</h1>
+            <button
+              type="button"
+              className="dm-friend-avatar-trigger dm-welcome-avatar"
+              style={{ backgroundColor: friend.color, backgroundImage: friendAvatar ? `url("${friendAvatar}")` : undefined }}
+              onClick={() => setShowFriendProfile(true)}
+              aria-label={`Voir le profil de ${friendName}`}
+            >{!friendAvatar && friendName.slice(0, 2).toUpperCase()}</button>
+            <h1>{friendName}</h1>
+            <small>@{friendHandle}</small>
             <p>C’est le début de votre conversation privée.</p>
           </div>
-          {messages.map((message) => (
+          {messages.map((message) => {
+            const isFriendMessage = message.senderUid === friend.id
+              || (message.senderUid !== currentUserId && message.author === friend.name)
+            return (
             <article className="message" key={message.id}>
-              <div className="avatar message-avatar" style={{ background: friend.color }}>{message.author.slice(0, 2).toUpperCase()}</div>
+              {isFriendMessage ? (
+                <button
+                  type="button"
+                  className="dm-friend-avatar-trigger avatar message-avatar"
+                  style={{ backgroundColor: friend.color, backgroundImage: friendAvatar ? `url("${friendAvatar}")` : undefined }}
+                  onClick={() => setShowFriendProfile(true)}
+                  aria-label={`Voir le profil de ${friendName}`}
+                >{!friendAvatar && friendName.slice(0, 2).toUpperCase()}</button>
+              ) : (
+                <div
+                  className="avatar message-avatar"
+                  style={{ backgroundColor: '#7967c8', backgroundImage: currentAvatar ? `url("${currentAvatar}")` : undefined }}
+                >{!currentAvatar && message.author.slice(0, 2).toUpperCase()}</div>
+              )}
               <div className="message-body">
-                <div className="message-meta"><strong>{message.author}</strong><time>{message.time}</time></div>
+                <div className="message-meta"><strong>{isFriendMessage ? friendName : message.author}</strong><time>{message.time}</time></div>
                 <p>{message.text}</p>
               </div>
             </article>
-          ))}
+            )
+          })}
         </div>
-        <form className="dm-composer" onSubmit={(event) => { event.preventDefault(); onSend() }}>
-          <input value={draft} maxLength={2000} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSend() } }} placeholder={`Écrire à ${friend.name}`} aria-label={`Message à ${friend.name}`} />
-          <button type="submit" disabled={!draft.trim()} aria-label="Envoyer le message"><Send size={16} /></button>
+        <form className="dm-composer" onSubmit={(event) => { event.preventDefault(); void sendMessage() }}>
+          <input value={draft} maxLength={2000} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage() } }} placeholder={`Écrire à ${friendName}`} aria-label={`Message à ${friendName}`} />
+          <button type="submit" disabled={!draft.trim() || isSending || isCoolingDown} aria-label="Envoyer le message" title="Limite d’un message par seconde">
+            <Send size={16} />
+          </button>
         </form>
         {error && <p className="dm-error" role="alert">{error}</p>}
       </div>
+      {showFriendProfile && (
+        <div className="dm-profile-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setShowFriendProfile(false)
+        }}>
+          <article className="dm-profile-card" role="dialog" aria-modal="true" aria-label={`Profil de ${friendName}`}>
+            <button type="button" className="dm-profile-close" onClick={() => setShowFriendProfile(false)} aria-label="Fermer le profil">
+              <X size={16} />
+            </button>
+            <div className="dm-profile-banner" />
+            <div
+              className="dm-profile-avatar"
+              style={{ backgroundColor: friend.color, backgroundImage: friendAvatar ? `url("${friendAvatar}")` : undefined }}
+            >{!friendAvatar && friendName.slice(0, 2).toUpperCase()}</div>
+            <div className="dm-profile-details">
+              <h2>{friendName}</h2>
+              <span>@{friendHandle}</span>
+              <p>{profile?.about || 'Cet utilisateur n’a pas encore ajouté de bio.'}</p>
+              <div><small>Identifiant public</small><code>{profile?.publicId || 'Indisponible'}</code></div>
+            </div>
+          </article>
+        </div>
+      )}
     </div>
   )
 }
@@ -2098,13 +2211,43 @@ function SettingsView({
       setUploadError('Veuillez choisir un fichier image.')
       return
     }
+    if (file.size > 10 * 1024 * 1024) {
+      setUploadError('Choisis une image de moins de 10 Mo.')
+      return
+    }
 
     const reader = new FileReader()
     reader.onload = () => {
       const image = reader.result
       if (typeof image === 'string') {
-        onAppearanceChange((current) => ({ ...current, [key]: image }))
-        setUploadError('')
+        if (key === 'bannerImage') {
+          onAppearanceChange((current) => ({ ...current, [key]: image }))
+          setUploadError('')
+          return
+        }
+
+        const avatar = new Image()
+        avatar.onload = () => {
+          const canvas = document.createElement('canvas')
+          const scale = Math.min(1, 256 / Math.max(avatar.naturalWidth, avatar.naturalHeight))
+          canvas.width = Math.max(1, Math.round(avatar.naturalWidth * scale))
+          canvas.height = Math.max(1, Math.round(avatar.naturalHeight * scale))
+          const context = canvas.getContext('2d')
+          if (!context) {
+            setUploadError('Cette image ne peut pas être optimisée dans ce navigateur.')
+            return
+          }
+          context.drawImage(avatar, 0, 0, canvas.width, canvas.height)
+          const optimizedAvatar = canvas.toDataURL('image/webp', 0.8)
+          if (optimizedAvatar.length > 300_000) {
+            setUploadError('Cette image est trop volumineuse pour être partagée.')
+            return
+          }
+          onAppearanceChange((current) => ({ ...current, avatar: optimizedAvatar }))
+          setUploadError('')
+        }
+        avatar.onerror = () => setUploadError("L'image n'a pas pu être décodée.")
+        avatar.src = image
       }
     }
     reader.onerror = () => setUploadError("L'image n'a pas pu être chargée.")

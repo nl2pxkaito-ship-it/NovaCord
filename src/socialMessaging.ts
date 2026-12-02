@@ -44,9 +44,19 @@ export type FirebaseUserSearchResult = {
 
 export type DirectMessage = {
   id: string
+  senderUid: string
   text: string
   author: string
   time: string
+}
+
+export type FirebasePublicProfile = {
+  uid: string
+  name: string
+  handle: string
+  publicId: string
+  avatar: string
+  about: string
 }
 
 function mapFriend(id: string, value: DocumentData): FriendContact {
@@ -105,6 +115,58 @@ export async function ensureFirebasePublicProfile(uid: string, account: LocalAcc
       createdAt: account.createdAt,
     })
   })
+}
+
+export async function updateFirebasePublicProfile(
+  uid: string,
+  profile: { name: string; avatar: string; about: string },
+): Promise<void> {
+  if (profile.name.trim().length < 2 || profile.name.trim().length > 32) {
+    throw new Error('Le pseudo public doit contenir entre 2 et 32 caractères.')
+  }
+  if (profile.avatar.length > 300_000) {
+    throw new Error('L’avatar est trop volumineux pour être partagé. Choisis une image plus petite.')
+  }
+  if (profile.about.length > 190) throw new Error('La bio ne peut pas dépasser 190 caractères.')
+
+  await updateDoc(doc(getFirebaseFirestore(), 'users', uid), {
+    nickname: profile.name.trim(),
+    avatar: profile.avatar,
+    about: profile.about.trim(),
+  })
+}
+
+export function subscribeFirebasePublicProfile(
+  uid: string,
+  onProfile: (profile: FirebasePublicProfile) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  return onSnapshot(doc(getFirebaseFirestore(), 'users', uid), (snapshot) => {
+    if (!snapshot.exists()) {
+      onError(new Error('Le profil public de cet ami est introuvable.'))
+      return
+    }
+
+    const data = snapshot.data()
+    if (
+      typeof data.nickname !== 'string'
+      || typeof data.username !== 'string'
+      || typeof data.publicId !== 'string'
+      || (data.avatar !== undefined && typeof data.avatar !== 'string')
+      || (data.about !== undefined && typeof data.about !== 'string')
+    ) {
+      onError(new Error('Le profil public de cet ami est invalide.'))
+      return
+    }
+    onProfile({
+      uid,
+      name: data.nickname,
+      handle: data.username,
+      publicId: data.publicId,
+      avatar: typeof data.avatar === 'string' ? data.avatar : '',
+      about: typeof data.about === 'string' ? data.about : '',
+    })
+  }, onError)
 }
 
 export async function searchFirebaseUsers(searchInput: string, currentUid: string): Promise<FirebaseUserSearchResult[]> {
@@ -305,6 +367,7 @@ export function subscribeFirebaseDirectMessages(
           const sentAt = data.sentAt?.toDate?.()
           return {
             id: message.id,
+            senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
             text: data.text,
             author: data.author,
             time: sentAt instanceof Date
@@ -333,14 +396,24 @@ export async function sendFirebaseDirectMessage(
   if (!text || text.length > 2000) throw new Error('Un message doit contenir entre 1 et 2 000 caractères.')
   const db = getFirebaseFirestore()
   const conversationRef = doc(db, 'conversations', directConversationId(uid, friendUid))
-  const conversation = await getDoc(conversationRef)
-  if (!conversation.exists() || !conversation.data().members?.includes(uid)) {
-    throw new Error('Cette conversation n’est pas disponible. Vérifie que cette personne est toujours dans tes amis.')
-  }
-  await addDoc(collection(conversationRef, 'messages'), {
-    senderUid: uid,
-    author: author.slice(0, 32),
-    text,
-    sentAt: serverTimestamp(),
+  const messageRef = doc(collection(conversationRef, 'messages'))
+  await runTransaction(db, async (transaction) => {
+    const conversation = await transaction.get(conversationRef)
+    if (!conversation.exists() || !conversation.data().members?.includes(uid)) {
+      throw new Error('Cette conversation n’est pas disponible. Vérifie que cette personne est toujours dans tes amis.')
+    }
+
+    const lastMessageAt = conversation.data().lastMessageAt?.toDate?.()
+    if (lastMessageAt instanceof Date && Date.now() - lastMessageAt.getTime() < 1000) {
+      throw new Error('Attends une seconde avant d’envoyer un autre message.')
+    }
+
+    transaction.update(conversationRef, { lastMessageAt: serverTimestamp() })
+    transaction.set(messageRef, {
+      senderUid: uid,
+      author: author.slice(0, 32),
+      text,
+      sentAt: serverTimestamp(),
+    })
   })
 }
