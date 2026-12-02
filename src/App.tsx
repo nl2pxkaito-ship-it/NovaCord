@@ -1,10 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type SetStateAction } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type FormEvent, type MouseEvent, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Bell, ChevronDown, Headphones, Hash, Inbox, Menu, Users,
   Mic, Plus, Search, Settings, Sparkles, Video, Volume2, X, Zap, Send,
   CalendarDays, Pin, MessageCircle, Upload, UserRound, LogOut, Shield, Ban,
-  Copy, Trash2,
+  Copy, Trash2, Flag,
 } from 'lucide-react'
 import AuthView from './AuthView'
 import EmailVerificationView from './EmailVerificationView'
@@ -20,21 +20,26 @@ import {
 import { grantFirebaseBadge, subscribeFirebaseBadgeAssignments, type BadgeId } from './firebaseBadges'
 import {
   acceptFirebaseFriendRequest,
+  blockFirebaseUser,
   declineFirebaseFriendRequest,
   removeFirebaseFriend,
+  reportFirebaseUser,
   searchFirebaseUsers,
   sendFirebaseDirectMessage,
   sendFirebaseFriendRequest,
   subscribeFirebaseDirectMessages,
+  subscribeFirebaseBlockedUsers,
   subscribeFirebaseFriendRequests,
   subscribeFirebaseFriends,
   subscribeFirebasePublicProfile,
+  unblockFirebaseUser,
   updateFirebasePublicProfile,
   type DirectMessage,
   type FirebasePublicProfile,
   type FirebaseUserSearchResult,
   type FriendContact,
   type FriendRequest,
+  type UserReportReason,
 } from './socialMessaging'
 import { fetchNitroSubscription, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
 import type { LocalAccount } from './localAuth'
@@ -407,6 +412,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const communityTitleRef = useRef<HTMLDivElement>(null)
   const [communities, setCommunities] = useState<Community[]>(() => readCommunities(userStorageKey(authUser.id, 'communities')))
   const [friends, setFriends] = useState<Friend[]>([])
+  const [blockedUserIds, setBlockedUserIds] = useState<string[]>([])
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([])
   const [socialError, setSocialError] = useState('')
   const [activeDmFriend, setActiveDmFriend] = useState<Friend | null>(null)
@@ -573,6 +579,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     ? profile.status || activePresence.description
     : activePresence.description
   const currentBadges = new Set<BadgeId>(badgeAssignments[firebaseUid] ?? [])
+  const dmFriendBadges = new Set<BadgeId>(activeDmFriend ? badgeAssignments[activeDmFriend.id] ?? [] : [])
+  if (activeDmFriend?.id === OWNER_FIREBASE_UID) dmFriendBadges.add('owner')
   const hasStaffAccess = isOwner || currentBadges.has('moderator')
   const earnedBadges = new Set<BadgeId>(currentBadges)
   if (isOwner) earnedBadges.add('owner')
@@ -609,6 +617,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     console.error('Impossible de synchroniser les badges.', error)
     setSocialError(error.message)
   }), [])
+
+  useEffect(() => subscribeFirebaseBlockedUsers(firebaseUid, setBlockedUserIds, (error) => {
+    console.error('Impossible de synchroniser les comptes bloqués.', error)
+    setSocialError(error.message)
+  }), [firebaseUid])
 
   useEffect(() => {
     if (view !== 'dm' || !activeDmFriend) return
@@ -725,13 +738,15 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         name: profile.name,
         avatar: profileAppearance.avatar,
         about: profile.about,
+        banner: profileAppearance.bannerImage,
+        bannerColor: profileAppearance.bannerColor,
       }).catch((error: unknown) => {
         console.error('Impossible de synchroniser le profil public.', error)
         setSocialError(error instanceof Error ? error.message : 'Impossible de synchroniser le profil public.')
       })
     }, 350)
     return () => window.clearTimeout(timer)
-  }, [firebaseUid, profile.name, profile.about, profileAppearance.avatar])
+  }, [firebaseUid, profile.name, profile.about, profileAppearance.avatar, profileAppearance.bannerColor, profileAppearance.bannerImage])
 
   useEffect(() => {
     try {
@@ -905,10 +920,31 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setSocialError('')
     try {
       await removeFirebaseFriend(firebaseUid, friendId)
+      return true
     } catch (error) {
       setSocialError(error instanceof Error ? error.message : 'Impossible de retirer cet ami.')
+      return false
     }
   }
+
+  const removeFriendFromProfile = async (friendId: string) => {
+    if (!await removeFriend(friendId)) return
+    setActiveDmFriend(null)
+    setDmFriendProfile(null)
+    setDirectMessages([])
+    setView('friends')
+  }
+
+  const toggleBlockedUser = async (targetUid: string) => {
+    if (blockedUserIds.includes(targetUid)) {
+      await unblockFirebaseUser(firebaseUid, targetUid)
+      return
+    }
+    await blockFirebaseUser(firebaseUid, targetUid)
+  }
+
+  const submitUserReport = (targetUid: string, reason: UserReportReason, details: string) =>
+    reportFirebaseUser(firebaseUid, targetUid, reason, details)
 
   const openDirectMessage = (friend: Friend) => {
     setActiveDmFriend(friend)
@@ -921,6 +957,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   const sendDirectMessage = async (): Promise<boolean> => {
     if (!activeDmFriend) return false
+    if (blockedUserIds.includes(activeDmFriend.id)) {
+      setDmError('Tu as bloqué ce compte. Débloque-le depuis son profil pour envoyer un message.')
+      return false
+    }
+    if (!friends.some((friend) => friend.id === activeDmFriend.id)) {
+      setDmError('Cette personne n’est plus dans tes amis. Envoie-lui une nouvelle demande pour reprendre la conversation.')
+      return false
+    }
     const text = dmDraft.trim()
     if (!text) return false
     setDmError('')
@@ -1267,6 +1311,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           <DirectMessageView
             friend={activeDmFriend}
             profile={dmFriendProfile?.uid === activeDmFriend.id ? dmFriendProfile : null}
+            badges={[...dmFriendBadges]}
+            isBlocked={blockedUserIds.includes(activeDmFriend.id)}
+            hasFriendship={friends.some((friend) => friend.id === activeDmFriend.id)}
             currentUserId={firebaseUid}
             currentAvatar={profileAppearance.avatar}
             messages={directMessages}
@@ -1274,6 +1321,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             error={dmError}
             onDraftChange={setDmDraft}
             onSend={sendDirectMessage}
+            onRemoveFriend={() => removeFriendFromProfile(activeDmFriend.id)}
+            onToggleBlock={() => toggleBlockedUser(activeDmFriend.id)}
+            onReport={(reason, details) => submitUserReport(activeDmFriend.id, reason, details)}
           />
         ) : view === 'settings' ? (
           <SettingsView
@@ -1303,6 +1353,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onAssignBadge={grantFirebaseBadge}
             boostedServerIds={boostedServerIds}
             onBoostedServerIdsChange={setBoostedServerIds}
+            blockedUserIds={blockedUserIds}
+            onBlockUser={(targetUid) => blockFirebaseUser(firebaseUid, targetUid)}
+            onUnblockUser={(targetUid) => unblockFirebaseUser(firebaseUid, targetUid)}
             presenceStatus={presenceStatus}
             onClose={() => setView(activeCommunityId ? 'home' : 'friends')}
           />
@@ -1647,6 +1700,9 @@ function FriendsView({
 function DirectMessageView({
   friend,
   profile,
+  badges,
+  isBlocked,
+  hasFriendship,
   currentUserId,
   currentAvatar,
   messages,
@@ -1654,9 +1710,15 @@ function DirectMessageView({
   error,
   onDraftChange,
   onSend,
+  onRemoveFriend,
+  onToggleBlock,
+  onReport,
 }: {
   friend: Friend
   profile: FirebasePublicProfile | null
+  badges: BadgeId[]
+  isBlocked: boolean
+  hasFriendship: boolean
   currentUserId: string
   currentAvatar: string
   messages: DirectMessage[]
@@ -1664,12 +1726,21 @@ function DirectMessageView({
   error: string
   onDraftChange: (value: string) => void
   onSend: () => Promise<boolean>
+  onRemoveFriend: () => Promise<void>
+  onToggleBlock: () => Promise<void>
+  onReport: (reason: UserReportReason, details: string) => Promise<void>
 }) {
   const messageListRef = useRef<HTMLDivElement>(null)
   const cooldownTimer = useRef<number | null>(null)
   const [isSending, setIsSending] = useState(false)
   const [isCoolingDown, setIsCoolingDown] = useState(false)
   const [showFriendProfile, setShowFriendProfile] = useState(false)
+  const [showReportForm, setShowReportForm] = useState(false)
+  const [reportReason, setReportReason] = useState<UserReportReason>('spam')
+  const [reportDetails, setReportDetails] = useState('')
+  const [profileActionError, setProfileActionError] = useState('')
+  const [profileActionNotice, setProfileActionNotice] = useState('')
+  const [profileActionPending, setProfileActionPending] = useState(false)
   const friendName = profile?.name ?? friend.name
   const friendHandle = profile?.handle ?? friend.handle
   const friendAvatar = profile?.avatar ?? ''
@@ -1683,7 +1754,7 @@ function DirectMessageView({
   }, [])
 
   const sendMessage = async () => {
-    if (isSending || isCoolingDown || !draft.trim()) return
+    if (isSending || isCoolingDown || isBlocked || !hasFriendship || !draft.trim()) return
     setIsSending(true)
     try {
       if (await onSend()) {
@@ -1695,6 +1766,39 @@ function DirectMessageView({
       }
     } finally {
       setIsSending(false)
+    }
+  }
+
+  const toggleBlock = async () => {
+    setProfileActionError('')
+    setProfileActionNotice('')
+    setProfileActionPending(true)
+    try {
+      await onToggleBlock()
+      setProfileActionNotice(isBlocked
+        ? 'Compte débloqué. Envoie une nouvelle demande d’ami pour reprendre la conversation.'
+        : 'Compte bloqué et retiré de tes amis.')
+    } catch (error) {
+      setProfileActionError(error instanceof Error ? error.message : 'Impossible de modifier le blocage.')
+    } finally {
+      setProfileActionPending(false)
+    }
+  }
+
+  const submitReport = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setProfileActionError('')
+    setProfileActionNotice('')
+    setProfileActionPending(true)
+    try {
+      await onReport(reportReason, reportDetails)
+      setReportDetails('')
+      setShowReportForm(false)
+      setProfileActionNotice('Ton signalement a été envoyé à l’équipe de modération.')
+    } catch (error) {
+      setProfileActionError(error instanceof Error ? error.message : 'Impossible d’envoyer le signalement.')
+    } finally {
+      setProfileActionPending(false)
     }
   }
 
@@ -1751,10 +1855,12 @@ function DirectMessageView({
         </div>
         <form className="dm-composer" onSubmit={(event) => { event.preventDefault(); void sendMessage() }}>
           <input value={draft} maxLength={2000} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage() } }} placeholder={`Écrire à ${friendName}`} aria-label={`Message à ${friendName}`} />
-          <button type="submit" disabled={!draft.trim() || isSending || isCoolingDown} aria-label="Envoyer le message" title="Limite d’un message par seconde">
+          <button type="submit" disabled={!draft.trim() || isSending || isCoolingDown || isBlocked || !hasFriendship} aria-label="Envoyer le message" title={isBlocked ? 'Débloque ce compte pour envoyer un message' : !hasFriendship ? 'Ajoute ce compte à tes amis pour envoyer un message' : 'Limite d’un message par seconde'}>
             <Send size={16} />
           </button>
         </form>
+        {isBlocked && <p className="dm-error" role="status">Tu as bloqué ce compte. Débloque-le depuis son profil pour reprendre la conversation.</p>}
+        {!isBlocked && !hasFriendship && <p className="dm-error" role="status">Cette personne n’est plus dans tes amis. Envoie-lui une nouvelle demande pour reprendre la conversation.</p>}
         {error && <p className="dm-error" role="alert">{error}</p>}
       </div>
       {showFriendProfile && (
@@ -1765,7 +1871,12 @@ function DirectMessageView({
             <button type="button" className="dm-profile-close" onClick={() => setShowFriendProfile(false)} aria-label="Fermer le profil">
               <X size={16} />
             </button>
-            <div className="dm-profile-banner" />
+            <div
+              className="dm-profile-banner"
+              style={profile?.banner
+                ? { backgroundImage: `url("${profile.banner}")` }
+                : { backgroundColor: profile?.bannerColor ?? '#34314e' }}
+            />
             <div
               className="dm-profile-avatar"
               style={{ backgroundColor: friend.color, backgroundImage: friendAvatar ? `url("${friendAvatar}")` : undefined }}
@@ -1775,6 +1886,51 @@ function DirectMessageView({
               <span>@{friendHandle}</span>
               <p>{profile?.about || 'Cet utilisateur n’a pas encore ajouté de bio.'}</p>
               <div><small>Identifiant public</small><code>{profile?.publicId || 'Indisponible'}</code></div>
+              <section className="dm-profile-badges" aria-label="Badges du profil">
+                <small>Badges</small>
+                <div className="profile-badge-row">
+                  {badges.length
+                    ? badges.map((badgeId) => {
+                      const badge = badgeCatalog.find((item) => item.id === badgeId)
+                      return badge ? <ProfileBadgeIcon key={badgeId} badge={badge} /> : null
+                    })
+                    : <span>Aucun badge pour le moment.</span>}
+                </div>
+              </section>
+              <div className="dm-profile-actions">
+                <button type="button" className="remove-friend-action" disabled={profileActionPending || !hasFriendship} onClick={() => void onRemoveFriend()}>
+                  <Trash2 size={14} /> Supprimer de mes amis
+                </button>
+                <button type="button" disabled={profileActionPending} onClick={() => void toggleBlock()}>
+                  <Ban size={14} /> {isBlocked ? 'Débloquer' : 'Bloquer'}
+                </button>
+                <button type="button" disabled={profileActionPending} onClick={() => { setShowReportForm((show) => !show); setProfileActionError('') }}>
+                  <Flag size={14} /> Signaler
+                </button>
+              </div>
+              {showReportForm && (
+                <form className="dm-profile-report" onSubmit={(event) => void submitReport(event)}>
+                  <label>Motif du signalement
+                    <select value={reportReason} onChange={(event) => {
+                      const value = event.target.value
+                      if (value === 'spam' || value === 'harassment' || value === 'inappropriate' || value === 'other') {
+                        setReportReason(value)
+                      }
+                    }}>
+                      <option value="spam">Spam ou arnaque</option>
+                      <option value="harassment">Harcèlement</option>
+                      <option value="inappropriate">Contenu inapproprié</option>
+                      <option value="other">Autre</option>
+                    </select>
+                  </label>
+                  <label>Détails (facultatifs)
+                    <textarea maxLength={1000} value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} />
+                  </label>
+                  <button type="submit" disabled={profileActionPending}>Envoyer le signalement</button>
+                </form>
+              )}
+              {profileActionError && <p className="dm-profile-action-error" role="alert">{profileActionError}</p>}
+              {profileActionNotice && <p className="dm-profile-action-notice" role="status">{profileActionNotice}</p>}
             </div>
           </article>
         </div>
@@ -2159,6 +2315,9 @@ function SettingsView({
   onAssignBadge,
   boostedServerIds,
   onBoostedServerIdsChange,
+  blockedUserIds,
+  onBlockUser,
+  onUnblockUser,
   presenceStatus,
   onClose,
 }: {
@@ -2188,6 +2347,9 @@ function SettingsView({
   onAssignBadge: (targetPublicId: string, badgeId: BadgeId) => Promise<void>
   boostedServerIds: string[]
   onBoostedServerIdsChange: Dispatch<SetStateAction<string[]>>
+  blockedUserIds: string[]
+  onBlockUser: (targetUid: string) => Promise<void>
+  onUnblockUser: (targetUid: string) => Promise<void>
   presenceStatus: PresenceStatus
   onClose: () => void
 }) {
@@ -2223,36 +2385,52 @@ function SettingsView({
     const reader = new FileReader()
     reader.onload = () => {
       const image = reader.result
-      if (typeof image === 'string') {
-        if (key === 'bannerImage') {
-          onAppearanceChange((current) => ({ ...current, [key]: image }))
-          setUploadError('')
+      if (typeof image !== 'string') {
+        setUploadError("L'image n'a pas pu être lue.")
+        return
+      }
+
+      if (key === 'bannerImage' && file.type === 'image/gif') {
+        if (image.length > 500_000) {
+          setUploadError('Le GIF de bannière doit rester sous 350 Ko pour être partagé et conserver son animation.')
           return
         }
-
-        const avatar = new Image()
-        avatar.onload = () => {
-          const canvas = document.createElement('canvas')
-          const scale = Math.min(1, 256 / Math.max(avatar.naturalWidth, avatar.naturalHeight))
-          canvas.width = Math.max(1, Math.round(avatar.naturalWidth * scale))
-          canvas.height = Math.max(1, Math.round(avatar.naturalHeight * scale))
-          const context = canvas.getContext('2d')
-          if (!context) {
-            setUploadError('Cette image ne peut pas être optimisée dans ce navigateur.')
-            return
-          }
-          context.drawImage(avatar, 0, 0, canvas.width, canvas.height)
-          const optimizedAvatar = canvas.toDataURL('image/webp', 0.8)
-          if (optimizedAvatar.length > 300_000) {
-            setUploadError('Cette image est trop volumineuse pour être partagée.')
-            return
-          }
-          onAppearanceChange((current) => ({ ...current, avatar: optimizedAvatar }))
-          setUploadError('')
-        }
-        avatar.onerror = () => setUploadError("L'image n'a pas pu être décodée.")
-        avatar.src = image
+        onAppearanceChange((current) => ({ ...current, bannerImage: image }))
+        setUploadError('')
+        return
       }
+
+      const sourceImage = new Image()
+      sourceImage.onload = () => {
+        const maximumDimension = key === 'avatar' ? 256 : 1600
+        const maximumLength = key === 'avatar' ? 300_000 : 500_000
+        const scale = Math.min(1, maximumDimension / Math.max(sourceImage.naturalWidth, sourceImage.naturalHeight))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(sourceImage.naturalWidth * scale))
+        canvas.height = Math.max(1, Math.round(sourceImage.naturalHeight * scale))
+        const context = canvas.getContext('2d')
+        if (!context) {
+          setUploadError('Cette image ne peut pas être optimisée dans ce navigateur.')
+          return
+        }
+        context.drawImage(sourceImage, 0, 0, canvas.width, canvas.height)
+        let quality = 0.82
+        let optimizedImage = canvas.toDataURL('image/webp', quality)
+        while (optimizedImage.length > maximumLength && quality > 0.52) {
+          quality = Math.max(0.5, quality - 0.1)
+          optimizedImage = canvas.toDataURL('image/webp', quality)
+        }
+        if (optimizedImage.length > maximumLength) {
+          setUploadError(key === 'avatar'
+            ? 'Cette image est trop volumineuse pour être partagée.'
+            : 'Cette bannière est trop volumineuse même après optimisation.')
+          return
+        }
+        onAppearanceChange((current) => ({ ...current, [key]: optimizedImage }))
+        setUploadError('')
+      }
+      sourceImage.onerror = () => setUploadError("L'image n'a pas pu être décodée.")
+      sourceImage.src = image
     }
     reader.onerror = () => setUploadError("L'image n'a pas pu être chargée.")
     reader.readAsDataURL(file)
@@ -2462,7 +2640,14 @@ function SettingsView({
               </section>
             </section>
             ) : (
-              <AccountSettingsExtras page={settingsCategory} userId={profileId} friends={friends} />
+              <AccountSettingsExtras
+                page={settingsCategory}
+                userId={profileId}
+                friends={friends}
+                blockedUserIds={blockedUserIds}
+                onBlockUser={onBlockUser}
+                onUnblockUser={onUnblockUser}
+              />
             )}
           </div>
         </main>
@@ -2514,6 +2699,7 @@ function SettingsView({
               <input type="file" accept="image/*" onChange={(event) => loadImage(event.target.files?.[0], 'bannerImage')} />
             </label>
           </div>
+          <small className="banner-gif-note">Les GIF animés jusqu’à 350 Ko sont conservés et partagés avec le profil.</small>
           {appearance.bannerImage && <button className="remove-banner" onClick={() => onAppearanceChange((current) => ({ ...current, bannerImage: '' }))}>Retirer l’image de bannière</button>}
           {uploadError && <p className="upload-error" role="alert">{uploadError}</p>}
         </section>

@@ -148,10 +148,16 @@ export function AccountSettingsExtras({
   page,
   userId,
   friends,
+  blockedUserIds,
+  onBlockUser,
+  onUnblockUser,
 }: {
   page: SettingsPage
   userId: string
   friends: { id: string; name: string; handle: string }[]
+  blockedUserIds: string[]
+  onBlockUser: (targetUid: string) => Promise<void>
+  onUnblockUser: (targetUid: string) => Promise<void>
 }) {
   const storageKey = preferenceStorageKey(userId)
   const [preferences, setPreferences] = useState(() => readPreferences(storageKey))
@@ -175,7 +181,14 @@ export function AccountSettingsExtras({
         <PrivacySettings preferences={preferences} updatePreference={updatePreference} />
       )}
       {page === 'messaging' && (
-        <MessagingSettings preferences={preferences} updatePreference={updatePreference} friends={friends} />
+        <MessagingSettings
+          preferences={preferences}
+          updatePreference={updatePreference}
+          friends={friends}
+          blockedUserIds={blockedUserIds}
+          onBlockUser={onBlockUser}
+          onUnblockUser={onUnblockUser}
+        />
       )}
       {page === 'notifications' && (
         <NotificationSettings preferences={preferences} updatePreference={updatePreference} />
@@ -297,13 +310,21 @@ function MessagingSettings({
   preferences,
   updatePreference,
   friends,
+  blockedUserIds,
+  onBlockUser,
+  onUnblockUser,
 }: {
   preferences: AccountPreferences
   updatePreference: <K extends keyof AccountPreferences>(key: K, value: AccountPreferences[K]) => void
   friends: { id: string; name: string; handle: string }[]
+  blockedUserIds: string[]
+  onBlockUser: (targetUid: string) => Promise<void>
+  onUnblockUser: (targetUid: string) => Promise<void>
 }) {
   const [section, setSection] = useState<'content' | 'spam' | 'direct' | 'requests' | 'games' | 'blocked'>('content')
   const [friendToBlock, setFriendToBlock] = useState('')
+  const [blockActionError, setBlockActionError] = useState('')
+  const [pendingBlockUid, setPendingBlockUid] = useState('')
   const sections = [
     { id: 'content', label: 'Filtres de contenu' },
     { id: 'spam', label: 'Filtres de spam' },
@@ -312,7 +333,31 @@ function MessagingSettings({
     { id: 'games', label: 'Jeux connectés' },
     { id: 'blocked', label: 'Ignorer et bloquer' },
   ] as const
-  const updateBlocked = (blockedUserIds: string[]) => updatePreference('blockedUserIds', blockedUserIds)
+  const blockFriend = async () => {
+    if (!friendToBlock) return
+    setPendingBlockUid(friendToBlock)
+    setBlockActionError('')
+    try {
+      await onBlockUser(friendToBlock)
+      setFriendToBlock('')
+    } catch (error) {
+      setBlockActionError(error instanceof Error ? error.message : 'Impossible de bloquer ce compte.')
+    } finally {
+      setPendingBlockUid('')
+    }
+  }
+
+  const unblockUser = async (targetUid: string) => {
+    setPendingBlockUid(targetUid)
+    setBlockActionError('')
+    try {
+      await onUnblockUser(targetUid)
+    } catch (error) {
+      setBlockActionError(error instanceof Error ? error.message : 'Impossible de débloquer ce compte.')
+    } finally {
+      setPendingBlockUid('')
+    }
+  }
 
   return (
     <div className="messaging-settings">
@@ -400,32 +445,34 @@ function MessagingSettings({
         {section === 'blocked' && (
           <>
             <h2>Ignorer et bloquer</h2>
-            <p className="settings-page-description">Cette liste est locale et ne bloque pas encore les messages des comptes sur le service.</p>
+            <p className="settings-page-description">Les comptes bloqués ne peuvent plus t’envoyer de demandes d’amis ni de messages privés. Le blocage est synchronisé avec ton compte.</p>
             <div className="blocked-user-add">
               <select aria-label="Choisir un ami à bloquer" value={friendToBlock} onChange={(event) => setFriendToBlock(event.target.value)}>
                 <option value="">Choisir un profil…</option>
-                {friends.filter((friend) => !preferences.blockedUserIds.includes(friend.id)).map((friend) => (
+                {friends.filter((friend) => !blockedUserIds.includes(friend.id)).map((friend) => (
                   <option key={friend.id} value={friend.id}>{friend.name} · @{friend.handle}</option>
                 ))}
               </select>
-              <button disabled={!friendToBlock} onClick={() => {
-                if (friendToBlock) updateBlocked([...preferences.blockedUserIds, friendToBlock])
-                setFriendToBlock('')
-              }}>Bloquer</button>
+              <button disabled={!friendToBlock || pendingBlockUid !== ''} onClick={() => void blockFriend()}>
+                {pendingBlockUid === friendToBlock ? 'Blocage…' : 'Bloquer'}
+              </button>
             </div>
             <div className="blocked-users-list">
-              <strong>Comptes bloqués · {preferences.blockedUserIds.length}</strong>
-              {preferences.blockedUserIds.length === 0 && <p>Aucun compte bloqué.</p>}
-              {preferences.blockedUserIds.map((id) => {
+              <strong>Comptes bloqués · {blockedUserIds.length}</strong>
+              {blockedUserIds.length === 0 && <p>Aucun compte bloqué.</p>}
+              {blockedUserIds.map((id) => {
                 const friend = friends.find((item) => item.id === id)
                 return (
                   <div className="blocked-user-row" key={id}>
                     <span><strong>{friend?.name ?? 'Profil local'}</strong><small>{friend ? `@${friend.handle}` : id}</small></span>
-                    <button onClick={() => updateBlocked(preferences.blockedUserIds.filter((blockedId) => blockedId !== id))}>Débloquer</button>
+                    <button disabled={pendingBlockUid !== ''} onClick={() => void unblockUser(id)}>
+                      {pendingBlockUid === id ? 'Déblocage…' : 'Débloquer'}
+                    </button>
                   </div>
                 )
               })}
             </div>
+            {blockActionError && <p className="settings-storage-notice" role="alert">{blockActionError}</p>}
           </>
         )}
       </div>

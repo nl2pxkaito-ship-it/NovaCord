@@ -31,6 +31,22 @@ service cloud.firestore {
       return isConfiguredBadgeOwner() || hasOwnerBadge();
     }
 
+    function isBlocked(blockerUid, targetUid) {
+      return exists(
+        /databases/$(database)/documents/users/$(blockerUid)/blocked/$(targetUid)
+      );
+    }
+
+    function canInteract(firstUid, secondUid) {
+      return !isBlocked(firstUid, secondUid)
+        && !isBlocked(secondUid, firstUid);
+    }
+
+    function isStaff() {
+      return signedIn()
+        && (isConfiguredBadgeOwner() || request.auth.token.staff == true);
+    }
+
     function isPair(firstUid, secondUid) {
       return firstUid != secondUid;
     }
@@ -50,7 +66,8 @@ service cloud.firestore {
       ).data.handle is string
         && getAfter(
           /databases/$(database)/documents/users/$(secondUid)/friends/$(firstUid)
-        ).data.handle is string;
+        ).data.handle is string
+        && canInteract(firstUid, secondUid);
     }
 
     function hasCurrentFriendship(firstUid, secondUid) {
@@ -59,7 +76,8 @@ service cloud.firestore {
         )
           && exists(
             /databases/$(database)/documents/users/$(secondUid)/friends/$(firstUid)
-          );
+          )
+          && canInteract(firstUid, secondUid);
     }
 
     match /users/{uid} {
@@ -81,7 +99,7 @@ service cloud.firestore {
       allow update: if signedIn()
         && request.auth.uid == uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'nickname', 'avatar', 'about'
+          'nickname', 'avatar', 'about', 'banner', 'bannerColor'
         ])
         && request.resource.data.nickname is string
         && request.resource.data.nickname.size() >= 2
@@ -91,7 +109,13 @@ service cloud.firestore {
             && request.resource.data.avatar.size() <= 300000))
         && (!('about' in request.resource.data)
           || (request.resource.data.about is string
-            && request.resource.data.about.size() <= 190));
+            && request.resource.data.about.size() <= 190))
+        && (!('banner' in request.resource.data)
+          || (request.resource.data.banner is string
+            && request.resource.data.banner.size() <= 500000))
+        && (!('bannerColor' in request.resource.data)
+          || (request.resource.data.bannerColor is string
+            && request.resource.data.bannerColor.matches('^#[0-9A-Fa-f]{6}$')));
       allow delete: if false;
 
       match /friends/{friendUid} {
@@ -126,6 +150,19 @@ service cloud.firestore {
           );
         allow update: if false;
       }
+
+      match /blocked/{blockedUid} {
+        allow get, list: if signedIn() && request.auth.uid == uid;
+        allow create: if signedIn()
+          && request.auth.uid == uid
+          && blockedUid != uid
+          && exists(/databases/$(database)/documents/users/$(blockedUid))
+          && request.resource.data.keys().hasOnly(['targetUid', 'createdAt'])
+          && request.resource.data.targetUid == blockedUid
+          && request.resource.data.createdAt == request.time;
+        allow update: if false;
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
     }
 
     match /friendRequests/{requestId} {
@@ -145,13 +182,16 @@ service cloud.firestore {
           /databases/$(database)/documents/users/$(request.auth.uid)
         ).data.username
         && exists(/databases/$(database)/documents/users/$(request.resource.data.toUid))
+        && canInteract(request.auth.uid, request.resource.data.toUid)
         && request.resource.data.status == 'pending'
         && request.resource.data.createdAt == request.time;
       allow update: if signedIn()
         && resource.data.toUid == request.auth.uid
         && resource.data.status == 'pending'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-        && (request.resource.data.status == 'accepted' || request.resource.data.status == 'declined');
+        && (request.resource.data.status == 'accepted' || request.resource.data.status == 'declined')
+        && (request.resource.data.status != 'accepted'
+          || canInteract(resource.data.fromUid, resource.data.toUid));
       allow delete: if false;
     }
 
@@ -242,6 +282,27 @@ service cloud.firestore {
         && resource.data.badges is list
         && request.resource.data.badges.hasAll(resource.data.badges);
       allow delete: if false;
+    }
+
+    match /userReports/{reportId} {
+      allow get, list: if isStaff();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasAll([
+          'reporterUid', 'targetUid', 'reason', 'details', 'status', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'reporterUid', 'targetUid', 'reason', 'details', 'status', 'createdAt'
+        ])
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.targetUid is string
+        && request.resource.data.targetUid != request.auth.uid
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.targetUid))
+        && request.resource.data.reason in ['spam', 'harassment', 'inappropriate', 'other']
+        && request.resource.data.details is string
+        && request.resource.data.details.size() <= 1000
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
     }
 
     match /{document=**} {

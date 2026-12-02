@@ -1,6 +1,7 @@
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -57,6 +58,8 @@ export type FirebasePublicProfile = {
   publicId: string
   avatar: string
   about: string
+  banner: string
+  bannerColor: string
 }
 
 function mapFriend(id: string, value: DocumentData): FriendContact {
@@ -119,7 +122,7 @@ export async function ensureFirebasePublicProfile(uid: string, account: LocalAcc
 
 export async function updateFirebasePublicProfile(
   uid: string,
-  profile: { name: string; avatar: string; about: string },
+  profile: { name: string; avatar: string; about: string; banner: string; bannerColor: string },
 ): Promise<void> {
   if (profile.name.trim().length < 2 || profile.name.trim().length > 32) {
     throw new Error('Le pseudo public doit contenir entre 2 et 32 caractères.')
@@ -127,12 +130,18 @@ export async function updateFirebasePublicProfile(
   if (profile.avatar.length > 300_000) {
     throw new Error('L’avatar est trop volumineux pour être partagé. Choisis une image plus petite.')
   }
+  if (profile.banner.length > 500_000) {
+    throw new Error('La bannière est trop volumineuse pour être partagée. Choisis une image plus petite.')
+  }
   if (profile.about.length > 190) throw new Error('La bio ne peut pas dépasser 190 caractères.')
+  if (!/^#[\da-f]{6}$/i.test(profile.bannerColor)) throw new Error('La couleur de bannière est invalide.')
 
   await updateDoc(doc(getFirebaseFirestore(), 'users', uid), {
     nickname: profile.name.trim(),
     avatar: profile.avatar,
     about: profile.about.trim(),
+    banner: profile.banner,
+    bannerColor: profile.bannerColor,
   })
 }
 
@@ -154,6 +163,9 @@ export function subscribeFirebasePublicProfile(
       || typeof data.publicId !== 'string'
       || (data.avatar !== undefined && typeof data.avatar !== 'string')
       || (data.about !== undefined && typeof data.about !== 'string')
+      || (data.banner !== undefined && typeof data.banner !== 'string')
+      || (data.bannerColor !== undefined
+        && (typeof data.bannerColor !== 'string' || !/^#[\da-f]{6}$/i.test(data.bannerColor)))
     ) {
       onError(new Error('Le profil public de cet ami est invalide.'))
       return
@@ -165,8 +177,71 @@ export function subscribeFirebasePublicProfile(
       publicId: data.publicId,
       avatar: typeof data.avatar === 'string' ? data.avatar : '',
       about: typeof data.about === 'string' ? data.about : '',
+      banner: typeof data.banner === 'string' ? data.banner : '',
+      bannerColor: typeof data.bannerColor === 'string' ? data.bannerColor : '#34314e',
     })
   }, onError)
+}
+
+export function subscribeFirebaseBlockedUsers(
+  uid: string,
+  onBlockedUsers: (blockedUserIds: string[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  return onSnapshot(collection(getFirebaseFirestore(), 'users', uid, 'blocked'), (snapshot) => {
+    try {
+      const blockedUserIds = snapshot.docs.map((blockedUser) => {
+        if (blockedUser.data().targetUid !== blockedUser.id) {
+          throw new Error('Une entrée de blocage enregistrée dans Firestore est invalide.')
+        }
+        return blockedUser.id
+      })
+      onBlockedUsers(blockedUserIds)
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error('Impossible de lire la liste des comptes bloqués.'))
+    }
+  }, onError)
+}
+
+export async function blockFirebaseUser(uid: string, targetUid: string): Promise<void> {
+  if (!targetUid || targetUid === uid) throw new Error('Ce compte ne peut pas être bloqué.')
+  const db = getFirebaseFirestore()
+  const blockRef = doc(db, 'users', uid, 'blocked', targetUid)
+  await runTransaction(db, async (transaction) => {
+    const block = await transaction.get(blockRef)
+    if (block.exists()) return
+    transaction.set(blockRef, { targetUid, createdAt: serverTimestamp() })
+    transaction.delete(doc(db, 'users', uid, 'friends', targetUid))
+    transaction.delete(doc(db, 'users', targetUid, 'friends', uid))
+  })
+}
+
+export async function unblockFirebaseUser(uid: string, targetUid: string): Promise<void> {
+  await deleteDoc(doc(getFirebaseFirestore(), 'users', uid, 'blocked', targetUid))
+}
+
+export type UserReportReason = 'spam' | 'harassment' | 'inappropriate' | 'other'
+
+export async function reportFirebaseUser(
+  reporterUid: string,
+  targetUid: string,
+  reason: UserReportReason,
+  details: string,
+): Promise<void> {
+  const trimmedDetails = details.trim()
+  if (!targetUid || targetUid === reporterUid) throw new Error('Ce profil ne peut pas être signalé.')
+  if (!['spam', 'harassment', 'inappropriate', 'other'].includes(reason)) {
+    throw new Error('Choisis un motif de signalement valide.')
+  }
+  if (trimmedDetails.length > 1000) throw new Error('Le détail du signalement ne peut pas dépasser 1 000 caractères.')
+  await addDoc(collection(getFirebaseFirestore(), 'userReports'), {
+    reporterUid,
+    targetUid,
+    reason,
+    details: trimmedDetails,
+    status: 'open',
+    createdAt: serverTimestamp(),
+  })
 }
 
 export async function searchFirebaseUsers(searchInput: string, currentUid: string): Promise<FirebaseUserSearchResult[]> {
