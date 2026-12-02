@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type FormEvent, type MouseEvent, type SetStateAction } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type Dispatch, type FormEvent, type MouseEvent, type ReactNode, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Bell, ChevronDown, Headphones, Hash, Inbox, Menu, Users,
@@ -35,7 +35,10 @@ import {
   unblockFirebaseUser,
   updateFirebasePublicProfile,
   type DirectMessage,
+  type FirebaseProfileAppearance,
   type FirebasePublicProfile,
+  type AvatarFrame,
+  type ProfileEffect,
   type FirebaseUserSearchResult,
   type FriendContact,
   type FriendRequest,
@@ -47,7 +50,56 @@ import './App.css'
 
 type View = 'friends' | 'dm' | 'home' | 'settings' | 'serverSettings' | 'voice'
 type CommunityTemplate = 'custom' | 'gaming' | 'friends' | 'study' | 'school'
-type ProfileAppearance = { avatar: string; bannerImage: string; bannerColor: string; nameColor: string; gamingCardColor: string; avatarFrame: 'none' | 'violet' | 'gold' }
+type ProfileAppearance = FirebaseProfileAppearance & { avatar: string; bannerImage: string; bannerColor: string; gamingCardColor: string }
+
+function ProfileAvatar({
+  image,
+  overlay,
+  frame,
+  effect,
+  effectColor,
+  fallback,
+  className,
+  backgroundColor,
+  borderColor,
+  presence,
+  onClick,
+  label,
+}: {
+  image: string
+  overlay: string
+  frame: AvatarFrame
+  effect: ProfileEffect
+  effectColor: string
+  fallback: ReactNode
+  className: string
+  backgroundColor: string
+  borderColor?: string
+  presence?: string
+  onClick?: () => void
+  label?: string
+}) {
+  const classes = ['profile-avatar', `profile-frame-${frame}`, `profile-effect-${effect}`, className].filter(Boolean).join(' ')
+  const style = {
+    backgroundColor,
+    ...(borderColor ? { borderColor } : {}),
+    '--profile-effect-color': effectColor,
+    '--profile-avatar-border': borderColor ?? 'transparent',
+  } as CSSProperties
+  const content = (
+    <>
+      {image && <img className="profile-avatar-image" src={image} alt="" aria-hidden="true" />}
+      {!image && fallback}
+      {overlay && <img className="profile-avatar-overlay" src={overlay} alt="" aria-hidden="true" />}
+      {presence && <span className={`presence-dot ${presence}`} />}
+    </>
+  )
+
+  if (onClick) {
+    return <button type="button" className={classes} style={style} onClick={onClick} aria-label={label}>{content}</button>
+  }
+  return <span className={classes} style={style}>{content}</span>
+}
 type Channel = { id: string; name: string; type: 'text' | 'voice' }
 type Permission = 'viewChannels' | 'sendMessages' | 'createChannels' | 'manageRoles' | 'joinVoice' | 'manageServer'
 type Role = { id: string; name: string; color: string; icon?: string; permissions: Permission[] }
@@ -337,11 +389,16 @@ function readAccountProfile(key: string, account: LocalAccount): Profile {
 function readProfileAppearance(key: string): ProfileAppearance {
   const defaults: ProfileAppearance = {
     avatar: '',
+    avatarOverlay: '',
+    avatarEffect: 'none',
+    effectColor: '#8e7bff',
+    avatarFrame: 'none',
     bannerImage: '',
     bannerColor: '#cbb3bf',
     nameColor: '#202127',
+    themeColor: '#d6cdd1',
+    textColor: '#29272b',
     gamingCardColor: '#4e3772',
-    avatarFrame: 'none',
   }
   const saved = localStorage.getItem(key)
   if (!saved) return defaults
@@ -350,11 +407,22 @@ function readProfileAppearance(key: string): ProfileAppearance {
     if (!isRecord(parsed)) throw new Error('Les préférences du profil sont invalides.')
     return {
       avatar: typeof parsed.avatar === 'string' ? parsed.avatar : defaults.avatar,
-      bannerImage: typeof parsed.bannerImage === 'string' ? parsed.bannerImage : defaults.bannerImage,
-      bannerColor: typeof parsed.bannerColor === 'string' ? parsed.bannerColor : defaults.bannerColor,
-      nameColor: typeof parsed.nameColor === 'string' ? parsed.nameColor : defaults.nameColor,
-      gamingCardColor: typeof parsed.gamingCardColor === 'string' ? parsed.gamingCardColor : defaults.gamingCardColor,
+      avatarOverlay: typeof parsed.avatarOverlay === 'string' && parsed.avatarOverlay.length <= 100_000
+        ? parsed.avatarOverlay
+        : defaults.avatarOverlay,
+      avatarEffect: parsed.avatarEffect === 'glow' || parsed.avatarEffect === 'pulse' || parsed.avatarEffect === 'orbit'
+        ? parsed.avatarEffect
+        : defaults.avatarEffect,
+      effectColor: typeof parsed.effectColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.effectColor)
+        ? parsed.effectColor
+        : defaults.effectColor,
       avatarFrame: parsed.avatarFrame === 'violet' || parsed.avatarFrame === 'gold' ? parsed.avatarFrame : 'none',
+      bannerImage: typeof parsed.bannerImage === 'string' ? parsed.bannerImage : defaults.bannerImage,
+      bannerColor: typeof parsed.bannerColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.bannerColor) ? parsed.bannerColor : defaults.bannerColor,
+      nameColor: typeof parsed.nameColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.nameColor) ? parsed.nameColor : defaults.nameColor,
+      themeColor: typeof parsed.themeColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.themeColor) ? parsed.themeColor : defaults.themeColor,
+      textColor: typeof parsed.textColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.textColor) ? parsed.textColor : defaults.textColor,
+      gamingCardColor: typeof parsed.gamingCardColor === 'string' ? parsed.gamingCardColor : defaults.gamingCardColor,
     }
   } catch (error) {
     console.error('Impossible de lire les préférences du profil.', error)
@@ -412,12 +480,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const communityTitleRef = useRef<HTMLDivElement>(null)
   const [communities, setCommunities] = useState<Community[]>(() => readCommunities(userStorageKey(authUser.id, 'communities')))
   const [friends, setFriends] = useState<Friend[]>([])
+  const [friendProfiles, setFriendProfiles] = useState<Record<string, FirebasePublicProfile>>({})
   const [blockedUserIds, setBlockedUserIds] = useState<string[]>([])
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([])
   const [socialError, setSocialError] = useState('')
   const [activeDmFriend, setActiveDmFriend] = useState<Friend | null>(null)
+  const [friendProfileOpenUid, setFriendProfileOpenUid] = useState('')
   const [directMessages, setDirectMessages] = useState<DirectMessage[]>([])
-  const [dmFriendProfile, setDmFriendProfile] = useState<FirebasePublicProfile | null>(null)
   const [dmDraft, setDmDraft] = useState('')
   const [dmError, setDmError] = useState('')
   const [bannedMembers, setBannedMembers] = useState<BannedMember[]>(() => readStoredRecords(userStorageKey(authUser.id, 'banned-members'), isBannedMember))
@@ -613,6 +682,24 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     }
   }, [firebaseUid])
 
+  useEffect(() => {
+    let active = true
+    const unsubscribeProfiles = friends.map((friend) => subscribeFirebasePublicProfile(
+      friend.id,
+      (friendProfile) => {
+        if (active) setFriendProfiles((current) => ({ ...current, [friend.id]: friendProfile }))
+      },
+      (error) => {
+        console.error(`Impossible de synchroniser le profil de ${friend.name}.`, error)
+        if (active) setSocialError(error.message)
+      },
+    ))
+    return () => {
+      active = false
+      unsubscribeProfiles.forEach((unsubscribe) => unsubscribe())
+    }
+  }, [friends])
+
   useEffect(() => subscribeFirebaseBadgeAssignments(setBadgeAssignments, (error) => {
     console.error('Impossible de synchroniser les badges.', error)
     setSocialError(error.message)
@@ -630,14 +717,6 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       setDmError(error.message)
     })
   }, [activeDmFriend, firebaseUid, view])
-
-  useEffect(() => {
-    if (view !== 'dm' || !activeDmFriend) return
-    return subscribeFirebasePublicProfile(activeDmFriend.id, setDmFriendProfile, (error) => {
-      console.error('Impossible de synchroniser le profil de cet ami.', error)
-      setDmError(error.message)
-    })
-  }, [activeDmFriend, view])
 
   useEffect(() => {
     if (!showCommunityMenu) return
@@ -737,16 +816,37 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       void updateFirebasePublicProfile(firebaseUid, {
         name: profile.name,
         avatar: profileAppearance.avatar,
+        avatarOverlay: profileAppearance.avatarOverlay,
+        avatarFrame: profileAppearance.avatarFrame,
+        avatarEffect: profileAppearance.avatarEffect,
+        effectColor: profileAppearance.effectColor,
         about: profile.about,
         banner: profileAppearance.bannerImage,
         bannerColor: profileAppearance.bannerColor,
+        nameColor: profileAppearance.nameColor,
+        themeColor: profileAppearance.themeColor,
+        textColor: profileAppearance.textColor,
       }).catch((error: unknown) => {
         console.error('Impossible de synchroniser le profil public.', error)
         setSocialError(error instanceof Error ? error.message : 'Impossible de synchroniser le profil public.')
       })
     }, 350)
     return () => window.clearTimeout(timer)
-  }, [firebaseUid, profile.name, profile.about, profileAppearance.avatar, profileAppearance.bannerColor, profileAppearance.bannerImage])
+  }, [
+    firebaseUid,
+    profile.name,
+    profile.about,
+    profileAppearance.avatar,
+    profileAppearance.avatarOverlay,
+    profileAppearance.avatarFrame,
+    profileAppearance.avatarEffect,
+    profileAppearance.effectColor,
+    profileAppearance.bannerImage,
+    profileAppearance.bannerColor,
+    profileAppearance.nameColor,
+    profileAppearance.themeColor,
+    profileAppearance.textColor,
+  ])
 
   useEffect(() => {
     try {
@@ -930,7 +1030,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const removeFriendFromProfile = async (friendId: string) => {
     if (!await removeFriend(friendId)) return
     setActiveDmFriend(null)
-    setDmFriendProfile(null)
+    setFriendProfileOpenUid('')
     setDirectMessages([])
     setView('friends')
   }
@@ -946,14 +1046,17 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const submitUserReport = (targetUid: string, reason: UserReportReason, details: string) =>
     reportFirebaseUser(firebaseUid, targetUid, reason, details)
 
-  const openDirectMessage = (friend: Friend) => {
+  const openDirectMessage = (friend: Friend, showProfile = false) => {
     setActiveDmFriend(friend)
     setDirectMessages([])
     setDmDraft('')
     setDmError('')
+    setFriendProfileOpenUid(showProfile ? friend.id : '')
     setView('dm')
     setMobileSidebarOpen(false)
   }
+
+  const openFriendProfile = (friend: Friend) => openDirectMessage(friend, true)
 
   const sendDirectMessage = async (): Promise<boolean> => {
     if (!activeDmFriend) return false
@@ -1158,7 +1261,27 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               <button className={view === 'friends' ? 'home-sidebar-active' : ''} onClick={() => setView('friends')}><Users size={16} /> Amis</button>
               <div className="friend-sidebar-heading">AMIS <button aria-label="Ajouter un ami" onClick={() => { setFriendName(''); setDialog('friend') }}><Plus size={14} /></button></div>
               {friends.length === 0 ? <p className="friend-sidebar-empty">Votre liste d’amis est vide.</p> : friends.map((friend) => (
-                <button className={`friend-sidebar-row ${activeDmFriend?.id === friend.id && view === 'dm' ? 'active' : ''}`} key={friend.id} onClick={() => openDirectMessage(friend)}><span style={{ background: friend.color }}>{friend.name.slice(0, 2).toUpperCase()}</span><div><b>{friend.name}</b><small>@{friend.handle}</small></div><MessageCircle size={13} /></button>
+                <div className={`friend-sidebar-row ${activeDmFriend?.id === friend.id && view === 'dm' ? 'active' : ''}`} key={friend.id}>
+                  <ProfileAvatar
+                    image={friendProfiles[friend.id]?.avatar ?? ''}
+                    overlay={friendProfiles[friend.id]?.avatarOverlay ?? ''}
+                    frame={friendProfiles[friend.id]?.avatarFrame ?? 'none'}
+                    effect={friendProfiles[friend.id]?.avatarEffect ?? 'none'}
+                    effectColor={friendProfiles[friend.id]?.effectColor ?? '#8e7bff'}
+                    fallback={friend.name.slice(0, 2).toUpperCase()}
+                    className="friend-sidebar-avatar"
+                    backgroundColor={friend.color}
+                    onClick={() => openFriendProfile(friend)}
+                    label={`Voir le profil de ${friend.name}`}
+                  />
+                  <button className="friend-sidebar-user" type="button" onClick={() => openDirectMessage(friend)}>
+                    <b style={{ color: friendProfiles[friend.id]?.nameColor }}>{friend.name}</b>
+                    <small>@{friend.handle}</small>
+                  </button>
+                  <button className="friend-sidebar-message" type="button" aria-label={`Envoyer un message à ${friend.name}`} onClick={() => openDirectMessage(friend)}>
+                    <MessageCircle size={13} />
+                  </button>
+                </div>
               ))}
             </div>
           ) : activeCommunity ? (
@@ -1200,10 +1323,18 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
         <div className="user-bar">
           <button className="user-profile-trigger" aria-label="Ouvrir mon profil" aria-expanded={showProfile} onClick={() => setShowProfile((open) => !open)}>
-            <div className="avatar self" style={profileAppearance.avatar ? { backgroundImage: `url("${profileAppearance.avatar}")` } : undefined}>
-              {!profileAppearance.avatar && profile.name.slice(0, 2).toUpperCase()}<span className={`presence-dot ${presenceStatus}`} />
-            </div>
-            <div className="user-meta"><strong>{profile.name}</strong><small>{activePresence.label}</small></div>
+            <ProfileAvatar
+              image={profileAppearance.avatar}
+              overlay={profileAppearance.avatarOverlay}
+              frame={profileAppearance.avatarFrame}
+              effect={profileAppearance.avatarEffect}
+              effectColor={profileAppearance.effectColor}
+              fallback={profile.name.slice(0, 2).toUpperCase()}
+              className="avatar self"
+              backgroundColor="#7765c8"
+              presence={presenceStatus}
+            />
+            <div className="user-meta"><strong style={{ color: profileAppearance.nameColor }}>{profile.name}</strong><small>{activePresence.label}</small></div>
           </button>
           <button title="Micro" className={isMuted ? 'toggled' : ''} onClick={() => setIsMuted(!isMuted)}><Mic size={15} /></button>
           <button title="Casque" className={isDeafened ? 'toggled' : ''} onClick={() => setIsDeafened(!isDeafened)}><Headphones size={15} /></button>
@@ -1212,14 +1343,21 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         </div>
         {showProfile && (
           <>
-          <aside className="profile-popover">
+          <aside className="profile-popover" style={{ backgroundColor: profileAppearance.themeColor, color: profileAppearance.textColor }}>
             <button className="profile-popover-close" aria-label="Fermer le profil" onClick={() => setShowProfile(false)}><X size={15} /></button>
             <div className="profile-popover-banner" style={profileAppearance.bannerImage ? { backgroundImage: `url("${profileAppearance.bannerImage}")` } : { backgroundColor: profileAppearance.bannerColor }} />
             <div className="profile-popover-content">
-              <div className={`profile-popover-avatar avatar ${profileAppearance.avatarFrame}`} style={profileAppearance.avatar ? { backgroundImage: `url("${profileAppearance.avatar}")` } : undefined}>
-                {!profileAppearance.avatar && profile.name.slice(0, 2).toUpperCase()}
-                <span className={`presence-dot ${presenceStatus}`} />
-              </div>
+              <ProfileAvatar
+                image={profileAppearance.avatar}
+                overlay={profileAppearance.avatarOverlay}
+                frame={profileAppearance.avatarFrame}
+                effect={profileAppearance.avatarEffect}
+                effectColor={profileAppearance.effectColor}
+                fallback={profile.name.slice(0, 2).toUpperCase()}
+                className="profile-popover-avatar avatar"
+                backgroundColor="#5d5064"
+                presence={presenceStatus}
+              />
               <div className="profile-status-bubble">{presenceDescription}</div>
               <h2 style={{ color: profileAppearance.nameColor }}>{profile.name}</h2>
               <span className="profile-handle">@{profile.handle}</span>
@@ -1301,6 +1439,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onAdd={() => { setFriendName(''); setFriendSearchResults([]); setFriendSearchNotice(''); setDialog('friend') }}
             onRemove={(friendId) => void removeFriend(friendId)}
             onMessage={openDirectMessage}
+            onOpenProfile={openFriendProfile}
+            friendProfiles={friendProfiles}
             onAccept={(request) => void acceptFriendship(request)}
             onDecline={(request) => void declineFriendship(request)}
             pendingActionId={friendActionPendingId}
@@ -1310,15 +1450,18 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         ) : view === 'dm' && activeDmFriend ? (
           <DirectMessageView
             friend={activeDmFriend}
-            profile={dmFriendProfile?.uid === activeDmFriend.id ? dmFriendProfile : null}
+            profile={friendProfiles[activeDmFriend.id] ?? null}
             badges={[...dmFriendBadges]}
             isBlocked={blockedUserIds.includes(activeDmFriend.id)}
             hasFriendship={friends.some((friend) => friend.id === activeDmFriend.id)}
             currentUserId={firebaseUid}
-            currentAvatar={profileAppearance.avatar}
+            currentAppearance={profileAppearance}
             messages={directMessages}
             draft={dmDraft}
             error={dmError}
+            isProfileOpen={friendProfileOpenUid === activeDmFriend.id}
+            onOpenProfile={() => setFriendProfileOpenUid(activeDmFriend.id)}
+            onCloseProfile={() => setFriendProfileOpenUid('')}
             onDraftChange={setDmDraft}
             onSend={sendDirectMessage}
             onRemoveFriend={() => removeFriendFromProfile(activeDmFriend.id)}
@@ -1615,6 +1758,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
 function FriendsView({
   friends,
+  friendProfiles,
   incomingRequests,
   totalFriends,
   filter,
@@ -1622,6 +1766,7 @@ function FriendsView({
   onAdd,
   onRemove,
   onMessage,
+  onOpenProfile,
   onAccept,
   onDecline,
   pendingActionId,
@@ -1629,6 +1774,7 @@ function FriendsView({
   onOpenStaff,
 }: {
   friends: Friend[]
+  friendProfiles: Record<string, FirebasePublicProfile>
   incomingRequests: FriendRequest[]
   totalFriends: number
   filter: string
@@ -1636,6 +1782,7 @@ function FriendsView({
   onAdd: () => void
   onRemove: (friendId: string) => void
   onMessage: (friend: Friend) => void
+  onOpenProfile: (friend: Friend) => void
   onAccept: (request: FriendRequest) => void
   onDecline: (request: FriendRequest) => void
   pendingActionId: string
@@ -1683,8 +1830,22 @@ function FriendsView({
             <div className="friends-rows">
               {friends.map((friend) => (
                 <article className="friend-card-row" key={friend.id}>
-                  <div className="friend-card-avatar" style={{ backgroundColor: friend.color }}>{friend.name.slice(0, 2).toUpperCase()}<span /></div>
-                  <div className="friend-card-identity"><strong>{friend.name}</strong><small>@{friend.handle}</small></div>
+                  <ProfileAvatar
+                    image={friendProfiles[friend.id]?.avatar ?? ''}
+                    overlay={friendProfiles[friend.id]?.avatarOverlay ?? ''}
+                    frame={friendProfiles[friend.id]?.avatarFrame ?? 'none'}
+                    effect={friendProfiles[friend.id]?.avatarEffect ?? 'none'}
+                    effectColor={friendProfiles[friend.id]?.effectColor ?? '#8e7bff'}
+                    fallback={friend.name.slice(0, 2).toUpperCase()}
+                    className="friend-card-avatar"
+                    backgroundColor={friend.color}
+                    onClick={() => onOpenProfile(friend)}
+                    label={`Voir le profil de ${friend.name}`}
+                  />
+                  <div className="friend-card-identity">
+                    <strong style={{ color: friendProfiles[friend.id]?.nameColor }}>{friend.name}</strong>
+                    <small>@{friend.handle}</small>
+                  </div>
                   <button className="accept-friend-button" onClick={() => onMessage(friend)}><MessageCircle size={13} /> Message</button>
                   <button className="remove-friend-button" title={`Retirer ${friend.name}`} aria-label={`Retirer ${friend.name}`} onClick={() => onRemove(friend.id)}><X size={15} /></button>
                 </article>
@@ -1704,10 +1865,13 @@ function DirectMessageView({
   isBlocked,
   hasFriendship,
   currentUserId,
-  currentAvatar,
+  currentAppearance,
   messages,
   draft,
   error,
+  isProfileOpen,
+  onOpenProfile,
+  onCloseProfile,
   onDraftChange,
   onSend,
   onRemoveFriend,
@@ -1720,10 +1884,13 @@ function DirectMessageView({
   isBlocked: boolean
   hasFriendship: boolean
   currentUserId: string
-  currentAvatar: string
+  currentAppearance: ProfileAppearance
   messages: DirectMessage[]
   draft: string
   error: string
+  isProfileOpen: boolean
+  onOpenProfile: () => void
+  onCloseProfile: () => void
   onDraftChange: (value: string) => void
   onSend: () => Promise<boolean>
   onRemoveFriend: () => Promise<void>
@@ -1734,7 +1901,6 @@ function DirectMessageView({
   const cooldownTimer = useRef<number | null>(null)
   const [isSending, setIsSending] = useState(false)
   const [isCoolingDown, setIsCoolingDown] = useState(false)
-  const [showFriendProfile, setShowFriendProfile] = useState(false)
   const [showReportForm, setShowReportForm] = useState(false)
   const [reportReason, setReportReason] = useState<UserReportReason>('spam')
   const [reportDetails, setReportDetails] = useState('')
@@ -1744,6 +1910,7 @@ function DirectMessageView({
   const friendName = profile?.name ?? friend.name
   const friendHandle = profile?.handle ?? friend.handle
   const friendAvatar = profile?.avatar ?? ''
+  const friendAppearance = profile
 
   useEffect(() => {
     messageListRef.current?.scrollTo({ top: messageListRef.current.scrollHeight })
@@ -1807,7 +1974,7 @@ function DirectMessageView({
       <header className="topbar">
         <div className="channel-heading">
           <MessageCircle size={18} />
-          <strong>{friendName}</strong>
+          <button type="button" className="dm-profile-name-trigger" onClick={onOpenProfile}>{friendName}</button>
           <span className="heading-divider" />
           <small>@{friendHandle}</small>
         </div>
@@ -1818,10 +1985,20 @@ function DirectMessageView({
             <button
               type="button"
               className="dm-friend-avatar-trigger dm-welcome-avatar"
-              style={{ backgroundColor: friend.color, backgroundImage: friendAvatar ? `url("${friendAvatar}")` : undefined }}
-              onClick={() => setShowFriendProfile(true)}
+              onClick={onOpenProfile}
               aria-label={`Voir le profil de ${friendName}`}
-            >{!friendAvatar && friendName.slice(0, 2).toUpperCase()}</button>
+            >
+              <ProfileAvatar
+                image={friendAvatar}
+                overlay={friendAppearance?.avatarOverlay ?? ''}
+                frame={friendAppearance?.avatarFrame ?? 'none'}
+                effect={friendAppearance?.avatarEffect ?? 'none'}
+                effectColor={friendAppearance?.effectColor ?? '#8e7bff'}
+                fallback={friendName.slice(0, 2).toUpperCase()}
+                className="dm-avatar-content"
+                backgroundColor={friend.color}
+              />
+            </button>
             <h1>{friendName}</h1>
             <small>@{friendHandle}</small>
             <p>C’est le début de votre conversation privée.</p>
@@ -1835,18 +2012,39 @@ function DirectMessageView({
                 <button
                   type="button"
                   className="dm-friend-avatar-trigger avatar message-avatar"
-                  style={{ backgroundColor: friend.color, backgroundImage: friendAvatar ? `url("${friendAvatar}")` : undefined }}
-                  onClick={() => setShowFriendProfile(true)}
+                  onClick={onOpenProfile}
                   aria-label={`Voir le profil de ${friendName}`}
-                >{!friendAvatar && friendName.slice(0, 2).toUpperCase()}</button>
+                >
+                  <ProfileAvatar
+                    image={friendAvatar}
+                    overlay={friendAppearance?.avatarOverlay ?? ''}
+                    frame={friendAppearance?.avatarFrame ?? 'none'}
+                    effect={friendAppearance?.avatarEffect ?? 'none'}
+                    effectColor={friendAppearance?.effectColor ?? '#8e7bff'}
+                    fallback={friendName.slice(0, 2).toUpperCase()}
+                    className="dm-avatar-content"
+                    backgroundColor={friend.color}
+                  />
+                </button>
               ) : (
-                <div
+                <ProfileAvatar
+                  image={currentAppearance.avatar}
+                  overlay={currentAppearance.avatarOverlay}
+                  frame={currentAppearance.avatarFrame}
+                  effect={currentAppearance.avatarEffect}
+                  effectColor={currentAppearance.effectColor}
+                  fallback={message.author.slice(0, 2).toUpperCase()}
                   className="avatar message-avatar"
-                  style={{ backgroundColor: '#7967c8', backgroundImage: currentAvatar ? `url("${currentAvatar}")` : undefined }}
-                >{!currentAvatar && message.author.slice(0, 2).toUpperCase()}</div>
+                  backgroundColor="#7967c8"
+                />
               )}
               <div className="message-body">
-                <div className="message-meta"><strong>{isFriendMessage ? friendName : message.author}</strong><time>{message.time}</time></div>
+                <div className="message-meta">
+                  <strong style={{ color: isFriendMessage ? friendAppearance?.nameColor : currentAppearance.nameColor }}>
+                    {isFriendMessage ? friendName : message.author}
+                  </strong>
+                  <time>{message.time}</time>
+                </div>
                 <p>{message.text}</p>
               </div>
             </article>
@@ -1863,12 +2061,18 @@ function DirectMessageView({
         {!isBlocked && !hasFriendship && <p className="dm-error" role="status">Cette personne n’est plus dans tes amis. Envoie-lui une nouvelle demande pour reprendre la conversation.</p>}
         {error && <p className="dm-error" role="alert">{error}</p>}
       </div>
-      {showFriendProfile && (
+      {isProfileOpen && (
         <div className="dm-profile-backdrop" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setShowFriendProfile(false)
+          if (event.target === event.currentTarget) onCloseProfile()
         }}>
-          <article className="dm-profile-card" role="dialog" aria-modal="true" aria-label={`Profil de ${friendName}`}>
-            <button type="button" className="dm-profile-close" onClick={() => setShowFriendProfile(false)} aria-label="Fermer le profil">
+          <article
+            className="dm-profile-card"
+            style={{ backgroundColor: friendAppearance?.themeColor ?? '#24252c', color: friendAppearance?.textColor ?? '#f0f1f5' }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Profil de ${friendName}`}
+          >
+            <button type="button" className="dm-profile-close" onClick={onCloseProfile} aria-label="Fermer le profil">
               <X size={16} />
             </button>
             <div
@@ -1877,14 +2081,21 @@ function DirectMessageView({
                 ? { backgroundImage: `url("${profile.banner}")` }
                 : { backgroundColor: profile?.bannerColor ?? '#34314e' }}
             />
-            <div
+            <ProfileAvatar
+              image={friendAvatar}
+              overlay={friendAppearance?.avatarOverlay ?? ''}
+              frame={friendAppearance?.avatarFrame ?? 'none'}
+              effect={friendAppearance?.avatarEffect ?? 'none'}
+              effectColor={friendAppearance?.effectColor ?? '#8e7bff'}
+              fallback={friendName.slice(0, 2).toUpperCase()}
               className="dm-profile-avatar"
-              style={{ backgroundColor: friend.color, backgroundImage: friendAvatar ? `url("${friendAvatar}")` : undefined }}
-            >{!friendAvatar && friendName.slice(0, 2).toUpperCase()}</div>
+              backgroundColor={friend.color}
+              borderColor={friendAppearance?.themeColor ?? '#24252c'}
+            />
             <div className="dm-profile-details">
-              <h2>{friendName}</h2>
+              <h2 style={{ color: friendAppearance?.nameColor }}>{friendName}</h2>
               <span>@{friendHandle}</span>
-              <p>{profile?.about || 'Cet utilisateur n’a pas encore ajouté de bio.'}</p>
+              <p style={{ color: friendAppearance?.textColor }}>{profile?.about || 'Cet utilisateur n’a pas encore ajouté de bio.'}</p>
               <div><small>Identifiant public</small><code>{profile?.publicId || 'Indisponible'}</code></div>
               <section className="dm-profile-badges" aria-label="Badges du profil">
                 <small>Badges</small>
@@ -2371,10 +2582,14 @@ function SettingsView({
     }
   }, [hideFromSearch, hideFromSearchKey])
 
-  const loadImage = (file: File | undefined, key: 'avatar' | 'bannerImage') => {
+  const loadImage = (file: File | undefined, key: 'avatar' | 'bannerImage' | 'avatarOverlay') => {
     if (!file) return
     if (!file.type.startsWith('image/')) {
       setUploadError('Veuillez choisir un fichier image.')
+      return
+    }
+    if (key === 'avatarOverlay' && file.type !== 'image/png' && file.type !== 'image/gif') {
+      setUploadError('Choisis un overlay PNG transparent ou un GIF animé.')
       return
     }
     if (file.size > 10 * 1024 * 1024) {
@@ -2387,6 +2602,26 @@ function SettingsView({
       const image = reader.result
       if (typeof image !== 'string') {
         setUploadError("L'image n'a pas pu être lue.")
+        return
+      }
+
+      if (key === 'avatarOverlay') {
+        if (image.length > 100_000) {
+          setUploadError('L’overlay PNG ou GIF doit rester sous 70 Ko pour être partagé.')
+          return
+        }
+        onAppearanceChange((current) => ({ ...current, avatarOverlay: image }))
+        setUploadError('')
+        return
+      }
+
+      if (key === 'avatar' && file.type === 'image/gif') {
+        if (image.length > 300_000) {
+          setUploadError('Le GIF d’avatar doit rester sous 210 Ko pour conserver son animation.')
+          return
+        }
+        onAppearanceChange((current) => ({ ...current, avatar: image }))
+        setUploadError('')
         return
       }
 
@@ -2670,14 +2905,33 @@ function SettingsView({
           <h3>Avatar et décoration</h3>
           <div className="avatar-edit-options">
             <label className="avatar-edit-tile" title="Importer un avatar">
-              <span className="avatar-edit-image" style={appearance.avatar ? { backgroundImage: `url("${appearance.avatar}")` } : undefined}>{!appearance.avatar && <UserRound size={24} />}</span>
+              <ProfileAvatar
+                image={appearance.avatar}
+                overlay={appearance.avatarOverlay}
+                frame={appearance.avatarFrame}
+                effect={appearance.avatarEffect}
+                effectColor={appearance.effectColor}
+                fallback={<UserRound size={24} />}
+                className="avatar-edit-image"
+                backgroundColor="#55545e"
+              />
               <input type="file" accept="image/*" onChange={(event) => loadImage(event.target.files?.[0], 'avatar')} />
             </label>
             <button className={`avatar-frame-tile ${appearance.avatarFrame !== 'none' ? 'selected' : ''}`} onClick={() => onAppearanceChange((current) => ({ ...current, avatarFrame: current.avatarFrame === 'none' ? 'violet' : current.avatarFrame === 'violet' ? 'gold' : 'none' }))}>
               <span className={`avatar-frame-sample ${appearance.avatarFrame}`}><Plus size={19} /></span>
               <small>Cadre</small>
             </button>
+            <label className="avatar-overlay-upload" title="Importer un overlay de profil transparent">
+              <Upload size={16} /><small>{appearance.avatarOverlay ? 'Changer l’overlay' : 'Importer un overlay PNG/GIF'}</small>
+              <input type="file" accept="image/png,image/gif" onChange={(event) => loadImage(event.target.files?.[0], 'avatarOverlay')} />
+            </label>
           </div>
+          <small className="banner-gif-note">Les GIF d’avatar et les overlays GIF animés sont pris en charge.</small>
+          {appearance.avatarOverlay && (
+            <button type="button" className="remove-banner" onClick={() => onAppearanceChange((current) => ({ ...current, avatarOverlay: '' }))}>
+              Retirer l’overlay
+            </button>
+          )}
         </section>
         <section>
           <h3>Style du pseudonyme <b className="new-pill">NOUVEAU</b></h3>
@@ -2687,12 +2941,18 @@ function SettingsView({
               <button key={color} aria-label={`Couleur du pseudo ${color}`} aria-pressed={appearance.nameColor === color} style={{ backgroundColor: color }} onClick={() => onAppearanceChange((current) => ({ ...current, nameColor: color }))} />
             ))}
           </div>
+          <label className="profile-color-control">Couleur personnalisée du pseudo
+            <input aria-label="Couleur du pseudo" type="color" value={appearance.nameColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, nameColor: event.target.value }))} />
+          </label>
         </section>
         <section>
           <h3>Thème et bannière</h3>
           <div className="theme-tiles">
             <label className="banner-theme-tile" style={{ backgroundColor: appearance.bannerColor }}>
               <span>Couleur</span><input aria-label="Choisir la couleur de bannière" type="color" value={appearance.bannerColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, bannerColor: event.target.value }))} />
+            </label>
+            <label className="profile-theme-color-tile" style={{ backgroundColor: appearance.themeColor }}>
+              <span>Fond du profil</span><input aria-label="Couleur du thème de profil" type="color" value={appearance.themeColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, themeColor: event.target.value }))} />
             </label>
             <label className="banner-upload-tile">
               <Upload size={18} /><small>{appearance.bannerImage ? 'Changer la bannière' : 'Importer la bannière'}</small>
@@ -2701,6 +2961,9 @@ function SettingsView({
           </div>
           <small className="banner-gif-note">Les GIF animés jusqu’à 350 Ko sont conservés et partagés avec le profil.</small>
           {appearance.bannerImage && <button className="remove-banner" onClick={() => onAppearanceChange((current) => ({ ...current, bannerImage: '' }))}>Retirer l’image de bannière</button>}
+          <label className="profile-color-control profile-text-color-control">Couleur du texte du profil
+            <input aria-label="Couleur du texte du profil" type="color" value={appearance.textColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, textColor: event.target.value }))} />
+          </label>
           {uploadError && <p className="upload-error" role="alert">{uploadError}</p>}
         </section>
         <section>
@@ -2727,7 +2990,7 @@ function SettingsView({
           )}
         </section>
         <section>
-          <h3>Effet de profil et cadre</h3>
+          <h3>Effets de profil</h3>
           <div className="profile-effect-options">
             {(['violet', 'gold'] as const).map((frame) => (
               <button key={frame} className={appearance.avatarFrame === frame ? 'selected' : ''} onClick={() => onAppearanceChange((current) => ({ ...current, avatarFrame: current.avatarFrame === frame ? 'none' : frame }))}>
@@ -2736,18 +2999,53 @@ function SettingsView({
               </button>
             ))}
           </div>
+          <label className="profile-color-control">Couleur de l’effet
+            <input aria-label="Couleur de l’effet de profil" type="color" value={appearance.effectColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, effectColor: event.target.value }))} />
+          </label>
+          <div className="profile-effect-options profile-motion-options">
+            {([
+              ['none', 'Aucun'],
+              ['glow', 'Néon'],
+              ['pulse', 'Pulsation'],
+              ['orbit', 'Orbite'],
+            ] as const).map(([effect, label]) => (
+              <button
+                type="button"
+                key={effect}
+                className={appearance.avatarEffect === effect ? 'selected' : ''}
+                aria-pressed={appearance.avatarEffect === effect}
+                onClick={() => onAppearanceChange((current) => ({ ...current, avatarEffect: effect }))}
+              >
+                <span className={`effect-avatar profile-avatar profile-effect-${effect}`} style={{ '--profile-effect-color': appearance.effectColor } as CSSProperties}>
+                  {effect === 'none' ? <UserRound size={17} /> : <Sparkles size={17} />}
+                </span>
+                <small>{label}</small>
+              </button>
+            ))}
+          </div>
         </section>
       </aside>
 
       <main className="profile-settings-main">
         <header><span>APERÇU DU PROFIL</span><small>Les modifications sont visibles en direct.</small></header>
-        <article className="full-profile-preview" id="profile-preview">
+        <article className="full-profile-preview" id="profile-preview" style={{ backgroundColor: appearance.themeColor, color: appearance.textColor }}>
           <div className="full-profile-banner" style={bannerStyle} />
           <div className="full-profile-content">
-            <div className={`full-profile-avatar ${appearance.avatarFrame}`} style={appearance.avatar ? { backgroundImage: `url("${appearance.avatar}")` } : undefined}>{!appearance.avatar && <UserRound size={39} />}<span className={`presence-dot ${presenceStatus}`} /></div>
+            <ProfileAvatar
+              image={appearance.avatar}
+              overlay={appearance.avatarOverlay}
+              frame={appearance.avatarFrame}
+              effect={appearance.avatarEffect}
+              effectColor={appearance.effectColor}
+              fallback={<UserRound size={39} />}
+              className="full-profile-avatar"
+              backgroundColor="#4d4650"
+              borderColor={appearance.themeColor}
+              presence={presenceStatus}
+            />
             <div className="full-profile-status">{presenceStatus === 'online' ? profile.status || 'Disponible pour discuter' : presenceOptions.find((option) => option.id === presenceStatus)?.label}</div>
             <div className="full-profile-name" style={{ color: appearance.nameColor }}>{profile.name || 'Votre pseudo'}</div>
-            <div className="full-profile-meta"><span>@{profile.handle || 'utilisateur'}</span><i>·</i>
+            <div className="full-profile-meta" style={{ color: appearance.textColor }}><span>@{profile.handle || 'utilisateur'}</span><i>·</i>
               <label className="server-tag-select"><select aria-label="Tag du serveur" value={profile.serverTag} onChange={(event) => onProfileChange({ ...profile, serverTag: event.target.value })}><option value="">Ajouter un tag…</option>{communities.map((community) => <option key={community.id} value={community.id}>{community.name}</option>)}</select></label>
             </div>
             <div className="profile-badge-row">
@@ -2760,7 +3058,7 @@ function SettingsView({
               <p>{nitroPlan === 'perqui' ? 'Carte animée' : nitroPlan === 'deluxe' ? 'Personnalisation avancée' : nitroPlan === 'kaitoune' ? 'Carte standard' : 'Débloque une Gaming Card avec Nitro'}</p>
             </section>
             <div className="profile-actions-row"><span>{friendsCount} ami{friendsCount === 1 ? '' : 's'}</span><span>{communities.length} serveur{communities.length === 1 ? '' : 's'}</span></div>
-            <section className="full-profile-bio"><h3>Bio</h3><textarea aria-label="Bio du profil" value={profile.about} maxLength={190} rows={3} onChange={(event) => onProfileChange({ ...profile, about: event.target.value })} placeholder="Présentez-vous à votre communauté…" /></section>
+            <section className="full-profile-bio"><h3>Bio</h3><textarea aria-label="Bio du profil" value={profile.about} maxLength={190} rows={3} onChange={(event) => onProfileChange({ ...profile, about: event.target.value })} placeholder="Présentez-vous à votre communauté…" style={{ color: appearance.textColor }} /></section>
             <section className="profile-connections"><h3>Connexions</h3><p>Aucune connexion externe n’est liée à ce profil.</p></section>
             <section className="profile-private-note"><h3>Note personnelle</h3><p>Visible uniquement par vous.</p></section>
           </div>

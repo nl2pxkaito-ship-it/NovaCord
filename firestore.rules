@@ -99,7 +99,9 @@ service cloud.firestore {
       allow update: if signedIn()
         && request.auth.uid == uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'nickname', 'avatar', 'about', 'banner', 'bannerColor'
+          'nickname', 'avatar', 'about', 'banner', 'bannerColor',
+          'avatarOverlay', 'avatarFrame', 'avatarEffect', 'effectColor',
+          'nameColor', 'themeColor', 'textColor'
         ])
         && request.resource.data.nickname is string
         && request.resource.data.nickname.size() >= 2
@@ -115,7 +117,32 @@ service cloud.firestore {
             && request.resource.data.banner.size() <= 500000))
         && (!('bannerColor' in request.resource.data)
           || (request.resource.data.bannerColor is string
-            && request.resource.data.bannerColor.matches('^#[0-9A-Fa-f]{6}$')));
+            && request.resource.data.bannerColor.matches('^#[0-9A-Fa-f]{6}$')))
+        && (!('avatarOverlay' in request.resource.data)
+          || (request.resource.data.avatarOverlay is string
+            && request.resource.data.avatarOverlay.size() <= 100000))
+        && (!('avatarFrame' in request.resource.data)
+          || request.resource.data.avatarFrame in ['none', 'violet', 'gold'])
+        && (!('avatarEffect' in request.resource.data)
+          || request.resource.data.avatarEffect in ['none', 'glow', 'pulse', 'orbit'])
+        && (!('effectColor' in request.resource.data)
+          || (request.resource.data.effectColor is string
+            && request.resource.data.effectColor.matches('^#[0-9A-Fa-f]{6}$')))
+        && (!('nameColor' in request.resource.data)
+          || (request.resource.data.nameColor is string
+            && request.resource.data.nameColor.matches('^#[0-9A-Fa-f]{6}$')))
+        && (!('themeColor' in request.resource.data)
+          || (request.resource.data.themeColor is string
+            && request.resource.data.themeColor.matches('^#[0-9A-Fa-f]{6}$')))
+        && (!('textColor' in request.resource.data)
+          || (request.resource.data.textColor is string
+            && request.resource.data.textColor.matches('^#[0-9A-Fa-f]{6}$')))
+        && (!('avatar' in request.resource.data)
+          || !('banner' in request.resource.data)
+          || !('avatarOverlay' in request.resource.data)
+          || request.resource.data.avatar.size()
+            + request.resource.data.banner.size()
+            + request.resource.data.avatarOverlay.size() <= 850000);
       allow delete: if false;
 
       match /friends/{friendUid} {

@@ -51,7 +51,20 @@ export type DirectMessage = {
   time: string
 }
 
-export type FirebasePublicProfile = {
+export type AvatarFrame = 'none' | 'violet' | 'gold'
+export type ProfileEffect = 'none' | 'glow' | 'pulse' | 'orbit'
+
+export type FirebaseProfileAppearance = {
+  avatarOverlay: string
+  avatarFrame: AvatarFrame
+  avatarEffect: ProfileEffect
+  effectColor: string
+  nameColor: string
+  themeColor: string
+  textColor: string
+}
+
+export type FirebasePublicProfile = FirebaseProfileAppearance & {
   uid: string
   name: string
   handle: string
@@ -122,7 +135,7 @@ export async function ensureFirebasePublicProfile(uid: string, account: LocalAcc
 
 export async function updateFirebasePublicProfile(
   uid: string,
-  profile: { name: string; avatar: string; about: string; banner: string; bannerColor: string },
+  profile: FirebaseProfileAppearance & { name: string; avatar: string; about: string; banner: string; bannerColor: string },
 ): Promise<void> {
   if (profile.name.trim().length < 2 || profile.name.trim().length > 32) {
     throw new Error('Le pseudo public doit contenir entre 2 et 32 caractères.')
@@ -133,8 +146,19 @@ export async function updateFirebasePublicProfile(
   if (profile.banner.length > 500_000) {
     throw new Error('La bannière est trop volumineuse pour être partagée. Choisis une image plus petite.')
   }
+  if (profile.avatarOverlay.length > 100_000) {
+    throw new Error('L’effet de profil est trop volumineux. Choisis un PNG ou GIF plus léger.')
+  }
+  if (profile.avatar.length + profile.banner.length + profile.avatarOverlay.length > 850_000) {
+    throw new Error('Les images du profil dépassent la limite de partage. Réduis leur taille.')
+  }
   if (profile.about.length > 190) throw new Error('La bio ne peut pas dépasser 190 caractères.')
-  if (!/^#[\da-f]{6}$/i.test(profile.bannerColor)) throw new Error('La couleur de bannière est invalide.')
+  if (![profile.bannerColor, profile.effectColor, profile.nameColor, profile.themeColor, profile.textColor]
+    .every((color) => /^#[\da-f]{6}$/i.test(color))) {
+    throw new Error('Une couleur du profil est invalide.')
+  }
+  if (!['none', 'violet', 'gold'].includes(profile.avatarFrame)) throw new Error('Le cadre du profil est invalide.')
+  if (!['none', 'glow', 'pulse', 'orbit'].includes(profile.avatarEffect)) throw new Error('L’effet du profil est invalide.')
 
   await updateDoc(doc(getFirebaseFirestore(), 'users', uid), {
     nickname: profile.name.trim(),
@@ -142,6 +166,13 @@ export async function updateFirebasePublicProfile(
     about: profile.about.trim(),
     banner: profile.banner,
     bannerColor: profile.bannerColor,
+    avatarOverlay: profile.avatarOverlay,
+    avatarFrame: profile.avatarFrame,
+    avatarEffect: profile.avatarEffect,
+    effectColor: profile.effectColor,
+    nameColor: profile.nameColor,
+    themeColor: profile.themeColor,
+    textColor: profile.textColor,
   })
 }
 
@@ -166,6 +197,14 @@ export function subscribeFirebasePublicProfile(
       || (data.banner !== undefined && typeof data.banner !== 'string')
       || (data.bannerColor !== undefined
         && (typeof data.bannerColor !== 'string' || !/^#[\da-f]{6}$/i.test(data.bannerColor)))
+      || (data.avatarOverlay !== undefined
+        && (typeof data.avatarOverlay !== 'string' || data.avatarOverlay.length > 100_000))
+      || (data.avatarFrame !== undefined
+        && (typeof data.avatarFrame !== 'string' || !['none', 'violet', 'gold'].includes(data.avatarFrame)))
+      || (data.avatarEffect !== undefined
+        && (typeof data.avatarEffect !== 'string' || !['none', 'glow', 'pulse', 'orbit'].includes(data.avatarEffect)))
+      || [data.effectColor, data.nameColor, data.themeColor, data.textColor]
+        .some((color) => color !== undefined && (typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color)))
     ) {
       onError(new Error('Le profil public de cet ami est invalide.'))
       return
@@ -179,6 +218,15 @@ export function subscribeFirebasePublicProfile(
       about: typeof data.about === 'string' ? data.about : '',
       banner: typeof data.banner === 'string' ? data.banner : '',
       bannerColor: typeof data.bannerColor === 'string' ? data.bannerColor : '#34314e',
+      avatarOverlay: typeof data.avatarOverlay === 'string' ? data.avatarOverlay : '',
+      avatarFrame: data.avatarFrame === 'violet' || data.avatarFrame === 'gold' ? data.avatarFrame : 'none',
+      avatarEffect: data.avatarEffect === 'glow' || data.avatarEffect === 'pulse' || data.avatarEffect === 'orbit'
+        ? data.avatarEffect
+        : 'none',
+      effectColor: typeof data.effectColor === 'string' ? data.effectColor : '#8e7bff',
+      nameColor: typeof data.nameColor === 'string' ? data.nameColor : '#202127',
+      themeColor: typeof data.themeColor === 'string' ? data.themeColor : '#d6cdd1',
+      textColor: typeof data.textColor === 'string' ? data.textColor : '#29272b',
     })
   }, onError)
 }
