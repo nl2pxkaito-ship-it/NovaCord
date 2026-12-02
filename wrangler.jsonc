@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "novacord",
-      "database_id": "REMPLACE-MOI-AVEC-L-ID-D1",
+      "database_id": "3cc6a3ee-4ae6-4c9c-a6ee-bcdabdd77385",
       "migrations_dir": "worker/migrations"
     }
   ]
