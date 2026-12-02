@@ -13,7 +13,17 @@ import {
   type User,
 } from 'firebase/auth'
 import { getFunctions, httpsCallable } from 'firebase/functions'
-import { getFirestore, type Firestore } from 'firebase/firestore'
+import {
+  Timestamp,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  getFirestore,
+  orderBy,
+  query,
+  type Firestore,
+} from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
 import { ensureFirebasePublicProfile } from './socialMessaging'
 
@@ -74,6 +84,47 @@ function requireFirebaseFunctions() {
 }
 
 export async function fetchFirebaseAccountStatus(targetUid?: string): Promise<FirebaseAccountStatus> {
+  const caller = requireFirebaseAuth().currentUser
+  if (!caller) throw new Error('Connecte-toi pour consulter le statut de ton compte.')
+  if (!targetUid || targetUid === caller.uid) {
+    const db = getFirebaseFirestore()
+    const accountRef = doc(db, 'accountStatuses', caller.uid)
+    const [accountSnapshot, infractionsSnapshot] = await Promise.all([
+      getDoc(accountRef),
+      getDocs(query(collection(accountRef, 'infractions'), orderBy('createdAt', 'desc'))),
+    ])
+    const account = accountSnapshot.data()
+    const activeWarnings = typeof account?.activeWarnings === 'number' && Number.isFinite(account.activeWarnings)
+      ? Math.max(0, account.activeWarnings)
+      : 0
+    const permanentlySuspended = account?.permanentlySuspended === true
+    const level: AccountStatusLevel = permanentlySuspended || activeWarnings >= 4
+      ? 'suspended'
+      : activeWarnings === 3
+        ? 'at-risk'
+        : activeWarnings === 2
+          ? 'very-limited'
+          : activeWarnings === 1
+            ? 'limited'
+            : 'good'
+    return {
+      level,
+      activeWarnings,
+      permanentlySuspended,
+      infractions: infractionsSnapshot.docs.map((infractionDocument) => {
+        const infraction = infractionDocument.data()
+        return {
+          id: infractionDocument.id,
+          type: infraction.type === 'suspension' ? 'suspension' : 'warning',
+          reason: typeof infraction.reason === 'string' ? infraction.reason : '',
+          active: infraction.active === true,
+          createdAt: infraction.createdAt instanceof Timestamp ? infraction.createdAt.toDate().toISOString() : '',
+          expiredAt: infraction.expiredAt instanceof Timestamp ? infraction.expiredAt.toDate().toISOString() : '',
+        }
+      }),
+    }
+  }
+
   const getStatus = httpsCallable<{ targetUid?: string }, FirebaseAccountStatus>(requireFirebaseFunctions(), 'getAccountStatus')
   const result = await getStatus(targetUid ? { targetUid } : {})
   return result.data
@@ -92,9 +143,9 @@ export function formatFirebaseAccountStatusError(error: unknown): string {
   switch (code) {
     case 'functions/internal':
     case 'internal':
-      return 'La fonction de statut a échoué côté serveur (functions/internal). Vérifie que Firestore est créé dans le même projet Firebase que l’application, puis consulte les journaux Firebase Functions pour connaître la cause exacte.'
+      return 'La fonction de statut a échoué côté serveur (functions/internal). Vérifie que Firestore est créé dans le même projet Firebase que l’application et que le projet Firebase utilise le forfait Blaze, puis consulte les journaux Firebase Functions.'
     case 'functions/not-found':
-      return 'La fonction getAccountStatus est introuvable. Vérifie le projet et la région Firebase, puis déploie les fonctions.'
+      return 'La fonction getAccountStatus est introuvable. Les Cloud Functions exigent le forfait Blaze : active-le dans Firebase, puis déploie les fonctions dans le bon projet.'
     case 'functions/unauthenticated':
       return 'Ta session Firebase a expiré. Déconnecte-toi puis reconnecte-toi.'
     case 'functions/permission-denied':
@@ -124,12 +175,12 @@ export function formatLiveKitVoiceError(error: unknown): string {
     || code === 'internal'
     || /^internal(?:\s*\[0\])?$/i.test(message.trim())
   ) {
-    return 'Le service vocal a échoué côté serveur. Vérifie LIVEKIT_URL, LIVEKIT_API_KEY et LIVEKIT_API_SECRET dans le projet Firebase, puis redéploie les fonctions et consulte les journaux de createVoiceToken.'
+    return 'Le service vocal a échoué côté serveur. Les Cloud Functions exigent le forfait Blaze. Vérifie aussi LIVEKIT_URL, LIVEKIT_API_KEY et LIVEKIT_API_SECRET dans le projet Firebase, puis consulte les journaux de createVoiceToken.'
   }
 
   switch (code) {
     case 'functions/not-found':
-      return 'La fonction createVoiceToken est introuvable. Vérifie le projet et déploie les fonctions Firebase.'
+      return 'La fonction createVoiceToken est introuvable. Active le forfait Blaze, configure les paramètres LiveKit, puis déploie les fonctions Firebase.'
     case 'functions/unauthenticated':
       return 'Ta session Firebase a expiré. Déconnecte-toi puis reconnecte-toi avant de rejoindre le vocal.'
     default:

@@ -10,6 +10,16 @@ const firebaseMocks = vi.hoisted(() => ({
   getAuth: vi.fn(),
 }))
 
+const firestoreMocks = vi.hoisted(() => ({
+  collection: vi.fn(),
+  doc: vi.fn(),
+  getDoc: vi.fn(),
+  getDocs: vi.fn(),
+  getFirestore: vi.fn(),
+  orderBy: vi.fn(),
+  query: vi.fn(),
+}))
+
 vi.mock('firebase/app', () => ({
   getApp: vi.fn(() => ({})),
   getApps: vi.fn(() => []),
@@ -25,6 +35,26 @@ vi.mock('firebase/auth', () => ({
   signInWithEmailAndPassword: firebaseMocks.signIn,
   signOut: vi.fn(),
   updateProfile: firebaseMocks.updateProfile,
+}))
+
+vi.mock('firebase/firestore', () => ({
+  Timestamp: class MockTimestamp {
+    toDate() {
+      return new Date('2026-12-01T00:00:00.000Z')
+    }
+  },
+  collection: firestoreMocks.collection,
+  doc: firestoreMocks.doc,
+  getDoc: firestoreMocks.getDoc,
+  getDocs: firestoreMocks.getDocs,
+  getFirestore: firestoreMocks.getFirestore,
+  orderBy: firestoreMocks.orderBy,
+  query: firestoreMocks.query,
+}))
+
+vi.mock('firebase/functions', () => ({
+  getFunctions: vi.fn(),
+  httpsCallable: vi.fn(),
 }))
 
 function createLocalStorage() {
@@ -51,6 +81,15 @@ describe('Firebase email verification', () => {
     firebaseMocks.signIn.mockReset()
     firebaseMocks.updateProfile.mockReset().mockResolvedValue(undefined)
     firebaseMocks.sendVerification.mockReset().mockResolvedValue(undefined)
+    firestoreMocks.collection.mockReset().mockReturnValue({})
+    firestoreMocks.doc.mockReset().mockReturnValue({})
+    firestoreMocks.getDoc.mockReset().mockResolvedValue({
+      data: () => ({ activeWarnings: 2, permanentlySuspended: false }),
+    })
+    firestoreMocks.getDocs.mockReset().mockResolvedValue({ docs: [] })
+    firestoreMocks.getFirestore.mockReset().mockReturnValue({})
+    firestoreMocks.orderBy.mockReset().mockReturnValue({})
+    firestoreMocks.query.mockReset().mockReturnValue({})
   })
 
   afterEach(() => {
@@ -134,6 +173,21 @@ describe('Firebase email verification', () => {
       .toContain('Firestore est créé dans le même projet Firebase')
     expect(formatFirebaseAccountStatusError({ code: 'functions/not-found', message: 'not found' }))
       .toContain('déploie les fonctions')
+  })
+
+  it('loads the signed-in user account status directly from Firestore', async () => {
+    firebaseMocks.auth.currentUser = { uid: 'firebase-user-id' }
+
+    const { fetchFirebaseAccountStatus } = await import('./firebaseAuth')
+
+    await expect(fetchFirebaseAccountStatus()).resolves.toMatchObject({
+      level: 'very-limited',
+      activeWarnings: 2,
+      permanentlySuspended: false,
+      infractions: [],
+    })
+    expect(firestoreMocks.getDoc).toHaveBeenCalledOnce()
+    expect(firestoreMocks.getDocs).toHaveBeenCalledOnce()
   })
 
   it('explains how to configure LiveKit after an internal callable error', async () => {

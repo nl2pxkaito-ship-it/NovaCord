@@ -332,6 +332,16 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    match /accountStatuses/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+
+      match /infractions/{infractionId} {
+        allow get, list: if signedIn() && request.auth.uid == uid;
+        allow create, update, delete: if false;
+      }
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

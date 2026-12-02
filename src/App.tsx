@@ -79,6 +79,8 @@ function ProfileAvatar({
   onClick?: () => void
   label?: string
 }) {
+  const [failedImage, setFailedImage] = useState('')
+  const imageIsAvailable = Boolean(image) && failedImage !== image
   const classes = ['profile-avatar', `profile-frame-${frame}`, `profile-effect-${effect}`, className].filter(Boolean).join(' ')
   const style = {
     backgroundColor,
@@ -88,8 +90,8 @@ function ProfileAvatar({
   } as CSSProperties
   const content = (
     <>
-      {image && <img className="profile-avatar-image" src={image} alt="" aria-hidden="true" />}
-      {!image && fallback}
+      {imageIsAvailable && <img className="profile-avatar-image" src={image} alt="" aria-hidden="true" onError={() => setFailedImage(image)} />}
+      {!imageIsAvailable && fallback}
       {overlay && <img className="profile-avatar-overlay" src={overlay} alt="" aria-hidden="true" />}
       {presence && <span className={`presence-dot ${presence}`} />}
     </>
@@ -2597,6 +2599,16 @@ function SettingsView({
       return
     }
 
+    const saveProfileImage = (imageKey: typeof key, image: string) => {
+      const next = { ...appearance, [imageKey]: image }
+      if (next.avatar.length + next.bannerImage.length + next.avatarOverlay.length > 850_000) {
+        setUploadError('Les images du profil dépassent la limite partagée. Réduis une image ou retire l’overlay.')
+        return
+      }
+      onAppearanceChange((current) => ({ ...current, [imageKey]: image }))
+      setUploadError('')
+    }
+
     const reader = new FileReader()
     reader.onload = () => {
       const image = reader.result
@@ -2610,8 +2622,7 @@ function SettingsView({
           setUploadError('L’overlay PNG ou GIF doit rester sous 70 Ko pour être partagé.')
           return
         }
-        onAppearanceChange((current) => ({ ...current, avatarOverlay: image }))
-        setUploadError('')
+        saveProfileImage('avatarOverlay', image)
         return
       }
 
@@ -2620,8 +2631,7 @@ function SettingsView({
           setUploadError('Le GIF d’avatar doit rester sous 210 Ko pour conserver son animation.')
           return
         }
-        onAppearanceChange((current) => ({ ...current, avatar: image }))
-        setUploadError('')
+        saveProfileImage('avatar', image)
         return
       }
 
@@ -2630,8 +2640,7 @@ function SettingsView({
           setUploadError('Le GIF de bannière doit rester sous 350 Ko pour être partagé et conserver son animation.')
           return
         }
-        onAppearanceChange((current) => ({ ...current, bannerImage: image }))
-        setUploadError('')
+        saveProfileImage('bannerImage', image)
         return
       }
 
@@ -2661,8 +2670,7 @@ function SettingsView({
             : 'Cette bannière est trop volumineuse même après optimisation.')
           return
         }
-        onAppearanceChange((current) => ({ ...current, [key]: optimizedImage }))
-        setUploadError('')
+        saveProfileImage(key, optimizedImage)
       }
       sourceImage.onerror = () => setUploadError("L'image n'a pas pu être décodée.")
       sourceImage.src = image
