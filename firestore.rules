@@ -56,7 +56,9 @@ service cloud.firestore {
       allow update, delete: if false;
 
       match /friends/{friendUid} {
-        allow read: if signedIn() && request.auth.uid == uid;
+        allow get: if signedIn()
+          && (request.auth.uid == uid || request.auth.uid == friendUid);
+        allow list: if signedIn() && request.auth.uid == uid;
         allow create: if signedIn()
           && isPair(uid, friendUid)
           && request.resource.data.keys().hasOnly([
@@ -115,7 +117,11 @@ service cloud.firestore {
     }
 
     match /conversations/{conversationId} {
-      allow read: if signedIn()
+      allow get: if signedIn()
+        && (!exists(
+          /databases/$(database)/documents/conversations/$(conversationId)
+        ) || request.auth.uid in resource.data.members);
+      allow list: if signedIn()
         && request.auth.uid in resource.data.members
         && hasCurrentFriendship(resource.data.members[0], resource.data.members[1]);
       allow create: if signedIn()
