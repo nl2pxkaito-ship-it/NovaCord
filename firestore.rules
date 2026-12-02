@@ -123,7 +123,7 @@ service cloud.firestore {
             ).data.uid == uid))
         && (!('avatar' in request.resource.data)
           || (request.resource.data.avatar is string
-            && request.resource.data.avatar.size() <= 300000))
+            && request.resource.data.avatar.size() <= 500000))
         && (!('about' in request.resource.data)
           || (request.resource.data.about is string
             && request.resource.data.about.size() <= 190))

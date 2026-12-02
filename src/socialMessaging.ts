@@ -283,7 +283,7 @@ export async function updateFirebasePublicProfile(
   if (profile.name.trim().length < 2 || profile.name.trim().length > 32) {
     throw new Error('Le pseudo public doit contenir entre 2 et 32 caractères.')
   }
-  if (profile.avatar.length > 300_000) {
+  if (profile.avatar.length > 500_000) {
     throw new Error('L’avatar est trop volumineux pour être partagé. Choisis une image plus petite.')
   }
   if (profile.banner.length > 500_000) {

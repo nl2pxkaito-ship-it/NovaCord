@@ -11,6 +11,7 @@ const firestoreMocks = vi.hoisted(() => ({
   transactionUpdate: vi.fn(),
   transactionSet: vi.fn(),
   transactionDelete: vi.fn(),
+  updateDoc: vi.fn(),
 }))
 
 vi.mock('firebase/firestore', () => ({
@@ -25,7 +26,7 @@ vi.mock('firebase/firestore', () => ({
   query: vi.fn(),
   runTransaction: firestoreMocks.runTransaction,
   serverTimestamp: firestoreMocks.serverTimestamp,
-  updateDoc: vi.fn(),
+  updateDoc: firestoreMocks.updateDoc,
   where: vi.fn(),
   writeBatch: vi.fn(),
 }))
@@ -151,5 +152,43 @@ describe('Firebase username updates', () => {
 
     await expect(updateFirebaseUsername('my-uid', 'TakenName')).rejects.toThrow('déjà pris')
     expect(firestoreMocks.runTransaction).not.toHaveBeenCalled()
+  })
+})
+
+describe('profile avatar upload limits', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  const profileWithAvatar = (avatar: string) => ({
+    name: 'Nova',
+    avatar,
+    about: '',
+    banner: '',
+    bannerColor: '#34314e',
+    avatarOverlay: '',
+    avatarFrame: 'none' as const,
+    avatarEffect: 'none' as const,
+    effectColor: '#8e7bff',
+    nameColor: '#202127',
+    themeColor: '#d6cdd1',
+    textColor: '#29272b',
+  })
+
+  it('accepts a normal avatar up to the Firestore profile limit', async () => {
+    const { updateFirebasePublicProfile } = await import('./socialMessaging')
+
+    await expect(updateFirebasePublicProfile('uid', profileWithAvatar('a'.repeat(400_000))))
+      .resolves.toBeUndefined()
+
+    expect(firestoreMocks.updateDoc).toHaveBeenCalled()
+  })
+
+  it('rejects avatars above the profile limit', async () => {
+    const { updateFirebasePublicProfile } = await import('./socialMessaging')
+
+    await expect(updateFirebasePublicProfile('uid', profileWithAvatar('a'.repeat(500_001))))
+      .rejects.toThrow('avatar est trop volumineux')
+    expect(firestoreMocks.updateDoc).not.toHaveBeenCalled()
   })
 })

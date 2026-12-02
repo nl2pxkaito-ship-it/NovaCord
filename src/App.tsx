@@ -439,6 +439,49 @@ function readProfileAppearance(key: string): ProfileAppearance {
   }
 }
 
+function optimizeProfileImage(source: string, key: 'avatar' | 'bannerImage'): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const sourceImage = new Image()
+    sourceImage.onload = () => {
+      const maximumDimension = key === 'avatar' ? 256 : 1600
+      const maximumLength = 500_000
+      const scales = [1, 0.75, 0.5, 0.375, 0.25]
+      const qualities = [0.82, 0.68, 0.54, 0.4, 0.3]
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d')
+      if (!context) {
+        reject(new Error('Cette image ne peut pas être optimisée dans ce navigateur.'))
+        return
+      }
+
+      try {
+        for (const scale of scales) {
+          const dimensionScale = Math.min(1, maximumDimension * scale / Math.max(sourceImage.naturalWidth, sourceImage.naturalHeight))
+          canvas.width = Math.max(1, Math.round(sourceImage.naturalWidth * dimensionScale))
+          canvas.height = Math.max(1, Math.round(sourceImage.naturalHeight * dimensionScale))
+          context.imageSmoothingQuality = 'high'
+          context.drawImage(sourceImage, 0, 0, canvas.width, canvas.height)
+
+          for (const quality of qualities) {
+            const optimizedImage = canvas.toDataURL('image/webp', quality)
+            if (optimizedImage.length <= maximumLength) {
+              resolve(optimizedImage)
+              return
+            }
+          }
+        }
+        reject(new Error(key === 'avatar'
+          ? 'Cette image reste trop volumineuse après optimisation.'
+          : 'Cette bannière reste trop volumineuse après optimisation.'))
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error("L'image n'a pas pu être optimisée."))
+      }
+    }
+    sourceImage.onerror = () => reject(new Error("L'image n'a pas pu être décodée."))
+    sourceImage.src = source
+  })
+}
+
 function App() {
   const [authState, setAuthState] = useState<FirebaseAuthSnapshot | { status: 'loading' }>(
     () => typeof window === 'undefined' ? { status: 'signed-out' } : { status: 'loading' },
@@ -838,7 +881,34 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [authUser.id, profile, profileAppearance])
 
   useEffect(() => {
+    const avatar = profileAppearance.avatar
+    if (
+      avatar.length <= 500_000
+      || !avatar.startsWith('data:image/')
+      || /^data:image\/gif/i.test(avatar)
+    ) return
+    let active = true
+    void optimizeProfileImage(avatar, 'avatar').then((optimizedAvatar) => {
+      if (active) {
+        setProfileAppearance((current) => current.avatar === avatar
+          ? { ...current, avatar: optimizedAvatar }
+          : current)
+      }
+    }).catch((error: unknown) => {
+      console.error('Impossible de réduire automatiquement l’ancien avatar.', error)
+      if (active) setSocialError(error instanceof Error ? error.message : 'Impossible d’optimiser l’avatar.')
+    })
+    return () => { active = false }
+  }, [profileAppearance.avatar])
+
+  useEffect(() => {
     if (profile.name.trim().length < 2) return
+    const avatar = profileAppearance.avatar
+    if (
+      avatar.length > 500_000
+      && avatar.startsWith('data:image/')
+      && !/^data:image\/gif/i.test(avatar)
+    ) return
     const timer = window.setTimeout(() => {
       void updateFirebasePublicProfile(firebaseUid, {
         name: profile.name,
@@ -853,7 +923,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         nameColor: profileAppearance.nameColor,
         themeColor: profileAppearance.themeColor,
         textColor: profileAppearance.textColor,
-      }).catch((error: unknown) => {
+      }).then(() => {
+        setSocialError((current) => current.includes('avatar est trop volumineux') ? '' : current)
+      }, (error: unknown) => {
         console.error('Impossible de synchroniser le profil public.', error)
         setSocialError(error instanceof Error ? error.message : 'Impossible de synchroniser le profil public.')
       })
@@ -1596,7 +1668,16 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
                   {filteredMessages.map((message) => (
                     <article className="message" key={message.id}>
-                      <div className="avatar message-avatar" style={{ background: activeCommunity.color }}>{message.author.slice(0, 2).toUpperCase()}</div>
+                      <ProfileAvatar
+                        image={profileAppearance.avatar}
+                        overlay={profileAppearance.avatarOverlay}
+                        frame={profileAppearance.avatarFrame}
+                        effect={profileAppearance.avatarEffect}
+                        effectColor={profileAppearance.effectColor}
+                        fallback={message.author.slice(0, 2).toUpperCase()}
+                        className="avatar message-avatar"
+                        backgroundColor={activeCommunity.color}
+                      />
                       <div className="message-body">
                         <div className="message-meta">
                           <strong>{message.author}</strong>
@@ -2039,7 +2120,7 @@ function DirectMessageView({
           </div>
           {messages.map((message) => {
             const isFriendMessage = message.senderUid === friend.id
-              || (message.senderUid !== currentUserId && message.author === friend.name)
+              || (message.senderUid !== currentUserId && message.author === friendName)
             return (
             <article className="message" key={message.id}>
               {isFriendMessage ? (
@@ -2691,36 +2772,11 @@ function SettingsView({
         return
       }
 
-      const sourceImage = new Image()
-      sourceImage.onload = () => {
-        const maximumDimension = key === 'avatar' ? 256 : 1600
-        const maximumLength = key === 'avatar' ? 300_000 : 500_000
-        const scale = Math.min(1, maximumDimension / Math.max(sourceImage.naturalWidth, sourceImage.naturalHeight))
-        const canvas = document.createElement('canvas')
-        canvas.width = Math.max(1, Math.round(sourceImage.naturalWidth * scale))
-        canvas.height = Math.max(1, Math.round(sourceImage.naturalHeight * scale))
-        const context = canvas.getContext('2d')
-        if (!context) {
-          setUploadError('Cette image ne peut pas être optimisée dans ce navigateur.')
-          return
-        }
-        context.drawImage(sourceImage, 0, 0, canvas.width, canvas.height)
-        let quality = 0.82
-        let optimizedImage = canvas.toDataURL('image/webp', quality)
-        while (optimizedImage.length > maximumLength && quality > 0.52) {
-          quality = Math.max(0.5, quality - 0.1)
-          optimizedImage = canvas.toDataURL('image/webp', quality)
-        }
-        if (optimizedImage.length > maximumLength) {
-          setUploadError(key === 'avatar'
-            ? 'Cette image est trop volumineuse pour être partagée.'
-            : 'Cette bannière est trop volumineuse même après optimisation.')
-          return
-        }
+      void optimizeProfileImage(image, key).then((optimizedImage) => {
         saveProfileImage(key, optimizedImage)
-      }
-      sourceImage.onerror = () => setUploadError("L'image n'a pas pu être décodée.")
-      sourceImage.src = image
+      }).catch((error: unknown) => {
+        setUploadError(error instanceof Error ? error.message : "L'image n'a pas pu être optimisée.")
+      })
     }
     reader.onerror = () => setUploadError("L'image n'a pas pu être chargée.")
     reader.readAsDataURL(file)
