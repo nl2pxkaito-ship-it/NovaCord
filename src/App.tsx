@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type SetStateAction } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Bell, ChevronDown, Headphones, Hash, Inbox, Menu, Users,
@@ -17,6 +17,7 @@ import {
   type FirebaseAccountStatus,
   type FirebaseAuthSnapshot,
 } from './firebaseAuth'
+import { fetchNitroSubscription, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
 import type { LocalAccount } from './localAuth'
 import './App.css'
 
@@ -32,7 +33,6 @@ type ScheduledMessage = { id: string; channelId: string; text: string; sendAt: n
 type Friend = { id: string; name: string; handle: string; color: string }
 type BannedMember = Friend & { reason: string; bannedAt: string }
 type ModerationAction = { id: string; action: 'warning' | 'ban' | 'unban'; memberId: string; memberName: string; handle: string; reason: string; createdAt: string }
-type NitroPlan = 'perqui' | 'deluxe' | 'kaitoune'
 type BadgeId = 'tenure' | 'booster' | 'nitro' | 'exclusive' | 'mutual' | 'bot' | 'partner' | 'event' | 'reactive' | 'eco' | 'verified' | 'moderator' | 'owner'
 type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible'
 
@@ -245,11 +245,6 @@ function formatFileSize(bytes: number): string {
   return `${size.toFixed(1)} ${units[unitIndex]}`
 }
 
-function readNitroPlan(key: string): NitroPlan | null {
-  const saved = localStorage.getItem(key)
-  return saved === 'perqui' || saved === 'deluxe' || saved === 'kaitoune' ? saved : null
-}
-
 function isBadgeId(value: unknown): value is BadgeId {
   return typeof value === 'string' && badgeCatalog.some((badge) => badge.id === value)
 }
@@ -438,7 +433,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [activeChannelId, setActiveChannelId] = useState('')
   const [messages, setMessages] = useState<Record<string, ChatMessage[]>>({})
   const [draft, setDraft] = useState('')
-  const [nitroPlan, setNitroPlan] = useState<NitroPlan | null>(() => readNitroPlan(userStorageKey(authUser.id, 'nitro-plan')))
+  const [nitroPlan, setNitroPlan] = useState<NitroPlan | null>(null)
+  const [nitroSubscriptionLoading, setNitroSubscriptionLoading] = useState(true)
+  const [nitroBillingError, setNitroBillingError] = useState('')
+  const [nitroBillingNotice, setNitroBillingNotice] = useState('')
+  const [nitroBillingAction, setNitroBillingAction] = useState<NitroPlan | 'portal' | null>(null)
   const profileId = authUser.id
   const publicProfileId = authUser.publicId ?? ''
   const profileCreatedAt = authUser.createdAt
@@ -481,6 +480,84 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [showBadges, setShowBadges] = useState(false)
   const [profile, setProfile] = useState(() => readAccountProfile(userStorageKey(authUser.id, 'profile'), authUser))
   const [profileAppearance, setProfileAppearance] = useState<ProfileAppearance>(() => readProfileAppearance(userStorageKey(authUser.id, 'appearance')))
+
+  const refreshNitroSubscription = useCallback(async () => {
+    setNitroSubscriptionLoading(true)
+    try {
+      const subscription = await fetchNitroSubscription()
+      setNitroPlan(subscription.active ? subscription.plan : null)
+      setNitroBillingError('')
+      return subscription
+    } catch (error) {
+      console.error('Impossible de vérifier l’abonnement Nitro auprès du serveur.', error)
+      setNitroPlan(null)
+      setNitroBillingError(error instanceof Error ? error.message : 'Impossible de vérifier l’abonnement Nitro.')
+      return null
+    } finally {
+      setNitroSubscriptionLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    let retryTimer = 0
+    let retryCount = 0
+    const checkoutResult = new URLSearchParams(window.location.search).get('nitro')
+    if (checkoutResult) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`)
+      setNitroBillingNotice(checkoutResult === 'cancelled'
+        ? 'Le paiement a été annulé.'
+        : 'Paiement reçu. Vérification de l’abonnement Stripe…')
+    }
+
+    const refresh = async () => {
+      const subscription = await refreshNitroSubscription()
+      if (!active || checkoutResult !== 'success') return
+      if (subscription?.active) {
+        setNitroBillingNotice('Ton abonnement Nitro est actif.')
+        return
+      }
+      if (retryCount < 10) {
+        retryCount += 1
+        retryTimer = window.setTimeout(() => { void refresh() }, 1500)
+      } else {
+        setNitroBillingNotice('Le paiement est reçu. L’activation peut prendre quelques instants; actualise cette page.')
+      }
+    }
+    void refresh()
+    return () => {
+      active = false
+      window.clearTimeout(retryTimer)
+    }
+  }, [authUser.id, refreshNitroSubscription])
+
+  const beginNitroCheckout = async (plan: NitroPlan) => {
+    setNitroBillingAction(plan)
+    setNitroBillingError('')
+    try {
+      const checkoutUrl = await startNitroCheckout(plan)
+      window.location.assign(checkoutUrl)
+    } catch (error) {
+      console.error('Impossible de démarrer le paiement Stripe Nitro.', error)
+      setNitroBillingError(error instanceof Error ? error.message : 'Impossible de démarrer le paiement.')
+    } finally {
+      setNitroBillingAction(null)
+    }
+  }
+
+  const manageNitroSubscription = async () => {
+    setNitroBillingAction('portal')
+    setNitroBillingError('')
+    try {
+      const portalUrl = await openNitroCustomerPortal()
+      window.location.assign(portalUrl)
+    } catch (error) {
+      console.error('Impossible d’ouvrir le portail Stripe Nitro.', error)
+      setNitroBillingError(error instanceof Error ? error.message : 'Impossible d’ouvrir la gestion de l’abonnement.')
+    } finally {
+      setNitroBillingAction(null)
+    }
+  }
 
   const activeCommunity = communities.find((community) => community.id === activeCommunityId)
   const activeChannel = activeCommunity?.channels.find((channel) => channel.id === activeChannelId)
@@ -588,7 +665,6 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   useEffect(() => {
     try {
-      localStorage.setItem(userStorageKey(authUser.id, 'nitro-plan'), nitroPlan ?? '')
       localStorage.setItem('aura-owner-id', ownerId)
       localStorage.setItem(userStorageKey(authUser.id, 'badge-assignments'), JSON.stringify(badgeAssignments))
       localStorage.setItem(userStorageKey(authUser.id, 'boosted-servers'), JSON.stringify(boostedServerIds))
@@ -596,7 +672,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       console.error('Impossible d’enregistrer les badges et avantages Nitro.', error)
       setStorageError('Impossible d’enregistrer vos badges et avantages Nitro dans ce navigateur.')
     }
-  }, [authUser.id, nitroPlan, ownerId, badgeAssignments, boostedServerIds])
+  }, [authUser.id, ownerId, badgeAssignments, boostedServerIds])
 
   useEffect(() => {
     try {
@@ -1072,7 +1148,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             friends={friends}
             friendsCount={friends.length}
             nitroPlan={nitroPlan}
-            onNitroPlanChange={setNitroPlan}
+            nitroSubscriptionLoading={nitroSubscriptionLoading}
+            nitroBillingError={nitroBillingError}
+            nitroBillingNotice={nitroBillingNotice}
+            nitroBillingAction={nitroBillingAction}
+            onStartNitroCheckout={beginNitroCheckout}
+            onManageNitroSubscription={manageNitroSubscription}
+            onRefreshNitroSubscription={() => void refreshNitroSubscription()}
             profileId={profileId}
             isOwner={isOwner}
             earnedBadges={earnedBadges}
@@ -1744,7 +1826,13 @@ function SettingsView({
   friends,
   friendsCount,
   nitroPlan,
-  onNitroPlanChange,
+  nitroSubscriptionLoading,
+  nitroBillingError,
+  nitroBillingNotice,
+  nitroBillingAction,
+  onStartNitroCheckout,
+  onManageNitroSubscription,
+  onRefreshNitroSubscription,
   profileId,
   isOwner,
   earnedBadges,
@@ -1764,7 +1852,13 @@ function SettingsView({
   friends: Friend[]
   friendsCount: number
   nitroPlan: NitroPlan | null
-  onNitroPlanChange: (plan: NitroPlan | null) => void
+  nitroSubscriptionLoading: boolean
+  nitroBillingError: string
+  nitroBillingNotice: string
+  nitroBillingAction: NitroPlan | 'portal' | null
+  onStartNitroCheckout: (plan: NitroPlan) => void
+  onManageNitroSubscription: () => void
+  onRefreshNitroSubscription: () => void
   profileId: string
   isOwner: boolean
   earnedBadges: Set<BadgeId>
@@ -1919,7 +2013,7 @@ function SettingsView({
               </section>
               <section className="account-settings-section account-badges-section" id="account-badges">
                 <h2>Badges de profil</h2>
-                <p className="account-settings-note">Les badges sont attribués selon les conditions ci-dessous. Les offres Nitro et les boosts sont simulés localement, sans paiement réel.</p>
+                <p className="account-settings-note">Le statut Nitro est confirmé par le serveur après validation du paiement Stripe.</p>
                 <div className="account-badge-grid">
                   {badgeCatalog.map((badge) => (
                     <article className={`account-badge-card ${earnedBadges.has(badge.id) ? 'earned' : ''}`} key={badge.id}>
@@ -1936,19 +2030,36 @@ function SettingsView({
                   ))}
                 </div>
                 <section className="nitro-offers-section">
-                  <h3>Offres Nitro — simulation</h3>
-                  <p className="account-settings-note">Aucune somme n’est prélevée. Choisir une offre active ses avantages dans cette démonstration.</p>
+                  <h3>Offres Nitro</h3>
+                  <p className="account-settings-note">Abonnement mensuel, géré de façon sécurisée par Stripe. Les avantages restent verrouillés tant que Stripe n’a pas confirmé le paiement.</p>
+                  {nitroSubscriptionLoading && <p className="account-settings-note" role="status">Vérification de l’abonnement…</p>}
+                  {nitroBillingNotice && <p className="account-settings-note" role="status">{nitroBillingNotice}</p>}
+                  {nitroBillingError && (
+                    <div className="settings-load-error" role="alert">
+                      <p>{nitroBillingError}</p>
+                      <button onClick={onRefreshNitroSubscription}>Réessayer</button>
+                    </div>
+                  )}
                   <div className="nitro-offers-grid">
                     {nitroPlans.map((plan) => (
                       <article className={`nitro-offer-card ${nitroPlan === plan.id ? 'selected' : ''}`} key={plan.id}>
                         <h4><span className="nitro-offer-title"><BadgeMark key={plan.image} image={plan.image} fallback={plan.icon} className="nitro-offer-logo" />{plan.name}</span><span>{plan.price}<small>/mois</small></span></h4>
                         <ul>{plan.features.map((feature) => <li key={feature}>{feature}</li>)}</ul>
-                        <button aria-pressed={nitroPlan === plan.id} onClick={() => onNitroPlanChange(nitroPlan === plan.id ? null : plan.id)}>
-                          {nitroPlan === plan.id ? 'Offre active — annuler' : 'Activer en simulation'}
+                        <button
+                          aria-pressed={nitroPlan === plan.id}
+                          disabled={nitroSubscriptionLoading || nitroBillingAction !== null || nitroPlan !== null}
+                          onClick={() => onStartNitroCheckout(plan.id)}
+                        >
+                          {nitroBillingAction === plan.id ? 'Ouverture de Stripe…' : nitroPlan === plan.id ? 'Abonnement actif' : nitroPlan ? 'Un Nitro est déjà actif' : 'S’abonner avec Stripe'}
                         </button>
                       </article>
                     ))}
                   </div>
+                  {nitroPlan && (
+                    <button className="nitro-manage-button" disabled={nitroBillingAction !== null} onClick={onManageNitroSubscription}>
+                      {nitroBillingAction === 'portal' ? 'Ouverture de Stripe…' : 'Gérer ou résilier mon abonnement'}
+                    </button>
+                  )}
                 </section>
                 <section className="public-search-setting">
                   <label>
@@ -2074,7 +2185,7 @@ function SettingsView({
               >{theme.name}</button>
             ))}
           </div>
-          {!nitroPlan && <small className="premium-lock-note">Nécessite une offre Nitro en simulation.</small>}
+          {!nitroPlan && <small className="premium-lock-note">Un abonnement Nitro actif est requis.</small>}
           {nitroPlan === 'deluxe' && (
             <label className="gaming-card-color-control">Couleur de la Gaming Card
               <input type="color" value={appearance.gamingCardColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, gamingCardColor: event.target.value }))} />

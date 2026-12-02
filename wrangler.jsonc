@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "novacord-api",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-12-02",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "FIREBASE_PROJECT_ID": "novacord-f3906",
+    "APP_ORIGIN": "https://REMPLACE-MOI.vercel.app"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "novacord",
+      "database_id": "REMPLACE-MOI-AVEC-L-ID-D1",
+      "migrations_dir": "worker/migrations"
+    }
+  ]
+}

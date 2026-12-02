@@ -17,6 +17,19 @@ Ne partage pas et n’ajoute pas de clé de compte de service au dépôt. Le pan
 
 Les préférences de confidentialité, messagerie et notifications sont actuellement conservées dans le navigateur. Les filtres et blocages ne s’appliquent pas encore aux messages en ligne. L’application affiche une erreur si le service de statut du compte n’est pas déployé ou accessible.
 
+## Paiements Nitro avec Stripe et Cloudflare
+
+Le statut Nitro est vérifié côté serveur et n’est pas accordé à partir du stockage local. Pour activer les paiements :
+
+1. Crée dans Stripe trois tarifs récurrents mensuels, un par offre. Utilise leurs identifiants `price_...` pour les variables ci-dessous et teste d’abord en mode test.
+2. Crée une base D1 avec `npm run worker:db:create`, puis reporte le `database_id` fourni dans `wrangler.jsonc`. Vérifie que `APP_ORIGIN` y correspond à l’URL exacte du site.
+3. Configure les secrets du Worker avec `npx wrangler secret put STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_NITRO_PERQUI`, `STRIPE_PRICE_NITRO_DELUXE` et `STRIPE_PRICE_NITRO_KAITOUNE`. Pour chacun, exécute la commande `npx wrangler secret put <NOM>` et saisis la valeur dans l’invite; ne place pas ces valeurs dans le dépôt.
+4. Dans Stripe, ajoute un webhook vers `https://<URL_DU_WORKER>/api/nitro/webhook` pour les événements `customer.subscription.created`, `customer.subscription.updated` et `customer.subscription.deleted`. Utilise le secret de signature (`whsec_...`) comme `STRIPE_WEBHOOK_SECRET`.
+5. Applique le schéma avec `npm run worker:db:migrate`, puis déploie le Worker avec `npm run worker:deploy`.
+6. Dans les variables de build Vercel, définis `VITE_API_BASE_URL` avec l’URL du Worker, puis redéploie le site.
+
+Les contrôles et les boutons de paiement ne suffisent pas à rendre chaque avantage partagé : les profils, serveurs, rôles, recherche, messages programmés et boosts demeurent en partie stockés localement. Ils ne sont donc pas encore synchronisés entre comptes et ne doivent pas être considérés comme des fonctionnalités Nitro partagées opérationnelles.
+
 ## Ajouter ou remplacer les images des badges
 
 Les images de badge sont servies depuis `public/badges/`. Pour changer un logo, remplace le PNG correspondant en conservant exactement son nom. Les fichiers sont transparents et carrés; une taille de 128 × 128 px ou 256 × 256 px est conseillée.

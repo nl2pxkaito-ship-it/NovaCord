@@ -8,16 +8,23 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test": "vitest run",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "worker:dev": "wrangler dev",
+    "worker:deploy": "wrangler deploy",
+    "worker:db:create": "wrangler d1 create novacord",
+    "worker:db:migrate": "wrangler d1 migrations apply novacord --remote"
   },
   "dependencies": {
     "firebase": "^13.4.0",
+    "jose": "^6.2.19",
     "livekit-client": "^2.26.1",
     "lucide-react": "^1.85.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "stripe": "^23.2.0"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261201.1",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -25,9 +32,11 @@
     "oxlint": "^1.94.0",
     "typescript": "~7.0.2",
     "vite": "^8.4.0",
-    "vitest": "latest"
+    "vitest": "latest",
+    "wrangler": "^4.170.0"
   },
   "overrides": {
-    "@grpc/grpc-js": "1.13.6"
+    "@grpc/grpc-js": "1.13.6",
+    "ws": "8.23.1"
   }
 }

@@ -507,6 +507,8 @@ button { border: 0; color: inherit; background: none; }
 .nitro-offer-card h4 small { margin-left:3px;color:#aeb0b9;font-size:8px;font-weight:400; }
 .nitro-offer-card ul { margin:0 0 14px;padding-left:16px;color:#c1c3cb;font-size:9px;line-height:1.7; }
 .nitro-offer-card button,.badge-admin-submit { min-height:34px;margin-top:auto;padding:0 9px;border-radius:6px;background:#6259d8;color:white;font-size:9px;font-weight:700; }
+.nitro-offer-card button:disabled,.nitro-manage-button:disabled { opacity:.5;cursor:not-allowed; }
+.nitro-manage-button { min-height:34px;margin-top:12px;padding:0 12px;border:1px solid rgba(255,255,255,.12);border-radius:6px;background:#343640;color:#e5e2ff;font-size:9px;font-weight:700; }
 .badge-admin-panel { margin-top:36px;padding:16px;border:1px solid rgba(128,108,255,.28);border-radius:10px;background:rgba(128,108,255,.06); }
 .badge-admin-panel > label { display:grid;gap:6px;margin:12px 0;color:#d4d5dc;font-size:10px;font-weight:650; }
 .badge-admin-panel input,.badge-admin-panel select { min-width:0;height:36px;padding:0 9px;border:1px solid rgba(255,255,255,.11);border-radius:6px;background:#23252d;color:#eef0f7;font-size:10px; }

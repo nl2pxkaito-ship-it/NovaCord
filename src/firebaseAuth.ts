@@ -159,6 +159,12 @@ export async function fetchLiveKitVoiceCredentials(roomName: string, displayName
   return result.data
 }
 
+export async function getFirebaseIdToken(): Promise<string> {
+  const user = requireFirebaseAuth().currentUser
+  if (!user) throw new Error('Connecte-toi pour continuer.')
+  return user.getIdToken()
+}
+
 function requireFirebaseAuth(): Auth {
   if (!firebaseAuth) {
     throw new Error('Firebase Auth n’est pas configuré. Vérifie les variables VITE_FIREBASE_* dans .env.local.')
