@@ -118,6 +118,15 @@ describe('Firebase email verification', () => {
       .rejects.toThrow('VITE_FIREBASE_API_KEY dans .env.local')
   })
 
+  it('explains that Firestore rules may block the account profile after sign-in', async () => {
+    firebaseMocks.signIn.mockRejectedValue({ code: 'permission-denied' })
+
+    const { signInFirebaseAccount } = await import('./firebaseAuth')
+
+    await expect(signInFirebaseAccount('member@example.com', 'a-secure-password'))
+      .rejects.toThrow('firestore.rules est déployé')
+  })
+
   it('explains how to diagnose an internal account-status function error', async () => {
     const { formatFirebaseAccountStatusError } = await import('./firebaseAuth')
 

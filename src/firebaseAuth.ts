@@ -278,6 +278,7 @@ function firebaseError(error: unknown): Error {
     'auth/unauthorized-domain': 'Ajoute ce domaine dans Firebase Console > Authentication > Domaines autorisés.',
     'auth/api-key-not-valid': 'La clé API Firebase est refusée. Vérifie VITE_FIREBASE_API_KEY dans .env.local et les restrictions de cette clé dans Google Cloud Console.',
     'auth/expired-action-code': 'Ce lien de vérification a expiré. Demande un nouvel e-mail.',
+    'permission-denied': 'Accès Firestore refusé. Vérifie que firestore.rules est déployé sur le même projet que VITE_FIREBASE_PROJECT_ID.',
   }
   return new Error(messages[error.code] ?? `Firebase Auth : ${error.code}`)
 }
