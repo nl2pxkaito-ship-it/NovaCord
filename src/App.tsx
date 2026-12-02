@@ -1,0 +1,2136 @@
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type SetStateAction } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  Bell, ChevronDown, Headphones, Hash, Inbox, Menu, Users,
+  Mic, Plus, Search, Settings, Sparkles, Video, Volume2, X, Zap, Send,
+  CalendarDays, Pin, MessageCircle, Upload, UserRound, LogOut, Shield, Ban,
+  Copy, Trash2,
+} from 'lucide-react'
+import AuthView from './AuthView'
+import EmailVerificationView from './EmailVerificationView'
+import { AccountSettingsExtras, AccountStatusSection } from './AccountSettingsExtras'
+import {
+  fetchFirebaseAccountStatus,
+  observeFirebaseAuth,
+  signOutFirebase,
+  submitFirebaseModerationAction,
+  type FirebaseAccountStatus,
+  type FirebaseAuthSnapshot,
+} from './firebaseAuth'
+import type { LocalAccount } from './localAuth'
+import './App.css'
+
+type View = 'friends' | 'home' | 'settings' | 'serverSettings' | 'voice'
+type CommunityTemplate = 'custom' | 'gaming' | 'friends' | 'study' | 'school'
+type ProfileAppearance = { avatar: string; bannerImage: string; bannerColor: string; nameColor: string; gamingCardColor: string; avatarFrame: 'none' | 'violet' | 'gold' }
+type Channel = { id: string; name: string; type: 'text' | 'voice' }
+type Permission = 'viewChannels' | 'sendMessages' | 'createChannels' | 'manageRoles' | 'joinVoice' | 'manageServer'
+type Role = { id: string; name: string; color: string; icon?: string; permissions: Permission[] }
+type Community = { id: string; name: string; color: string; channels: Channel[]; roles: Role[] }
+type ChatMessage = { id: string; text: string; author: string; time: string; attachment?: { name: string; type: string; size: number; url: string } }
+type ScheduledMessage = { id: string; channelId: string; text: string; sendAt: number }
+type Friend = { id: string; name: string; handle: string; color: string }
+type BannedMember = Friend & { reason: string; bannedAt: string }
+type ModerationAction = { id: string; action: 'warning' | 'ban' | 'unban'; memberId: string; memberName: string; handle: string; reason: string; createdAt: string }
+type NitroPlan = 'perqui' | 'deluxe' | 'kaitoune'
+type BadgeId = 'tenure' | 'booster' | 'nitro' | 'exclusive' | 'mutual' | 'bot' | 'partner' | 'event' | 'reactive' | 'eco' | 'verified' | 'moderator' | 'owner'
+type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible'
+
+const VoiceRoomView = lazy(() => import('./VoiceRoomView').then(({ VoiceRoomView }) => ({ default: VoiceRoomView })))
+
+const presenceOptions: { id: PresenceStatus; label: string; description: string }[] = [
+  { id: 'online', label: 'En ligne', description: 'Disponible pour discuter' },
+  { id: 'idle', label: 'Inactif', description: 'En pause pour le moment' },
+  { id: 'dnd', label: 'Ne pas déranger', description: 'Ton statut indique que tu ne souhaites pas être dérangé.' },
+  { id: 'invisible', label: 'Invisible', description: 'Tu apparaîtras hors ligne' },
+]
+
+const badgeCatalog: { id: BadgeId; icon: string; image?: string; name: string; description: string }[] = [
+  { id: 'tenure', icon: '🌳', image: '/badges/tenure.png', name: 'Ancienneté du compte', description: 'Attribué aux comptes fidèles depuis au moins un an.' },
+  { id: 'booster', icon: '🔷', image: '/badges/booster.png', name: 'Booster de serveur', description: 'Nécessite un Nitro actif et un serveur boosté.' },
+  { id: 'nitro', icon: '💎', name: 'Nitro', description: 'Attribué automatiquement avec une offre Nitro.' },
+  { id: 'exclusive', icon: '✨', image: '/badges/exclusive.png', name: 'Badge exclusif', description: 'Inclus avec les offres Perqui et Deluxe.' },
+  { id: 'mutual', icon: '🤝', image: '/badges/mutual.png', name: 'Amis en commun', description: 'Attribué dès qu’au moins un ami est enregistré.' },
+  { id: 'bot', icon: '🤖', image: '/badges/bot.png', name: 'Bot', description: 'Badge administré manuellement par le propriétaire.' },
+  { id: 'partner', icon: '🌐', image: '/badges/partner.png', name: 'Partenaire', description: 'Badge administré manuellement par le propriétaire.' },
+  { id: 'event', icon: '🌟', image: '/badges/event.png', name: 'Événement', description: 'Badge administré manuellement par le propriétaire.' },
+  { id: 'reactive', icon: '💖', image: '/badges/reactive.png', name: 'Super réactif', description: 'Attribué automatiquement après 50 messages.' },
+  { id: 'eco', icon: '🍃', image: '/badges/eco.png', name: 'Éco-responsable', description: 'Attribué automatiquement dans cette simulation.' },
+  { id: 'verified', icon: '🛡️', image: '/badges/verified.png', name: 'Vérifié', description: 'Attribué par un modérateur ou le propriétaire.' },
+  { id: 'moderator', icon: '🔨', image: '/badges/moderator.png', name: 'Modérateur', description: 'Attribué par le propriétaire à l’aide de l’ID du profil.' },
+  { id: 'owner', icon: '👑', image: '/badges/owner.png', name: 'Owner', description: 'Badge du propriétaire de cette application.' },
+]
+
+function BadgeMark({ image, fallback, className }: {
+  image?: string
+  fallback: string
+  className: string
+}) {
+  const [imageFailed, setImageFailed] = useState(false)
+
+  if (!image || imageFailed) {
+    return <span className={`badge-mark-fallback ${className}`} aria-hidden="true">{fallback}</span>
+  }
+
+  return <img className={`badge-mark-image ${className}`} src={image} alt="" onError={() => setImageFailed(true)} />
+}
+
+function ProfileBadgeIcon({ badge, nitroPlan }: {
+  badge: (typeof badgeCatalog)[number]
+  nitroPlan?: NitroPlan | null
+}) {
+  const tooltipId = useId()
+  const triggerRef = useRef<HTMLSpanElement>(null)
+  const activePlan = badge.id === 'nitro' && nitroPlan
+    ? nitroPlans.find((plan) => plan.id === nitroPlan)
+    : undefined
+  const icon = activePlan?.icon ?? badge.icon
+  const image = activePlan?.image ?? badge.image
+  const name = activePlan?.name ?? badge.name
+  const description = activePlan
+    ? `${badge.description} Offre active : ${activePlan.name}.`
+    : badge.description
+  const [tooltipPosition, setTooltipPosition] = useState<{
+    left: number
+    top: number
+    placement: 'above' | 'below'
+  } | null>(null)
+
+  const showTooltip = () => {
+    const bounds = triggerRef.current?.getBoundingClientRect()
+    if (!bounds || typeof window === 'undefined') return
+
+    const tooltipWidth = Math.min(220, window.innerWidth - 16)
+    const center = bounds.left + bounds.width / 2
+    const left = Math.max(
+      tooltipWidth / 2 + 8,
+      Math.min(center, window.innerWidth - tooltipWidth / 2 - 8),
+    )
+    const placement = bounds.top > 145 ? 'above' : 'below'
+    setTooltipPosition({
+      left,
+      top: placement === 'above' ? bounds.top - 8 : bounds.bottom + 8,
+      placement,
+    })
+  }
+
+  return (
+    <>
+      <span
+        ref={triggerRef}
+        className="profile-badge-icon-trigger"
+        tabIndex={0}
+        aria-label={`${name}. ${description}`}
+        aria-describedby={tooltipPosition ? tooltipId : undefined}
+        onMouseEnter={showTooltip}
+        onMouseLeave={() => setTooltipPosition(null)}
+        onFocus={showTooltip}
+        onBlur={() => setTooltipPosition(null)}
+      >
+        <BadgeMark key={image ?? badge.id} image={image} fallback={icon} className="profile-badge-logo" />
+      </span>
+      {tooltipPosition && createPortal(
+        <span
+          id={tooltipId}
+          className={`badge-tooltip-card ${tooltipPosition.placement}`}
+          role="tooltip"
+          style={{ left: tooltipPosition.left, top: tooltipPosition.top }}
+        >
+          <BadgeMark key={image ?? badge.id} image={image} fallback={icon} className="badge-tooltip-logo" />
+          <strong>{name}</strong>
+          <small>{description}</small>
+        </span>,
+        document.body,
+      )}
+    </>
+  )
+}
+
+const nitroPlans: { id: NitroPlan; name: string; icon: string; image: string; price: string; features: string[] }[] = [
+  {
+    id: 'perqui',
+    name: 'Le Perqui',
+    icon: '🏆',
+    image: '/badges/nitro-perqui.png',
+    price: '9,99 €',
+    features: ['Thèmes supplémentaires', 'Pseudo animé', 'Badge Nitro exclusif', 'Curseur personnalisé', 'Messages programmés', 'Rôles premium', 'Partage de fichiers avancé', 'Gaming Card animée', 'Niveau de compte personnalisé', 'Masquer le profil des résultats publics'],
+  },
+  {
+    id: 'deluxe',
+    name: 'Le Deluxe',
+    icon: '💎',
+    image: '/badges/nitro-deluxe.png',
+    price: '5,99 €',
+    features: ['Thèmes supplémentaires', 'Pseudo animé', 'Badge Nitro exclusif', 'Messages programmés', 'Rôles premium', 'Partage de fichiers avancé', 'Gaming Card personnalisable avancée', 'Niveau de compte personnalisé', 'Masquer le profil des résultats publics'],
+  },
+  {
+    id: 'kaitoune',
+    name: 'Le Kaitoune',
+    icon: '🔷',
+    image: '/badges/nitro-kaitoune.png',
+    price: '2,99 €',
+    features: ['Thèmes supplémentaires', 'Pseudo animé', 'Messages programmés', 'Rôles premium', 'Gaming Card standard', 'Niveau de compte personnalisé', 'Masquer le profil des résultats publics'],
+  },
+]
+
+function readStoredStrings(key: string): string[] {
+  const saved = localStorage.getItem(key)
+  if (!saved) return []
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    if (!Array.isArray(parsed)) throw new Error(`La valeur « ${key} » n’est pas une liste.`)
+    return parsed.filter((value): value is string => typeof value === 'string')
+  } catch (error) {
+    console.error(`Impossible de lire « ${key} ».`, error)
+    return []
+  }
+}
+
+function readPresenceStatus(key: string): PresenceStatus {
+  const saved = localStorage.getItem(key)
+  if (!saved) return 'online'
+  const status = presenceOptions.find((option) => option.id === saved)
+  if (status) return status.id
+  console.error(`Le statut de présence enregistré dans « ${key} » est invalide.`)
+  return 'online'
+}
+
+function readStoredRecords<T>(key: string, isRecord: (value: unknown) => value is T): T[] {
+  const saved = localStorage.getItem(key)
+  if (!saved) return []
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    if (!Array.isArray(parsed)) throw new Error(`La valeur « ${key} » n’est pas une liste.`)
+    return parsed.filter(isRecord)
+  } catch (error) {
+    console.error(`Impossible de lire « ${key} ».`, error)
+    return []
+  }
+}
+
+function isBannedMember(value: unknown): value is BannedMember {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && typeof value.name === 'string'
+    && typeof value.handle === 'string'
+    && typeof value.color === 'string'
+    && typeof value.reason === 'string'
+    && typeof value.bannedAt === 'string'
+}
+
+function isModerationAction(value: unknown): value is ModerationAction {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && (value.action === 'warning' || value.action === 'ban' || value.action === 'unban')
+    && typeof value.memberId === 'string'
+    && typeof value.memberName === 'string'
+    && typeof value.handle === 'string'
+    && typeof value.reason === 'string'
+    && typeof value.createdAt === 'string'
+}
+
+function userStorageKey(userId: string, key: string): string {
+  return `aura-user:${userId}:${key}`
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} o`
+  const units = ['Ko', 'Mo', 'Go']
+  let size = bytes / 1024
+  let unitIndex = 0
+  while (size >= 1024 && unitIndex < units.length - 1) {
+    size /= 1024
+    unitIndex += 1
+  }
+  return `${size.toFixed(1)} ${units[unitIndex]}`
+}
+
+function readNitroPlan(key: string): NitroPlan | null {
+  const saved = localStorage.getItem(key)
+  return saved === 'perqui' || saved === 'deluxe' || saved === 'kaitoune' ? saved : null
+}
+
+function isBadgeId(value: unknown): value is BadgeId {
+  return typeof value === 'string' && badgeCatalog.some((badge) => badge.id === value)
+}
+
+function readBadgeAssignments(key: string): Record<string, BadgeId[]> {
+  const saved = localStorage.getItem(key)
+  if (!saved) return {}
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('Les attributions de badges enregistrées sont invalides.')
+    }
+    return Object.fromEntries(
+      Object.entries(parsed).map(([profileId, badges]) => [
+        profileId,
+        Array.isArray(badges) ? badges.filter(isBadgeId) : [],
+      ]),
+    )
+  } catch (error) {
+    console.error('Impossible de lire les attributions de badges.', error)
+    return {}
+  }
+}
+
+const permissionOptions: { key: Permission; label: string; description: string }[] = [
+  { key: 'viewChannels', label: 'Voir les salons', description: 'Accéder aux salons du serveur.' },
+  { key: 'sendMessages', label: 'Envoyer des messages', description: 'Écrire dans les salons textuels.' },
+  { key: 'createChannels', label: 'Créer des salons', description: 'Ajouter des salons textuels ou vocaux.' },
+  { key: 'manageRoles', label: 'Gérer les rôles', description: 'Créer et modifier les rôles.' },
+  { key: 'joinVoice', label: 'Rejoindre les vocaux', description: 'Accéder à l’interface des salons vocaux.' },
+  { key: 'manageServer', label: 'Gérer le serveur', description: 'Modifier les paramètres du serveur.' },
+]
+
+function readCommunities(key: string): Community[] {
+  const saved = localStorage.getItem(key)
+  if (!saved) return []
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    if (!Array.isArray(parsed)) throw new Error('Les communautés enregistrées ne sont pas une liste.')
+    return parsed.filter((item): item is Community => (
+      typeof item === 'object' && item !== null &&
+      'id' in item && typeof item.id === 'string' &&
+      'name' in item && typeof item.name === 'string' &&
+      'channels' in item && Array.isArray(item.channels) &&
+      'roles' in item && Array.isArray(item.roles)
+    ))
+  } catch (error) {
+    console.error('Impossible de lire les communautés enregistrées.', error)
+    return []
+  }
+}
+
+function readFriends(key: string): Friend[] {
+  const saved = localStorage.getItem(key)
+  if (!saved) return []
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    if (!Array.isArray(parsed)) throw new Error('La liste des amis enregistrée est invalide.')
+    return parsed.filter((item): item is Friend => (
+      typeof item === 'object' && item !== null &&
+      'id' in item && typeof item.id === 'string' &&
+      'name' in item && typeof item.name === 'string' &&
+      'handle' in item && typeof item.handle === 'string' &&
+      'color' in item && typeof item.color === 'string'
+    ))
+  } catch (error) {
+    console.error('Impossible de lire la liste des amis.', error)
+    return []
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readAccountProfile(key: string, account: LocalAccount): Profile {
+  const defaults: Profile = {
+    name: account.nickname,
+    handle: account.username,
+    about: 'Créateur d’univers et explorateur.',
+    status: 'Disponible pour discuter',
+    serverTag: '',
+    level: 1,
+  }
+  const saved = localStorage.getItem(key)
+  if (!saved) return defaults
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    if (!isRecord(parsed)) throw new Error('Le profil enregistré est invalide.')
+    return {
+      name: typeof parsed.name === 'string' ? parsed.name : defaults.name,
+      handle: account.username,
+      about: typeof parsed.about === 'string' ? parsed.about : defaults.about,
+      status: typeof parsed.status === 'string' ? parsed.status : defaults.status,
+      serverTag: typeof parsed.serverTag === 'string' ? parsed.serverTag : defaults.serverTag,
+      level: typeof parsed.level === 'number' && Number.isInteger(parsed.level) ? parsed.level : defaults.level,
+    }
+  } catch (error) {
+    console.error('Impossible de lire le profil du compte.', error)
+    return defaults
+  }
+}
+
+function readProfileAppearance(key: string): ProfileAppearance {
+  const defaults: ProfileAppearance = {
+    avatar: '',
+    bannerImage: '',
+    bannerColor: '#cbb3bf',
+    nameColor: '#202127',
+    gamingCardColor: '#4e3772',
+    avatarFrame: 'none',
+  }
+  const saved = localStorage.getItem(key)
+  if (!saved) return defaults
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    if (!isRecord(parsed)) throw new Error('Les préférences du profil sont invalides.')
+    return {
+      avatar: typeof parsed.avatar === 'string' ? parsed.avatar : defaults.avatar,
+      bannerImage: typeof parsed.bannerImage === 'string' ? parsed.bannerImage : defaults.bannerImage,
+      bannerColor: typeof parsed.bannerColor === 'string' ? parsed.bannerColor : defaults.bannerColor,
+      nameColor: typeof parsed.nameColor === 'string' ? parsed.nameColor : defaults.nameColor,
+      gamingCardColor: typeof parsed.gamingCardColor === 'string' ? parsed.gamingCardColor : defaults.gamingCardColor,
+      avatarFrame: parsed.avatarFrame === 'violet' || parsed.avatarFrame === 'gold' ? parsed.avatarFrame : 'none',
+    }
+  } catch (error) {
+    console.error('Impossible de lire les préférences du profil.', error)
+    return defaults
+  }
+}
+
+function App() {
+  const [authState, setAuthState] = useState<FirebaseAuthSnapshot | { status: 'loading' }>(
+    () => typeof window === 'undefined' ? { status: 'signed-out' } : { status: 'loading' },
+  )
+  const isInitialAuthEvent = useRef(true)
+
+  useEffect(() => observeFirebaseAuth((snapshot) => {
+    if (snapshot.status === 'verification-required' && !isInitialAuthEvent.current) return
+    isInitialAuthEvent.current = false
+    setAuthState(snapshot)
+  }), [])
+
+  const setAuthenticatedAccount = (account: LocalAccount) => setAuthState({ status: 'authenticated', account })
+  const setVerificationRequired = (email: string) => setAuthState({ status: 'verification-required', email })
+
+  const logout = async () => {
+    try {
+      await signOutFirebase()
+      setAuthState({ status: 'signed-out' })
+    } catch (error) {
+      console.error('Impossible de fermer la session Firebase.', error)
+      setAuthState({ status: 'error', message: error instanceof Error ? error.message : 'Impossible de fermer la session.' })
+    }
+  }
+
+  if (authState.status === 'loading') {
+    return <main className="auth-screen"><section className="auth-card"><p className="auth-eyebrow">NovaCord</p><p className="auth-description">Connexion à Firebase…</p></section></main>
+  }
+  if (authState.status === 'verification-required') {
+    return <EmailVerificationView email={authState.email} onVerified={setAuthenticatedAccount} onSignOut={logout} />
+  }
+  if (authState.status === 'authenticated') {
+    return <AppWorkspace key={authState.account.id} authUser={authState.account} onLogout={logout} />
+  }
+
+  return (
+    <AuthView
+      initialError={authState.status === 'error' ? authState.message : ''}
+      onAuthenticated={setAuthenticatedAccount}
+      onVerificationRequired={setVerificationRequired}
+    />
+  )
+}
+
+function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout: () => void }) {
+  const [view, setView] = useState<View>('friends')
+  const [showCommunityMenu, setShowCommunityMenu] = useState(false)
+  const communityTitleRef = useRef<HTMLDivElement>(null)
+  const [communities, setCommunities] = useState<Community[]>(() => readCommunities(userStorageKey(authUser.id, 'communities')))
+  const [friends, setFriends] = useState<Friend[]>(() => readFriends(userStorageKey(authUser.id, 'friends')))
+  const [bannedMembers, setBannedMembers] = useState<BannedMember[]>(() => readStoredRecords(userStorageKey(authUser.id, 'banned-members'), isBannedMember))
+  const [moderationLog, setModerationLog] = useState<ModerationAction[]>(() => readStoredRecords(userStorageKey(authUser.id, 'moderation-log'), isModerationAction))
+  const [isStaffPanelOpen, setIsStaffPanelOpen] = useState(false)
+  const [activeCommunityId, setActiveCommunityId] = useState('')
+  const [activeChannelId, setActiveChannelId] = useState('')
+  const [messages, setMessages] = useState<Record<string, ChatMessage[]>>({})
+  const [draft, setDraft] = useState('')
+  const [nitroPlan, setNitroPlan] = useState<NitroPlan | null>(() => readNitroPlan(userStorageKey(authUser.id, 'nitro-plan')))
+  const profileId = authUser.id
+  const publicProfileId = authUser.publicId ?? ''
+  const profileCreatedAt = authUser.createdAt
+  const [ownerId] = useState(() => authUser.username.toLowerCase() === 'kaitodevall'
+    ? profileId
+    : localStorage.getItem('aura-owner-id') || profileId)
+  const [badgeAssignments, setBadgeAssignments] = useState<Record<string, BadgeId[]>>(() => readBadgeAssignments(userStorageKey(authUser.id, 'badge-assignments')))
+  const [boostedServerIds, setBoostedServerIds] = useState<string[]>(() => readStoredStrings(userStorageKey(authUser.id, 'boosted-servers')))
+  const [currentTime, setCurrentTime] = useState(() => Date.now())
+  const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessage[]>([])
+  const [scheduleAt, setScheduleAt] = useState('')
+  const [isScheduleOpen, setIsScheduleOpen] = useState(false)
+  const [scheduleNotice, setScheduleNotice] = useState('')
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [fileError, setFileError] = useState('')
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [isMuted, setIsMuted] = useState(false)
+  const [isDeafened, setIsDeafened] = useState(false)
+  const [aiOpen, setAiOpen] = useState(false)
+  const [joinedVoiceChannelId, setJoinedVoiceChannelId] = useState('')
+  const [search, setSearch] = useState('')
+  const [dialog, setDialog] = useState<'community' | 'channel' | 'friend' | null>(null)
+  const [communityStep, setCommunityStep] = useState<'choose' | 'name' | 'join'>('choose')
+  const [communityTemplate, setCommunityTemplate] = useState<CommunityTemplate>('custom')
+  const [communityName, setCommunityName] = useState('')
+  const [channelName, setChannelName] = useState('')
+  const [newChannelType, setNewChannelType] = useState<'text' | 'voice'>('text')
+  const [inviteCode, setInviteCode] = useState('')
+  const [inviteNotice, setInviteNotice] = useState('')
+  const [storageError, setStorageError] = useState('')
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const [friendName, setFriendName] = useState('')
+  const [friendFilter, setFriendFilter] = useState('')
+  const [showProfile, setShowProfile] = useState(false)
+  const [profileIdCopyStatus, setProfileIdCopyStatus] = useState('')
+  const presenceStatusKey = userStorageKey(authUser.id, 'presence-status')
+  const [presenceStatus, setPresenceStatus] = useState<PresenceStatus>(() => readPresenceStatus(presenceStatusKey))
+  const [showPresenceMenu, setShowPresenceMenu] = useState(false)
+  const [presenceMenuPosition, setPresenceMenuPosition] = useState<{ left: number; top: number } | null>(null)
+  const [showBadges, setShowBadges] = useState(false)
+  const [profile, setProfile] = useState(() => readAccountProfile(userStorageKey(authUser.id, 'profile'), authUser))
+  const [profileAppearance, setProfileAppearance] = useState<ProfileAppearance>(() => readProfileAppearance(userStorageKey(authUser.id, 'appearance')))
+
+  const activeCommunity = communities.find((community) => community.id === activeCommunityId)
+  const activeChannel = activeCommunity?.channels.find((channel) => channel.id === activeChannelId)
+  const textChannels = activeCommunity?.channels.filter((channel) => channel.type === 'text') ?? []
+  const voiceChannels = activeCommunity?.channels.filter((channel) => channel.type === 'voice') ?? []
+  const activeMessages = activeChannel ? messages[activeChannel.id] ?? [] : []
+  const sentMessagesCount = Object.values(messages).reduce(
+    (total, threadMessages) => total + threadMessages.filter((message) => message.author === profile.name).length,
+    0,
+  )
+  const isOwner = profileId === ownerId
+  const activePresence = presenceOptions.find((option) => option.id === presenceStatus) ?? presenceOptions[0]
+  const presenceDescription = presenceStatus === 'online'
+    ? profile.status || activePresence.description
+    : activePresence.description
+  const currentBadges = new Set<BadgeId>(badgeAssignments[profileId] ?? [])
+  const hasStaffAccess = isOwner || currentBadges.has('moderator')
+  const earnedBadges = new Set<BadgeId>(currentBadges)
+  if (isOwner) earnedBadges.add('owner')
+  if (Date.parse(profileCreatedAt) + 365 * 24 * 60 * 60 * 1000 <= currentTime) earnedBadges.add('tenure')
+  if (friends.length > 0) earnedBadges.add('mutual')
+  if (sentMessagesCount >= 50) earnedBadges.add('reactive')
+  earnedBadges.add('eco')
+  if (nitroPlan) earnedBadges.add('nitro')
+  if (nitroPlan === 'perqui' || nitroPlan === 'deluxe') earnedBadges.add('exclusive')
+  if (nitroPlan && boostedServerIds.length > 0) earnedBadges.add('booster')
+
+  useEffect(() => {
+    if (!showCommunityMenu) return
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (event.target instanceof Node && !communityTitleRef.current?.contains(event.target)) {
+        setShowCommunityMenu(false)
+      }
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowCommunityMenu(false)
+    }
+    document.addEventListener('pointerdown', closeOnOutsideClick)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [showCommunityMenu])
+
+  const copyPublicProfileId = async () => {
+    try {
+      if (!publicProfileId) throw new Error('Cet utilisateur ne possède pas encore d’identifiant public.')
+      await navigator.clipboard.writeText(publicProfileId)
+      setProfileIdCopyStatus('Identifiant copié.')
+    } catch (error) {
+      console.error('Impossible de copier l’identifiant public du profil.', error)
+      setProfileIdCopyStatus('Copie impossible.')
+    }
+  }
+
+  const togglePresenceMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    if (showPresenceMenu) {
+      setShowPresenceMenu(false)
+      return
+    }
+
+    const bounds = event.currentTarget.getBoundingClientRect()
+    const menuWidth = Math.min(292, window.innerWidth - 16)
+    const menuHeight = 240
+    const rightSide = bounds.right + 8
+    const left = rightSide + menuWidth <= window.innerWidth - 8
+      ? rightSide
+      : Math.max(8, bounds.left - menuWidth - 8)
+    const top = Math.max(8, Math.min(bounds.top, window.innerHeight - menuHeight - 8))
+    setPresenceMenuPosition({ left, top })
+    setShowPresenceMenu(true)
+  }
+
+  const choosePresenceStatus = (status: PresenceStatus) => {
+    setPresenceStatus(status)
+    setShowPresenceMenu(false)
+    try {
+      localStorage.setItem(presenceStatusKey, status)
+      setStorageError('')
+    } catch (error) {
+      console.error('Impossible d’enregistrer le statut de présence.', error)
+      setStorageError('Impossible d’enregistrer votre statut dans ce navigateur.')
+    }
+  }
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(userStorageKey(authUser.id, 'communities'), JSON.stringify(communities))
+      setStorageError('')
+    } catch (error) {
+      console.error('Impossible d’enregistrer les communautés.', error)
+      setStorageError('Impossible d’enregistrer vos serveurs dans ce navigateur.')
+    }
+  }, [authUser.id, communities])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(userStorageKey(authUser.id, 'friends'), JSON.stringify(friends))
+    } catch (error) {
+      console.error('Impossible d’enregistrer la liste des amis.', error)
+      setStorageError('Impossible d’enregistrer vos amis dans ce navigateur.')
+    }
+  }, [authUser.id, friends])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(userStorageKey(authUser.id, 'nitro-plan'), nitroPlan ?? '')
+      localStorage.setItem('aura-owner-id', ownerId)
+      localStorage.setItem(userStorageKey(authUser.id, 'badge-assignments'), JSON.stringify(badgeAssignments))
+      localStorage.setItem(userStorageKey(authUser.id, 'boosted-servers'), JSON.stringify(boostedServerIds))
+    } catch (error) {
+      console.error('Impossible d’enregistrer les badges et avantages Nitro.', error)
+      setStorageError('Impossible d’enregistrer vos badges et avantages Nitro dans ce navigateur.')
+    }
+  }, [authUser.id, nitroPlan, ownerId, badgeAssignments, boostedServerIds])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(userStorageKey(authUser.id, 'profile'), JSON.stringify(profile))
+      localStorage.setItem(userStorageKey(authUser.id, 'appearance'), JSON.stringify(profileAppearance))
+    } catch (error) {
+      console.error('Impossible d’enregistrer le profil local.', error)
+    }
+  }, [authUser.id, profile, profileAppearance])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(userStorageKey(authUser.id, 'banned-members'), JSON.stringify(bannedMembers))
+      localStorage.setItem(userStorageKey(authUser.id, 'moderation-log'), JSON.stringify(moderationLog))
+    } catch (error) {
+      console.error('Impossible d’enregistrer le journal de modération local.', error)
+      setStorageError('Impossible d’enregistrer les actions de modération dans ce navigateur.')
+    }
+  }, [authUser.id, bannedMembers, moderationLog])
+
+  useEffect(() => {
+    const remaining = Date.parse(profileCreatedAt) + 365 * 24 * 60 * 60 * 1000 - currentTime
+    if (remaining <= 0) return
+    const timer = window.setTimeout(() => setCurrentTime(Date.now()), Math.min(remaining, 60 * 60 * 1000))
+    return () => window.clearTimeout(timer)
+  }, [profileCreatedAt, currentTime])
+
+  useEffect(() => {
+    if (!scheduledMessages.length) return
+    const nextSendAt = Math.min(...scheduledMessages.map((message) => message.sendAt))
+    const delay = Math.max(0, Math.min(nextSendAt - Date.now(), 24 * 60 * 60 * 1000))
+    const timer = window.setTimeout(() => {
+      const now = Date.now()
+      const dueMessages = scheduledMessages.filter((message) => message.sendAt <= now)
+      if (dueMessages.length) {
+        setMessages((current) => dueMessages.reduce((updated, scheduled) => ({
+          ...updated,
+          [scheduled.channelId]: [
+            ...(updated[scheduled.channelId] ?? []),
+            {
+              id: scheduled.id,
+              text: scheduled.text,
+              author: profile.name,
+              time: new Date(scheduled.sendAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+            },
+          ],
+        }), current))
+      }
+      setScheduledMessages((current) => current.filter((message) => message.sendAt > now))
+    }, delay)
+    return () => window.clearTimeout(timer)
+  }, [scheduledMessages, profile.name])
+
+  const visibleFriends = useMemo(() => (
+    friends.filter((friend) =>
+      `${friend.name} ${friend.handle}`.toLowerCase().includes(friendFilter.toLowerCase()),
+    )
+  ), [friends, friendFilter])
+
+  const filteredMessages = useMemo(() => {
+    if (!search.trim()) return activeMessages
+    return activeMessages.filter((message) =>
+      `${message.author} ${message.text} ${message.attachment?.name ?? ''}`.toLowerCase().includes(search.toLowerCase()),
+    )
+  }, [activeMessages, search])
+
+  const createCommunity = () => {
+    const name = communityName.trim()
+    if (!name) return
+    const channelPresets: Record<CommunityTemplate, Pick<Channel, 'name' | 'type'>[]> = {
+      custom: [{ name: 'général', type: 'text' }, { name: 'Vocal', type: 'voice' }],
+      gaming: [{ name: 'général', type: 'text' }, { name: 'recherche-de-joueurs', type: 'text' }, { name: 'Vocal 1', type: 'voice' }, { name: 'Vocal 2', type: 'voice' }],
+      friends: [{ name: 'général', type: 'text' }, { name: 'photos-et-vidéos', type: 'text' }, { name: 'Vocal', type: 'voice' }],
+      study: [{ name: 'général', type: 'text' }, { name: 'ressources', type: 'text' }, { name: 'Salle de concentration', type: 'voice' }],
+      school: [{ name: 'général', type: 'text' }, { name: 'annonces', type: 'text' }, { name: 'entraide', type: 'text' }, { name: 'Salle d’étude', type: 'voice' }],
+    }
+    const community: Community = {
+      id: crypto.randomUUID(),
+      name,
+      color: ['#806cff', '#e65f9c', '#33a88a', '#db9a32'][communities.length % 4],
+      channels: channelPresets[communityTemplate].map((channel) => ({ ...channel, id: crypto.randomUUID() })),
+      roles: [
+        { id: crypto.randomUUID(), name: 'Administrateur', color: '#f0b232', permissions: permissionOptions.map((permission) => permission.key) },
+        { id: crypto.randomUUID(), name: '@everyone', color: '#aeb2bf', permissions: ['viewChannels', 'sendMessages', 'joinVoice'] },
+      ],
+    }
+    setCommunities((current) => [...current, community])
+    setActiveCommunityId(community.id)
+    setActiveChannelId(community.channels[0].id)
+    setCommunityName('')
+    setDialog(null)
+    setCommunityStep('choose')
+    setView('home')
+  }
+
+  const createChannel = () => {
+    const name = channelName.trim()
+    if (!name || !activeCommunity) return
+    const channel: Channel = { id: crypto.randomUUID(), name, type: newChannelType }
+    setCommunities((current) => current.map((community) => (
+      community.id === activeCommunity.id
+        ? { ...community, channels: [...community.channels, channel] }
+        : community
+    )))
+    setChannelName('')
+    setDialog(null)
+    setActiveChannelId(channel.id)
+    setView(channel.type === 'voice' ? 'voice' : 'home')
+  }
+
+  const updateCommunity = (updated: Community) => {
+    setCommunities((current) => current.map((community) => community.id === updated.id ? updated : community))
+  }
+
+  const updateProfile = (updated: Profile) => {
+    setProfile({ ...updated, handle: authUser.username })
+  }
+
+  const openCommunityDialog = () => {
+    setCommunityStep('choose')
+    setCommunityTemplate('custom')
+    setInviteNotice('')
+    setDialog('community')
+  }
+
+  const addFriend = () => {
+    const handle = friendName.trim().replace(/^@/, '')
+    if (!handle) return
+    if (bannedMembers.some((member) => member.handle.toLowerCase() === handle.toLowerCase())) return
+    if (friends.some((friend) => friend.handle.toLowerCase() === handle.toLowerCase())) return
+    const friend: Friend = {
+      id: crypto.randomUUID(),
+      name: handle,
+      handle,
+      color: ['#806cff', '#e65f9c', '#33a88a', '#db9a32'][friends.length % 4],
+    }
+    setFriends((current) => [...current, friend])
+    setFriendName('')
+    setDialog(null)
+  }
+
+  const recordModerationAction = (action: ModerationAction['action'], member: Friend, reason: string) => {
+    setModerationLog((current) => [{
+      id: crypto.randomUUID(),
+      action,
+      memberId: member.id,
+      memberName: member.name,
+      handle: member.handle,
+      reason,
+      createdAt: new Date().toISOString(),
+    }, ...current])
+  }
+
+  const warnMember = (member: Friend, reason: string) => {
+    recordModerationAction('warning', member, reason)
+  }
+
+  const banMember = (member: Friend, reason: string) => {
+    setBannedMembers((current) => current.some((banned) => banned.id === member.id)
+      ? current
+      : [{ ...member, reason, bannedAt: new Date().toISOString() }, ...current])
+    setFriends((current) => current.filter((friend) => friend.id !== member.id))
+    recordModerationAction('ban', member, reason)
+  }
+
+  const unbanMember = (member: BannedMember) => {
+    setBannedMembers((current) => current.filter((banned) => banned.id !== member.id))
+    recordModerationAction('unban', member, 'Bannissement retiré par le staff.')
+  }
+
+  const sendMessage = () => {
+    const text = draft.trim()
+    if ((!text && !selectedFile) || !activeChannel || activeChannel.type !== 'text') return
+    const appendMessage = (attachment?: ChatMessage['attachment']) => {
+      const message: ChatMessage = {
+        id: crypto.randomUUID(),
+        author: profile.name,
+        time: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+        text,
+        ...(attachment ? { attachment } : {}),
+      }
+      setMessages((current) => ({
+        ...current,
+        [activeChannel.id]: [...(current[activeChannel.id] ?? []), message],
+      }))
+      setDraft('')
+      setSelectedFile(null)
+      setFileError('')
+    }
+
+    if (selectedFile) {
+      try {
+        appendMessage({
+          name: selectedFile.name,
+          type: selectedFile.type || 'application/octet-stream',
+          size: selectedFile.size,
+          url: URL.createObjectURL(selectedFile),
+        })
+      } catch (error) {
+        console.error('Impossible de joindre ce fichier au message.', error)
+        setFileError('Le fichier n’a pas pu être joint.')
+      }
+      return
+    }
+    appendMessage()
+  }
+
+  const scheduleMessage = (now: number) => {
+    const text = draft.trim()
+    const sendAt = new Date(scheduleAt).getTime()
+    if (!nitroPlan || !activeChannel || activeChannel.type !== 'text') return
+    if (!text) {
+      setScheduleNotice('Écris un message avant de le programmer.')
+      return
+    }
+    if (selectedFile) {
+      setScheduleNotice('La programmation concerne uniquement les messages texte.')
+      return
+    }
+    if (!Number.isFinite(sendAt) || sendAt <= now) {
+      setScheduleNotice('Choisis une date et une heure futures.')
+      return
+    }
+    setScheduledMessages((current) => [...current, {
+      id: crypto.randomUUID(),
+      channelId: activeChannel.id,
+      text,
+      sendAt,
+    }])
+    setDraft('')
+    setScheduleAt('')
+    setScheduleNotice('Message programmé.')
+    setIsScheduleOpen(false)
+  }
+
+  const selectCommunity = (community: Community) => {
+    setShowCommunityMenu(false)
+    setActiveCommunityId(community.id)
+    const firstChannel = community.channels.find((channel) => channel.type === 'text') ?? community.channels[0]
+    setActiveChannelId(firstChannel?.id ?? '')
+    setView(firstChannel?.type === 'voice' ? 'voice' : 'home')
+    setMobileSidebarOpen(false)
+  }
+
+  const deleteActiveCommunity = () => {
+    if (!activeCommunity || !window.confirm(`Supprimer le serveur « ${activeCommunity.name} » ?`)) return
+    setCommunities((current) => current.filter((community) => community.id !== activeCommunity.id))
+    setActiveCommunityId('')
+    setActiveChannelId('')
+    setView('home')
+    setShowCommunityMenu(false)
+  }
+
+  return (
+    <main className={`app${nitroPlan ? ' nitro-animated-nickname' : ''}${nitroPlan === 'perqui' ? ' perqui-custom-cursor' : ''}`}>
+      <nav className="community-rail" aria-label="Communautés">
+        <button className={`brand-mark ${view === 'friends' ? 'active' : ''}`} aria-label="Accueil" title="Amis" onClick={() => { setView('friends'); setMobileSidebarOpen(false) }}>
+          <span className="brand-glyph">N</span>
+        </button>
+        <button className="mobile-menu-button" aria-label="Afficher les salons" onClick={() => setMobileSidebarOpen((open) => !open)}><Menu size={18} /></button>
+        <div className="rail-divider" />
+        {communities.map((community) => (
+          <button
+            key={community.name}
+            className={`community-orb ${activeCommunityId === community.id ? 'active' : ''}`}
+            style={{ '--orb': community.color } as React.CSSProperties}
+            title={community.name}
+            onClick={() => selectCommunity(community)}
+          >
+            {community.name.slice(0, 2).toUpperCase()}
+          </button>
+        ))}
+        <button className="community-orb add" aria-label="Créer un serveur" title="Créer un serveur" onClick={openCommunityDialog}><Plus size={19} /></button>
+      </nav>
+
+      <aside className={`channel-sidebar ${mobileSidebarOpen ? 'mobile-open' : ''}`}>
+        <div className="community-title-container" ref={communityTitleRef}>
+          <button
+            className="community-title"
+            aria-haspopup={view !== 'friends' && activeCommunity ? 'menu' : undefined}
+            aria-expanded={view !== 'friends' && activeCommunity ? showCommunityMenu : undefined}
+            onClick={() => {
+              if (view === 'friends' || !activeCommunity) {
+                setView('friends')
+                setShowCommunityMenu(false)
+              } else {
+                setShowCommunityMenu((open) => !open)
+              }
+              setMobileSidebarOpen(false)
+            }}
+          >
+            {view !== 'friends' && activeCommunity && <span className="community-status-dot" />}
+            <span>{view === 'friends' ? 'Accueil' : activeCommunity?.name ?? 'Aucun serveur'}</span>
+            <ChevronDown size={16} />
+          </button>
+          {showCommunityMenu && activeCommunity && view !== 'friends' && (
+            <div className="community-menu" role="menu" aria-label={`Actions pour ${activeCommunity.name}`}>
+              <button role="menuitem" onClick={() => { setView('serverSettings'); setShowCommunityMenu(false) }}>
+                <Settings size={15} /> Paramètres du serveur
+              </button>
+              <div className="community-menu-separator" role="separator" />
+              <button role="menuitem" onClick={() => { setNewChannelType('text'); setDialog('channel'); setShowCommunityMenu(false) }}>
+                <Hash size={15} /> Créer un salon textuel
+              </button>
+              <button role="menuitem" onClick={() => { setNewChannelType('voice'); setDialog('channel'); setShowCommunityMenu(false) }}>
+                <Volume2 size={15} /> Créer un salon vocal
+              </button>
+              <div className="community-menu-separator" role="separator" />
+              <button className="danger" role="menuitem" onClick={deleteActiveCommunity}>
+                <Trash2 size={15} /> Supprimer le serveur
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="sidebar-scroll">
+          {view === 'friends' ? (
+            <div className="home-sidebar">
+              <button className="home-sidebar-active"><Users size={16} /> Amis</button>
+              <div className="friend-sidebar-heading">AMIS <button aria-label="Ajouter un ami" onClick={() => { setFriendName(''); setDialog('friend') }}><Plus size={14} /></button></div>
+              {friends.length === 0 ? <p className="friend-sidebar-empty">Votre liste d’amis est vide.</p> : friends.map((friend) => (
+                <div className="friend-sidebar-row" key={friend.id}><span style={{ background: friend.color }}>{friend.name.slice(0, 2).toUpperCase()}</span><div><b>{friend.name}</b><small>@{friend.handle}</small></div></div>
+              ))}
+            </div>
+          ) : activeCommunity ? (
+            <>
+              <div className="channel-group">
+                <div className="group-label"><ChevronDown size={13} /> SALONS TEXTUELS <button aria-label="Créer un salon textuel" onClick={() => { setNewChannelType('text'); setDialog('channel') }}><Plus size={14} /></button></div>
+                {textChannels.map((channel) => (
+                  <button
+                    key={channel.id}
+                    className={`channel ${activeChannelId === channel.id && view === 'home' ? 'active' : ''}`}
+                    onClick={() => { setActiveChannelId(channel.id); setView('home'); setMobileSidebarOpen(false) }}
+                  >
+                    <Hash size={16} /><span>{channel.name}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="channel-group voices">
+                <div className="group-label"><ChevronDown size={13} /> SALONS VOCAUX <button aria-label="Créer un salon vocal" onClick={() => { setNewChannelType('voice'); setDialog('channel') }}><Plus size={14} /></button></div>
+                {voiceChannels.map((channel) => (
+                  <div className="voice-room" key={channel.id}>
+                    <button className={activeChannelId === channel.id && view === 'voice' ? 'active' : ''} onClick={() => { setActiveChannelId(channel.id); setView('voice'); setMobileSidebarOpen(false) }}>
+                      <Volume2 size={16} /> {channel.name}
+                    </button>
+                    {joinedVoiceChannelId === channel.id && (
+                      <div className="voice-user"><span>{profile.name.slice(0, 2).toUpperCase()}</span><Mic size={12} /></div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="empty-sidebar">
+              <p>Vos serveurs apparaîtront ici.</p>
+              <button onClick={openCommunityDialog}><Plus size={14} /> Créer mon serveur</button>
+            </div>
+          )}
+        </div>
+
+        <div className="user-bar">
+          <button className="user-profile-trigger" aria-label="Ouvrir mon profil" aria-expanded={showProfile} onClick={() => setShowProfile((open) => !open)}>
+            <div className="avatar self" style={profileAppearance.avatar ? { backgroundImage: `url("${profileAppearance.avatar}")` } : undefined}>
+              {!profileAppearance.avatar && profile.name.slice(0, 2).toUpperCase()}<span className={`presence-dot ${presenceStatus}`} />
+            </div>
+            <div className="user-meta"><strong>{profile.name}</strong><small>{activePresence.label}</small></div>
+          </button>
+          <button title="Micro" className={isMuted ? 'toggled' : ''} onClick={() => setIsMuted(!isMuted)}><Mic size={15} /></button>
+          <button title="Casque" className={isDeafened ? 'toggled' : ''} onClick={() => setIsDeafened(!isDeafened)}><Headphones size={15} /></button>
+          <button title="Paramètres" onClick={() => { setShowProfile(false); setView('settings') }}><Settings size={15} /></button>
+          <button title="Se déconnecter" aria-label="Se déconnecter" onClick={onLogout}><LogOut size={15} /></button>
+        </div>
+        {showProfile && (
+          <>
+          <aside className="profile-popover">
+            <button className="profile-popover-close" aria-label="Fermer le profil" onClick={() => setShowProfile(false)}><X size={15} /></button>
+            <div className="profile-popover-banner" style={profileAppearance.bannerImage ? { backgroundImage: `url("${profileAppearance.bannerImage}")` } : { backgroundColor: profileAppearance.bannerColor }} />
+            <div className="profile-popover-content">
+              <div className={`profile-popover-avatar avatar ${profileAppearance.avatarFrame}`} style={profileAppearance.avatar ? { backgroundImage: `url("${profileAppearance.avatar}")` } : undefined}>
+                {!profileAppearance.avatar && profile.name.slice(0, 2).toUpperCase()}
+                <span className={`presence-dot ${presenceStatus}`} />
+              </div>
+              <div className="profile-status-bubble">{presenceDescription}</div>
+              <h2 style={{ color: profileAppearance.nameColor }}>{profile.name}</h2>
+              <span className="profile-handle">@{profile.handle}</span>
+              <div className="profile-public-id">
+                <span>ID utilisateur</span>
+                <code>{publicProfileId || 'Indisponible'}</code>
+              </div>
+              <p className="profile-about">{profile.about || 'Ajoutez une courte présentation dans votre profil.'}</p>
+              <div className="profile-stats">
+                <span><b>{friends.length}</b> amis</span><span><b>{communities.length}</b> serveurs</span>
+              </div>
+              <button className="profile-action edit-profile" onClick={() => { setShowProfile(false); setView('settings') }}>✎ <span>Modifier le profil</span><b>NOUVEAU</b></button>
+              <button
+                className="profile-action presence-trigger"
+                aria-haspopup="menu"
+                aria-expanded={showPresenceMenu}
+                onClick={togglePresenceMenu}
+              >
+                <span className={`presence-choice-icon ${presenceStatus}`} aria-hidden="true" />
+                {activePresence.label}
+                <ChevronDown size={14} />
+              </button>
+              <button className="profile-action" onClick={() => setShowBadges((open) => !open)}><span>♙</span>Badges<ChevronDown className={showBadges ? 'rotated' : ''} size={14} /></button>
+              <button
+                className="profile-action copy-id-action"
+                onClick={() => void copyPublicProfileId()}
+                disabled={!publicProfileId}
+              >
+                <Copy size={14} />
+                <span>Copier l'identifiant de l'utilisateur</span>
+              </button>
+              {profileIdCopyStatus && <span className="profile-id-copy-status" role="status">{profileIdCopyStatus}</span>}
+              {showBadges && (
+                <div className="profile-badges-empty">
+                  {earnedBadges.size
+                    ? [...earnedBadges].map((badgeId) => {
+                      const badge = badgeCatalog.find((item) => item.id === badgeId)
+                      return badge ? <ProfileBadgeIcon key={badge.id} badge={badge} nitroPlan={nitroPlan} /> : null
+                    })
+                    : 'Aucun badge pour le moment.'}
+                </div>
+              )}
+            </div>
+          </aside>
+          {showPresenceMenu && presenceMenuPosition && (
+            <div className="presence-options" role="menu" aria-label="Choisir un statut" style={presenceMenuPosition}>
+              {presenceOptions.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={presenceStatus === option.id}
+                  onClick={() => choosePresenceStatus(option.id)}
+                >
+                  <span className={`presence-choice-icon ${option.id}`} aria-hidden="true" />
+                  <span className="presence-option-text">
+                    <strong>{option.label}</strong>
+                    <small>{option.description}</small>
+                  </span>
+                  {presenceStatus === option.id && <span className="presence-option-selected" aria-hidden="true">✓</span>}
+                </button>
+              ))}
+            </div>
+          )}
+          </>
+        )}
+      </aside>
+      {mobileSidebarOpen && <button className="mobile-sidebar-scrim" aria-label="Fermer les salons" onClick={() => setMobileSidebarOpen(false)} />}
+
+      <section className="workspace">
+        {view === 'friends' ? (
+          <FriendsView
+            friends={visibleFriends}
+            totalFriends={friends.length}
+            filter={friendFilter}
+            onFilterChange={setFriendFilter}
+            onAdd={() => { setFriendName(''); setDialog('friend') }}
+            onRemove={(friendId) => setFriends((current) => current.filter((friend) => friend.id !== friendId))}
+            showStaffButton={hasStaffAccess}
+            onOpenStaff={() => setIsStaffPanelOpen(true)}
+          />
+        ) : view === 'settings' ? (
+          <SettingsView
+            profile={profile}
+            onProfileChange={updateProfile}
+            authUser={authUser}
+            appearance={profileAppearance}
+            onAppearanceChange={setProfileAppearance}
+            communities={communities}
+            friends={friends}
+            friendsCount={friends.length}
+            nitroPlan={nitroPlan}
+            onNitroPlanChange={setNitroPlan}
+            profileId={profileId}
+            isOwner={isOwner}
+            earnedBadges={earnedBadges}
+            badgeAssignments={badgeAssignments}
+            onBadgeAssignmentsChange={setBadgeAssignments}
+            boostedServerIds={boostedServerIds}
+            onBoostedServerIdsChange={setBoostedServerIds}
+            presenceStatus={presenceStatus}
+            onClose={() => setView(activeCommunityId ? 'home' : 'friends')}
+          />
+        ) : view === 'serverSettings' && activeCommunity ? (
+          <ServerSettingsView
+            key={activeCommunity.id}
+            community={activeCommunity}
+            nitroPlan={nitroPlan}
+            showStaffButton={hasStaffAccess}
+            onOpenStaff={() => setIsStaffPanelOpen(true)}
+            onUpdate={updateCommunity}
+            onDelete={deleteActiveCommunity}
+            onCreateChannel={(type) => { setNewChannelType(type); setDialog('channel') }}
+          />
+        ) : view === 'voice' && activeCommunity && activeChannel?.type === 'voice' ? (
+          <Suspense fallback={<div className="voice-loading">Chargement des fonctions vocales…</div>}>
+            <VoiceRoomView
+              key={activeChannel.id}
+              channel={activeChannel}
+              profileName={profile.name}
+              muted={isMuted}
+              onJoin={() => setJoinedVoiceChannelId(activeChannel.id)}
+              onLeave={() => setJoinedVoiceChannelId('')}
+              onToggleMute={() => setIsMuted((current) => !current)}
+            />
+          </Suspense>
+        ) : view === 'home' && activeCommunity && activeChannel?.type === 'text' ? (
+          <>
+            <header className="topbar">
+              <div className="channel-heading">
+                <Hash size={19} />
+                <strong>{activeChannel.name}</strong>
+                <span className="heading-divider" />
+                <small>{activeCommunity.name}</small>
+              </div>
+              <div className="top-actions">
+                {hasStaffAccess && <button className="staff-open-button" title="Panel Staff" aria-label="Ouvrir le panel Staff" onClick={() => setIsStaffPanelOpen(true)}><Shield size={17} /><span>Staff</span></button>}
+                <button title="Fil vidéo"><Video size={17} /></button>
+                <button title="Épingles"><Pin size={17} /></button>
+                <label className="search-box">
+                  <Search size={15} />
+                  <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Rechercher" />
+                  {search && <X size={13} onClick={() => setSearch('')} />}
+                </label>
+                <button title="Notification"><Bell size={17} /></button>
+                <button title="Aide"><Inbox size={17} /></button>
+                <button className={`ai-button ${aiOpen ? 'active' : ''}`} onClick={() => setAiOpen(!aiOpen)}>
+                  <Sparkles size={16} /> IA
+                </button>
+              </div>
+            </header>
+
+            <div className="chat-layout">
+              <div className="chat-column">
+                <div className="chat-scroll">
+                  <div className="channel-hero">
+                    <div className="hero-icon"><Hash size={30} /></div>
+                    <h1>Bienvenue dans #{activeChannel.name}</h1>
+                    <p>Voici le début du salon. Lancez la conversation avec votre communauté.</p>
+                  </div>
+
+                  {filteredMessages.map((message) => (
+                    <article className="message" key={message.id}>
+                      <div className="avatar message-avatar" style={{ background: activeCommunity.color }}>{message.author.slice(0, 2).toUpperCase()}</div>
+                      <div className="message-body">
+                        <div className="message-meta">
+                          <strong>{message.author}</strong>
+                          <time>{message.time}</time>
+                        </div>
+                        {message.text && <p>{message.text}</p>}
+                        {message.attachment && <a className="message-attachment" href={message.attachment.url} download={message.attachment.name}><Upload size={13} />{message.attachment.name}<small>{formatFileSize(message.attachment.size)}</small></a>}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+
+                <div className="composer-wrap">
+                  <div className="composer">
+                    <button className="add-button" aria-label="Joindre un fichier" onClick={() => fileInputRef.current?.click()}><Plus size={18} /></button>
+                    <input
+                      ref={fileInputRef}
+                      className="composer-file-input"
+                      type="file"
+                      aria-label="Choisir un fichier à joindre"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        if (!file) return
+                        const limit = nitroPlan === 'perqui' || nitroPlan === 'deluxe' ? 100 * 1024 * 1024 : 8 * 1024 * 1024
+                        if (file.size > limit) {
+                          setFileError(`La limite pour ce fichier est de ${formatFileSize(limit)} avec l’offre actuelle.`)
+                          setSelectedFile(null)
+                        } else {
+                          setSelectedFile(file)
+                          setFileError('')
+                        }
+                        event.target.value = ''
+                      }}
+                    />
+                    <input
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
+                      placeholder={`Écrire à #${activeChannel.name}`}
+                    />
+                    <button className="schedule-toggle" title={nitroPlan ? 'Programmer un message' : 'Messages programmés : offre Nitro requise'} disabled={!nitroPlan} onClick={() => setIsScheduleOpen((open) => !open)}><CalendarDays size={15} /></button>
+                    <button className="send" title="Envoyer" onClick={sendMessage}><Send size={16} /></button>
+                  </div>
+                  {selectedFile && <div className="composer-file-chip">{selectedFile.name} <button aria-label="Retirer le fichier" onClick={() => setSelectedFile(null)}><X size={12} /></button></div>}
+                  {fileError && <p className="composer-feedback" role="alert">{fileError}</p>}
+                  {isScheduleOpen && (
+                    <div className="scheduled-compose-controls">
+                      <input aria-label="Date et heure d’envoi" type="datetime-local" value={scheduleAt} onChange={(event) => setScheduleAt(event.target.value)} />
+                      <button onClick={() => scheduleMessage(Date.now())}>Programmer</button>
+                    </div>
+                  )}
+                  {scheduleNotice && <p className="composer-feedback" role="status">{scheduleNotice}</p>}
+                  {scheduledMessages.filter((message) => message.channelId === activeChannel.id).map((message) => (
+                    <div className="scheduled-message-row" key={message.id}>
+                      <span>Programmé pour {new Date(message.sendAt).toLocaleString('fr-FR')}</span>
+                      <button aria-label="Annuler le message programmé" onClick={() => setScheduledMessages((current) => current.filter((scheduled) => scheduled.id !== message.id))}><X size={13} /></button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {aiOpen && (
+                <aside className="ai-panel">
+                  <div className="ai-panel-head"><span><Sparkles size={16} /> Companion</span><button onClick={() => setAiOpen(false)}><X size={15} /></button></div>
+                  <div className="ai-summary">
+                    <small>RÉSUMÉ DU JOUR</small>
+                    <p>Votre serveur contient {activeCommunity.channels.length} salons et {activeCommunity.roles.length} rôles.</p>
+                  </div>
+                  <button className="ai-action"><Zap size={15} /> Créer un sondage intelligent</button>
+                  <button className="ai-action"><CalendarDays size={15} /> Organiser un événement</button>
+                  <button className="ai-action"><MessageCircle size={15} /> Résumer la conversation</button>
+                </aside>
+              )}
+
+              <aside className="right-panel">
+                <div className="right-tabs">
+                  <button className="active">Serveur</button>
+                </div>
+                <div className="members server-stats">
+                  <small>SALONS — {activeCommunity.channels.length}</small>
+                  <p>{textChannels.length} textuels · {voiceChannels.length} vocaux</p>
+                  <small>RÔLES — {activeCommunity.roles.length}</small>
+                  {activeCommunity.roles.map((role) => <span className="role-pill" key={role.id} style={{ color: role.color }}>{role.name}</span>)}
+                  <button className="manage-server-button" onClick={() => setView('serverSettings')}><Settings size={14} /> Paramètres du serveur</button>
+                </div>
+              </aside>
+            </div>
+          </>
+        ) : (
+          <EmptyWorkspace onCreate={openCommunityDialog} />
+        )}
+      </section>
+      {storageError && <div className="storage-warning" role="alert">{storageError}</div>}
+      {dialog && (
+        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDialog(null) }}>
+          {dialog === 'community' ? (
+            <div className="create-dialog create-server-dialog">
+              <button type="button" className="dialog-close" aria-label="Fermer" onClick={() => setDialog(null)}><X size={17} /></button>
+              {communityStep === 'choose' ? (
+                <>
+                  <small>NOUVEAU SERVEUR</small>
+                  <h2>Crée ton serveur</h2>
+                  <p>Ton serveur est l’endroit où tu retrouves tes amis. Crée le tien et lance une discussion.</p>
+                  <button className="create-mine-option" onClick={() => { setCommunityTemplate('custom'); setCommunityStep('name') }}>
+                    <span className="template-emoji">🌱</span><span><b>Créer le mien</b><small>Partir d’un espace vierge</small></span><ChevronDown size={16} />
+                  </button>
+                  <div className="template-heading">COMMENCER À PARTIR D’UN MODÈLE</div>
+                  {([
+                    ['gaming', '🎮', 'Gaming'],
+                    ['friends', '💗', 'Amis'],
+                    ['study', '📚', 'Groupe d’étude'],
+                    ['school', '🏫', 'Club scolaire'],
+                  ] as const).map(([template, emoji, label]) => (
+                    <button className="template-option" key={template} onClick={() => { setCommunityTemplate(template); setCommunityStep('name') }}>
+                      <span className="template-emoji">{emoji}</span><b>{label}</b><ChevronDown size={16} />
+                    </button>
+                  ))}
+                  <div className="join-server-block">
+                    <strong>Tu as déjà une invitation ?</strong>
+                    <button onClick={() => { setInviteNotice(''); setCommunityStep('join') }}>Rejoindre un serveur</button>
+                  </div>
+                </>
+              ) : communityStep === 'name' ? (
+                <form onSubmit={(event) => { event.preventDefault(); createCommunity() }}>
+                  <button type="button" className="dialog-back" onClick={() => setCommunityStep('choose')}>← Retour</button>
+                  <small>CRÉER UN SERVEUR</small>
+                  <h2>Personnalise ton serveur</h2>
+                  <p>Tu pourras ajouter des salons et configurer les rôles juste après.</p>
+                  <label><span>Nom du serveur</span><input autoFocus maxLength={50} value={communityName} onChange={(event) => setCommunityName(event.target.value)} placeholder="Ex. Les créatifs" required /></label>
+                  <button className="dialog-submit" type="submit"><Plus size={15} /> Créer le serveur</button>
+                </form>
+              ) : (
+                <form onSubmit={(event) => { event.preventDefault(); setInviteNotice('Les invitations entre utilisateurs nécessitent encore un backend partagé. Vos serveurs restent enregistrés dans ce navigateur.') }}>
+                  <button type="button" className="dialog-back" onClick={() => setCommunityStep('choose')}>← Retour</button>
+                  <small>REJOINDRE UNE COMMUNAUTÉ</small>
+                  <h2>Rejoindre un serveur</h2>
+                  <p>Colle un lien ou un code d’invitation pour rejoindre une communauté.</p>
+                  <label><span>Lien ou code d’invitation</span><input autoFocus value={inviteCode} onChange={(event) => setInviteCode(event.target.value)} placeholder="https://… ou code" required /></label>
+                  {inviteNotice && <p className="invite-notice" role="status">{inviteNotice}</p>}
+                  <button className="dialog-submit" type="submit">Rejoindre le serveur</button>
+                </form>
+              )}
+            </div>
+          ) : dialog === 'friend' ? (
+            <form className="create-dialog friend-dialog" onSubmit={(event) => { event.preventDefault(); addFriend() }}>
+              <button type="button" className="dialog-close" aria-label="Fermer" onClick={() => setDialog(null)}><X size={17} /></button>
+              <small>VOTRE CARNET D’AMIS</small>
+              <h2>Ajouter un ami</h2>
+              <p>Enregistrez un nom d’utilisateur dans votre liste d’amis sur cet appareil.</p>
+              <label><span>Nom d’utilisateur</span><input autoFocus value={friendName} maxLength={32} onChange={(event) => setFriendName(event.target.value)} placeholder="ex. alex_42" required /></label>
+              {friends.some((friend) => friend.handle.toLowerCase() === friendName.trim().replace(/^@/, '').toLowerCase()) && <p className="invite-notice">Cet ami est déjà dans votre liste.</p>}
+              {bannedMembers.some((member) => member.handle.toLowerCase() === friendName.trim().replace(/^@/, '').toLowerCase()) && <p className="invite-notice">Ce nom d’utilisateur est banni dans cette simulation locale.</p>}
+              <button className="dialog-submit" type="submit" disabled={!friendName.trim() || friends.some((friend) => friend.handle.toLowerCase() === friendName.trim().replace(/^@/, '').toLowerCase()) || bannedMembers.some((member) => member.handle.toLowerCase() === friendName.trim().replace(/^@/, '').toLowerCase())}>Ajouter à mes amis</button>
+              <p className="friend-local-note">La recherche et les demandes d’amis entre comptes seront disponibles avec le backend.</p>
+            </form>
+          ) : (
+            <form className="create-dialog" onSubmit={(event) => { event.preventDefault(); createChannel() }}>
+              <button type="button" className="dialog-close" aria-label="Fermer" onClick={() => setDialog(null)}><X size={17} /></button>
+              <small>NOUVEAU SALON {newChannelType === 'voice' ? 'VOCAL' : 'TEXTUEL'}</small>
+              <h2>Créez un salon</h2>
+              <p>Ajoutez un nouvel espace à votre serveur.</p>
+              <label><span>Nom du salon</span><input autoFocus maxLength={50} value={channelName} onChange={(event) => setChannelName(event.target.value)} placeholder={newChannelType === 'voice' ? 'Ex. Salon vocal' : 'Ex. discussions'} required /></label>
+              <button className="dialog-submit" type="submit"><Plus size={15} /> Créer le salon</button>
+            </form>
+          )}
+        </div>
+      )}
+      {isStaffPanelOpen && hasStaffAccess && (
+        <StaffPanel
+          members={friends}
+          bannedMembers={bannedMembers}
+          moderationLog={moderationLog}
+          onClose={() => setIsStaffPanelOpen(false)}
+          onWarn={warnMember}
+          onBan={banMember}
+          onUnban={unbanMember}
+        />
+      )}
+    </main>
+  )
+}
+
+function FriendsView({
+  friends,
+  totalFriends,
+  filter,
+  onFilterChange,
+  onAdd,
+  onRemove,
+  showStaffButton,
+  onOpenStaff,
+}: {
+  friends: Friend[]
+  totalFriends: number
+  filter: string
+  onFilterChange: (value: string) => void
+  onAdd: () => void
+  onRemove: (friendId: string) => void
+  showStaffButton: boolean
+  onOpenStaff: () => void
+}) {
+  return (
+    <div className="friends-page">
+      <header className="friends-topbar">
+        <div><Users size={18} /><strong>Amis</strong></div>
+        <div className="friends-topbar-actions">
+          {showStaffButton && <button className="staff-open-button" onClick={onOpenStaff}><Shield size={15} /> Panel Staff</button>}
+          <button className="friends-add-button" onClick={onAdd}><Plus size={15} /> Ajouter un ami</button>
+        </div>
+      </header>
+      <div className="friends-main">
+        <div className="friends-title-row"><div><small>VOTRE CERCLE</small><h1>Amis</h1></div>
+          <label className="friends-search"><Search size={15} /><input value={filter} onChange={(event) => onFilterChange(event.target.value)} placeholder="Rechercher un ami" />{filter && <button aria-label="Effacer la recherche" onClick={() => onFilterChange('')}><X size={13} /></button>}</label>
+        </div>
+        <section className="friends-list-card">
+          <header><h2>Tous les amis</h2><span>{totalFriends}</span></header>
+          {friends.length === 0 ? (
+            <div className="friends-empty">
+              <div><Users size={25} /></div>
+              <h3>{totalFriends === 0 ? 'Votre liste est encore vide' : 'Aucun résultat'}</h3>
+              <p>{totalFriends === 0 ? 'Ajoutez des amis pour les retrouver ici.' : 'Essayez un autre nom ou identifiant.'}</p>
+              {totalFriends === 0 && <button onClick={onAdd}><Plus size={14} /> Ajouter un ami</button>}
+            </div>
+          ) : (
+            <div className="friends-rows">
+              {friends.map((friend) => (
+                <article className="friend-card-row" key={friend.id}>
+                  <div className="friend-card-avatar" style={{ backgroundColor: friend.color }}>{friend.name.slice(0, 2).toUpperCase()}<span /></div>
+                  <div className="friend-card-identity"><strong>{friend.name}</strong><small>@{friend.handle} · Contact local</small></div>
+                  <button className="remove-friend-button" title={`Retirer ${friend.name}`} aria-label={`Retirer ${friend.name}`} onClick={() => onRemove(friend.id)}><X size={15} /></button>
+                </article>
+              ))}
+            </div>
+          )}
+          <p className="friends-local-note">Cette liste est enregistrée sur cet appareil. Les demandes d’amis entre comptes ne sont pas encore connectées à un serveur.</p>
+        </section>
+      </div>
+    </div>
+  )
+}
+
+function StaffPanel({
+  members,
+  bannedMembers,
+  moderationLog,
+  onClose,
+  onWarn,
+  onBan,
+  onUnban,
+}: {
+  members: Friend[]
+  bannedMembers: BannedMember[]
+  moderationLog: ModerationAction[]
+  onClose: () => void
+  onWarn: (member: Friend, reason: string) => void
+  onBan: (member: Friend, reason: string) => void
+  onUnban: (member: BannedMember) => void
+}) {
+  const [selectedMemberId, setSelectedMemberId] = useState(members[0]?.id ?? '')
+  const [reason, setReason] = useState('')
+  const [notice, setNotice] = useState('')
+  const [firebaseTargetUid, setFirebaseTargetUid] = useState('')
+  const [firebaseReason, setFirebaseReason] = useState('')
+  const [firebaseStatus, setFirebaseStatus] = useState<FirebaseAccountStatus | null>(null)
+  const [firebaseNotice, setFirebaseNotice] = useState('')
+  const [firebaseLoading, setFirebaseLoading] = useState(false)
+  const selectedMember = members.find((member) => member.id === selectedMemberId)
+
+  const loadFirebaseAccount = async () => {
+    const targetUid = firebaseTargetUid.trim()
+    if (!targetUid) {
+      setFirebaseNotice('Saisis l’UID Firebase du compte à vérifier.')
+      return
+    }
+    setFirebaseLoading(true)
+    try {
+      setFirebaseStatus(await fetchFirebaseAccountStatus(targetUid))
+      setFirebaseNotice('')
+    } catch (error) {
+      setFirebaseStatus(null)
+      setFirebaseNotice(error instanceof Error ? error.message : 'Impossible de charger ce compte Firebase.')
+    } finally {
+      setFirebaseLoading(false)
+    }
+  }
+
+  const submitFirebaseAction = async (action: 'warning' | 'suspend' | 'expire-warning', infractionId?: string) => {
+    const targetUid = firebaseTargetUid.trim()
+    const trimmedReason = firebaseReason.trim()
+    if (!targetUid) {
+      setFirebaseNotice('Saisis l’UID Firebase du compte à modérer.')
+      return
+    }
+    if (action !== 'expire-warning' && !trimmedReason) {
+      setFirebaseNotice('Indique le motif de cette sanction.')
+      return
+    }
+    setFirebaseLoading(true)
+    try {
+      const result = await submitFirebaseModerationAction({
+        targetUid,
+        action,
+        reason: trimmedReason,
+        infractionId,
+      })
+      setFirebaseStatus(await fetchFirebaseAccountStatus(targetUid))
+      setFirebaseNotice(result.permanentlySuspended
+        ? 'Compte suspendu définitivement et désactivé dans Firebase Auth.'
+        : 'Sanction enregistrée côté serveur.')
+      if (action !== 'expire-warning') setFirebaseReason('')
+    } catch (error) {
+      setFirebaseNotice(error instanceof Error ? error.message : 'La fonction de modération Firebase a échoué.')
+    } finally {
+      setFirebaseLoading(false)
+    }
+  }
+
+  const submitAction = (action: 'warning' | 'ban') => {
+    const trimmedReason = reason.trim()
+    if (!selectedMember) {
+      setNotice('Sélectionne un membre présent dans ta liste locale.')
+      return
+    }
+    if (!trimmedReason) {
+      setNotice('Indique un motif avant de continuer.')
+      return
+    }
+    if (action === 'warning') {
+      onWarn(selectedMember, trimmedReason)
+      setNotice(`Avertissement enregistré pour @${selectedMember.handle}. Aucun DM réel n’a été envoyé.`)
+    } else {
+      const nextMember = members.find((member) => member.id !== selectedMember.id)
+      onBan(selectedMember, trimmedReason)
+      setSelectedMemberId(nextMember?.id ?? '')
+      setNotice(`@${selectedMember.handle} a été banni de cette simulation locale.`)
+    }
+    setReason('')
+  }
+
+  return (
+    <div className="staff-panel-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="staff-panel" role="dialog" aria-modal="true" aria-labelledby="staff-panel-title">
+        <header className="staff-panel-header">
+          <div><small>MODÉRATION</small><h2 id="staff-panel-title">Panel Staff</h2></div>
+          <button aria-label="Fermer le panel Staff" onClick={onClose}><X size={18} /></button>
+        </header>
+        <div className="staff-panel-content">
+          <div className="staff-privacy-notice">
+            Les adresses IP et e-mails privés ne sont ni collectés ni affichés. Les actions locales restent des simulations ; les sanctions réelles exigent les fonctions Firebase déployées et un rôle staff autorisé.
+          </div>
+          <div className="staff-panel-grid">
+            <section className="staff-moderation-section">
+              <section className="staff-cloud-moderation">
+                <h3>Sanctions de compte Firebase</h3>
+                <p className="staff-section-note">Saisis l’UID Firebase du compte. Quatre avertissements actifs ou une suspension entraînent un blocage définitif.</p>
+                <label>UID Firebase du compte<input value={firebaseTargetUid} maxLength={128} onChange={(event) => setFirebaseTargetUid(event.target.value)} placeholder="UID trouvé dans Firebase Authentication" /></label>
+                <button disabled={firebaseLoading || !firebaseTargetUid.trim()} onClick={() => void loadFirebaseAccount()}>{firebaseLoading ? 'Chargement…' : 'Charger le statut'}</button>
+                {firebaseStatus && (
+                  <div className="staff-cloud-status">
+                    <strong>Statut : {firebaseStatus.level} · {firebaseStatus.activeWarnings} avertissement(s) actif(s)</strong>
+                    {firebaseStatus.infractions.filter((infraction) => infraction.active && infraction.type === 'warning').map((infraction) => (
+                      <div className="staff-cloud-infraction" key={infraction.id}>
+                        <span><b>Avertissement</b><small>{infraction.reason}</small></span>
+                        <button disabled={firebaseLoading || firebaseStatus.permanentlySuspended} onClick={() => void submitFirebaseAction('expire-warning', infraction.id)}>Expirer</button>
+                      </div>
+                    ))}
+                    {firebaseStatus.permanentlySuspended && <p className="staff-permanent-ban-note">Ce compte est suspendu définitivement. Aucune action locale ne peut annuler cette suspension.</p>}
+                  </div>
+                )}
+                <label>Motif de sanction<textarea value={firebaseReason} onChange={(event) => setFirebaseReason(event.target.value)} maxLength={500} placeholder="Décris la règle concernée…" /></label>
+                <div className="staff-action-buttons">
+                  <button disabled={firebaseLoading || !firebaseReason.trim() || !firebaseTargetUid.trim()} onClick={() => void submitFirebaseAction('warning')}>Avertir le compte</button>
+                  <button className="staff-ban-button" disabled={firebaseLoading || !firebaseReason.trim() || !firebaseTargetUid.trim()} onClick={() => void submitFirebaseAction('suspend')}>Suspendre définitivement</button>
+                </div>
+                {firebaseNotice && <p className="staff-notice" role="status">{firebaseNotice}</p>}
+              </section>
+              <h3>Membres locaux <span>{members.length}</span></h3>
+              <p className="staff-section-note">Contacts enregistrés dans cette simulation ; sélectionne un profil par pseudo et ID.</p>
+              {members.length ? (
+                <div className="staff-member-list">
+                  {members.map((member) => (
+                    <button key={member.id} className={selectedMemberId === member.id ? 'selected' : ''} aria-pressed={selectedMemberId === member.id} onClick={() => { setSelectedMemberId(member.id); setNotice('') }}>
+                      <span className="staff-member-avatar" style={{ backgroundColor: member.color }}>{member.name.slice(0, 2).toUpperCase()}</span>
+                      <span><strong>{member.name}</strong><small>@{member.handle}</small></span>
+                    </button>
+                  ))}
+                </div>
+              ) : <p className="staff-empty-state">Aucun contact local à modérer.</p>}
+
+              {selectedMember && (
+                <div className="staff-member-details">
+                  <p>Identifiant du profil <code>{selectedMember.id}</code></p>
+                  <label htmlFor="staff-reason">Motif de modération</label>
+                  <textarea id="staff-reason" value={reason} onChange={(event) => setReason(event.target.value)} maxLength={300} placeholder="Décris calmement la règle concernée…" />
+                  <div className="staff-bot-preview">
+                    <strong><MessageCircle size={14} /> NovaCord Staff Bot · aperçu simulé</strong>
+                    <p>Bonjour {selectedMember.name}, ceci est un rappel des règles. Motif : {reason.trim() || 'à préciser'}.</p>
+                  </div>
+                  <div className="staff-action-buttons">
+                    <button disabled={!reason.trim()} onClick={() => submitAction('warning')}><MessageCircle size={14} /> Avertir (simulation)</button>
+                    <button className="staff-ban-button" disabled={!reason.trim()} onClick={() => submitAction('ban')}><Ban size={14} /> Bannir localement</button>
+                  </div>
+                  <p className="staff-action-disclaimer">Le bot est un aperçu uniquement : aucun message privé n’est envoyé sans backend.</p>
+                </div>
+              )}
+              {notice && <p className="staff-notice" role="status">{notice}</p>}
+
+              <div className="staff-banned-list">
+                <h3>Bannissements locaux <span>{bannedMembers.length}</span></h3>
+                {!bannedMembers.length && <p className="staff-empty-state">Aucun profil banni.</p>}
+                {bannedMembers.map((member) => (
+                  <div className="staff-ban-row" key={member.id}>
+                    <span><strong>{member.name} · @{member.handle}</strong><small>{member.reason}</small></span>
+                    <button onClick={() => onUnban(member)}>Débannir</button>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="staff-history-section">
+              <h3>Historique des actions</h3>
+              {!moderationLog.length && <p className="staff-empty-state">Aucune action enregistrée.</p>}
+              {moderationLog.map((entry) => (
+                <article className="staff-history-row" key={entry.id}>
+                  <span className={`staff-action-tag ${entry.action}`}>{entry.action === 'warning' ? 'Avertissement' : entry.action === 'ban' ? 'Ban' : 'Unban'}</span>
+                  <strong>{entry.memberName} · @{entry.handle}</strong>
+                  <p>{entry.reason}</p>
+                  <time>{new Date(entry.createdAt).toLocaleString('fr-FR')}</time>
+                </article>
+              ))}
+            </section>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function EmptyWorkspace({ onCreate }: { onCreate: () => void }) {
+  return (
+    <div className="empty-workspace">
+      <div className="empty-workspace-icon"><Users size={27} /></div>
+      <small>VOTRE ESPACE COMMUNAUTAIRE</small>
+      <h1>Commencez par créer un serveur</h1>
+      <p>Créez un espace à vous, ajoutez des salons et invitez votre communauté.</p>
+      <button onClick={onCreate}><Plus size={16} /> Créer mon serveur</button>
+    </div>
+  )
+}
+
+function ServerSettingsView({
+  community,
+  nitroPlan,
+  showStaffButton,
+  onOpenStaff,
+  onUpdate,
+  onDelete,
+  onCreateChannel,
+}: {
+  community: Community
+  nitroPlan: NitroPlan | null
+  showStaffButton: boolean
+  onOpenStaff: () => void
+  onUpdate: (community: Community) => void
+  onDelete: () => void
+  onCreateChannel: (type: 'text' | 'voice') => void
+}) {
+  const [selectedSection, setSelectedSection] = useState<'overview' | 'roles'>('roles')
+  const [selectedRoleId, setSelectedRoleId] = useState(community.roles[0]?.id ?? '')
+  const [roleName, setRoleName] = useState('')
+  const [roleColor, setRoleColor] = useState('#9b86ff')
+  const [roleIcon, setRoleIcon] = useState('')
+  const selectedRole = community.roles.find((role) => role.id === selectedRoleId)
+
+  const addRole = () => {
+    const name = roleName.trim()
+    if (!name) return
+    const role: Role = {
+      id: crypto.randomUUID(),
+      name,
+      color: nitroPlan ? roleColor : '#9b86ff',
+      ...(nitroPlan && roleIcon.trim() ? { icon: roleIcon.trim() } : {}),
+      permissions: ['viewChannels'],
+    }
+    onUpdate({ ...community, roles: [...community.roles, role] })
+    setSelectedRoleId(role.id)
+    setRoleName('')
+  }
+
+  const updateSelectedRole = (updated: Role) => {
+    onUpdate({ ...community, roles: community.roles.map((role) => role.id === updated.id ? updated : role) })
+  }
+
+  const removeRole = (roleId: string) => {
+    const remaining = community.roles.filter((role) => role.id !== roleId)
+    onUpdate({ ...community, roles: remaining })
+    setSelectedRoleId(remaining[0]?.id ?? '')
+  }
+
+  return (
+    <div className="server-settings-layout">
+      <aside className="server-settings-sidebar">
+        <div className="server-settings-sidebar-heading"><Settings size={15} /><span>Paramètres du serveur</span></div>
+        <p className="server-settings-nav-label">{community.name}</p>
+        <nav aria-label="Paramètres du serveur">
+          <button className={selectedSection === 'overview' ? 'selected' : ''} onClick={() => setSelectedSection('overview')}><Settings size={14} />Vue d’ensemble</button>
+          <button className={selectedSection === 'roles' ? 'selected' : ''} onClick={() => setSelectedSection('roles')}><Users size={14} />Rôles</button>
+        </nav>
+      </aside>
+      <main className="server-settings-main">
+        <header className="server-settings-topbar"><span>{community.name}</span>{showStaffButton && <button className="staff-open-button" onClick={onOpenStaff}><Shield size={15} /> Panel Staff</button>}</header>
+        <div className="server-settings-page">
+          <header className="server-settings-heading">
+            <div><small>{selectedSection === 'roles' ? 'GESTION DES MEMBRES' : 'PARAMÈTRES GÉNÉRAUX'}</small><h1>{selectedSection === 'roles' ? 'Rôles' : community.name}</h1></div>
+            <button className="danger-button" onClick={onDelete}>Supprimer le serveur</button>
+          </header>
+
+          {selectedSection === 'overview' ? (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Général</h2><p>Modifiez le nom du serveur et gérez ses salons.</p></div><b>{community.channels.length} salons</b></div>
+              <label className="server-name-field"><span>Nom du serveur</span><input value={community.name} maxLength={50} onChange={(event) => onUpdate({ ...community, name: event.target.value })} /></label>
+              <div className="server-channel-actions">
+                <button onClick={() => onCreateChannel('text')}><Hash size={15} /> Ajouter un salon textuel</button>
+                <button onClick={() => onCreateChannel('voice')}><Volume2 size={15} /> Ajouter un salon vocal</button>
+              </div>
+            </section>
+          ) : (
+            <section className="server-settings-card roles-card">
+              <div className="server-settings-card-heading"><div><h2>Rôles et permissions</h2><p>Choisissez ce que chaque rôle peut faire sur ce serveur.</p></div><b>{community.roles.length} rôles</b></div>
+              <div className="roles-editor">
+                <div className="roles-list">
+                  {community.roles.map((role) => (
+                    <button key={role.id} className={selectedRoleId === role.id ? 'selected' : ''} aria-pressed={selectedRoleId === role.id} onClick={() => setSelectedRoleId(role.id)}>
+                    {role.icon ? <em>{role.icon}</em> : <i style={{ backgroundColor: role.color }} />}{role.name}<span>{role.permissions.length}</span>
+                    </button>
+                  ))}
+                  <form onSubmit={(event) => { event.preventDefault(); addRole() }}>
+                    <input value={roleName} maxLength={32} onChange={(event) => setRoleName(event.target.value)} placeholder="Nom du nouveau rôle" aria-label="Nom du nouveau rôle" />
+                  {nitroPlan && <>
+                    <input className="role-color-input" type="color" value={roleColor} aria-label="Couleur premium du rôle" onChange={(event) => setRoleColor(event.target.value)} />
+                    <input className="role-icon-input" value={roleIcon} maxLength={4} onChange={(event) => setRoleIcon(event.target.value)} placeholder="Icône" aria-label="Icône du rôle" />
+                  </>}
+                    <button type="submit" disabled={!roleName.trim()} aria-label="Ajouter le rôle"><Plus size={16} /></button>
+                  </form>
+                </div>
+
+                {selectedRole ? (
+                  <div className="permissions-editor">
+                    <div className="role-name-row"><div><i style={{ backgroundColor: selectedRole.color }} /><strong>{selectedRole.name}</strong></div>
+                      {selectedRole.name !== '@everyone' && <button className="role-delete" onClick={() => removeRole(selectedRole.id)} title="Supprimer le rôle"><X size={15} /></button>}
+                    </div>
+                    {nitroPlan ? (
+                      <div className="role-premium-controls">
+                        <label>Couleur <input type="color" value={selectedRole.color} onChange={(event) => updateSelectedRole({ ...selectedRole, color: event.target.value })} /></label>
+                        <label>Icône <input value={selectedRole.icon ?? ''} maxLength={4} placeholder="★" onChange={(event) => updateSelectedRole({ ...selectedRole, icon: event.target.value || undefined })} /></label>
+                      </div>
+                    ) : <p className="premium-role-note">Les couleurs et icônes premium nécessitent une offre Nitro.</p>}
+                    <p>Activez ou désactivez les permissions de ce rôle.</p>
+                    {permissionOptions.map((permission) => {
+                      const checked = selectedRole.permissions.includes(permission.key)
+                      return (
+                        <label className="permission-option" key={permission.key}>
+                          <span><b>{permission.label}</b><small>{permission.description}</small></span>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => updateSelectedRole({
+                              ...selectedRole,
+                              permissions: checked
+                                ? selectedRole.permissions.filter((item) => item !== permission.key)
+                                : [...selectedRole.permissions, permission.key],
+                            })}
+                          />
+                        </label>
+                      )
+                    })}
+                  </div>
+                ) : <div className="permissions-empty">Créez un rôle pour configurer ses permissions.</div>}
+              </div>
+            </section>
+          )}
+          <p className="local-data-note">Les serveurs et réglages sont enregistrés dans ce navigateur. La synchronisation entre appareils et l’attribution des rôles aux membres demanderont un backend et un système de comptes.</p>
+        </div>
+      </main>
+    </div>
+  )
+}
+
+type Profile = { name: string; handle: string; about: string; status: string; serverTag: string; level: number }
+
+function SettingsView({
+  profile,
+  onProfileChange,
+  authUser,
+  appearance,
+  onAppearanceChange,
+  communities,
+  friends,
+  friendsCount,
+  nitroPlan,
+  onNitroPlanChange,
+  profileId,
+  isOwner,
+  earnedBadges,
+  badgeAssignments,
+  onBadgeAssignmentsChange,
+  boostedServerIds,
+  onBoostedServerIdsChange,
+  presenceStatus,
+  onClose,
+}: {
+  profile: Profile
+  onProfileChange: (profile: Profile) => void
+  authUser: LocalAccount
+  appearance: ProfileAppearance
+  onAppearanceChange: Dispatch<SetStateAction<ProfileAppearance>>
+  communities: Community[]
+  friends: Friend[]
+  friendsCount: number
+  nitroPlan: NitroPlan | null
+  onNitroPlanChange: (plan: NitroPlan | null) => void
+  profileId: string
+  isOwner: boolean
+  earnedBadges: Set<BadgeId>
+  badgeAssignments: Record<string, BadgeId[]>
+  onBadgeAssignmentsChange: Dispatch<SetStateAction<Record<string, BadgeId[]>>>
+  boostedServerIds: string[]
+  onBoostedServerIdsChange: Dispatch<SetStateAction<string[]>>
+  presenceStatus: PresenceStatus
+  onClose: () => void
+}) {
+  const [uploadError, setUploadError] = useState('')
+  const [showProfileEditor, setShowProfileEditor] = useState(false)
+  const [activeAccountSection, setActiveAccountSection] = useState('account-info')
+  const [settingsCategory, setSettingsCategory] = useState<'account' | 'privacy' | 'messaging' | 'notifications'>('account')
+  const [adminTargetId, setAdminTargetId] = useState(profileId)
+  const [adminBadgeId, setAdminBadgeId] = useState<BadgeId>('verified')
+  const [adminNotice, setAdminNotice] = useState('')
+  const hideFromSearchKey = userStorageKey(profileId, 'hide-profile-from-search')
+  const [hideFromSearch, setHideFromSearch] = useState(() => localStorage.getItem(hideFromSearchKey) === 'true')
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(hideFromSearchKey, String(hideFromSearch))
+    } catch (error) {
+      console.error('Impossible d’enregistrer le réglage de recherche publique.', error)
+    }
+  }, [hideFromSearch, hideFromSearchKey])
+
+  const loadImage = (file: File | undefined, key: 'avatar' | 'bannerImage') => {
+    if (!file) return
+    if (!file.type.startsWith('image/')) {
+      setUploadError('Veuillez choisir un fichier image.')
+      return
+    }
+
+    const reader = new FileReader()
+    reader.onload = () => {
+      const image = reader.result
+      if (typeof image === 'string') {
+        onAppearanceChange((current) => ({ ...current, [key]: image }))
+        setUploadError('')
+      }
+    }
+    reader.onerror = () => setUploadError("L'image n'a pas pu être chargée.")
+    reader.readAsDataURL(file)
+  }
+
+  const bannerStyle = appearance.bannerImage
+    ? { backgroundImage: `url("${appearance.bannerImage}")`, backgroundColor: appearance.bannerColor }
+    : { backgroundColor: appearance.bannerColor }
+  const currentBadges = new Set<BadgeId>(badgeAssignments[profileId] ?? [])
+  const hasNitro = nitroPlan !== null
+  const hasBoostedServer = boostedServerIds.length > 0
+  const isModerator = currentBadges.has('moderator')
+
+  const assignBadge = () => {
+    const targetId = adminTargetId.trim()
+    if (!targetId) {
+      setAdminNotice('Saisis l’ID du profil.')
+      return
+    }
+    if (!isOwner && (adminBadgeId !== 'verified' || !isModerator)) {
+      setAdminNotice('Seuls le propriétaire et les modérateurs peuvent attribuer le badge Vérifié.')
+      return
+    }
+    if (adminBadgeId === 'booster' && (!hasNitro || !hasBoostedServer)) {
+      setAdminNotice('Le badge Booster nécessite une offre Nitro active et un serveur boosté.')
+      return
+    }
+    onBadgeAssignmentsChange((current) => ({
+      ...current,
+      [targetId]: current[targetId]?.includes(adminBadgeId)
+        ? current[targetId]
+        : [...(current[targetId] ?? []), adminBadgeId],
+    }))
+    setAdminNotice(`Badge « ${badgeCatalog.find((badge) => badge.id === adminBadgeId)?.name ?? adminBadgeId} » attribué à l’ID ${targetId}.`)
+  }
+
+  const scrollToAccountSection = (sectionId: string) => {
+    setActiveAccountSection(sectionId)
+    document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  if (!showProfileEditor) {
+    return (
+      <div className="account-settings-layout">
+        <aside className="account-settings-nav">
+          <div className="account-settings-user">
+            <div className="account-settings-avatar" style={appearance.avatar ? { backgroundImage: `url("${appearance.avatar}")` } : undefined}>
+              {!appearance.avatar && profile.name.slice(0, 2).toUpperCase()}
+            </div>
+            <div><strong>{profile.name || 'Votre profil'}</strong><button onClick={() => setShowProfileEditor(true)}>Modifier les profils <UserRound size={12} /></button></div>
+          </div>
+          <label className="account-settings-search"><Search size={15} /><input aria-label="Rechercher dans les paramètres" placeholder="Rechercher" /></label>
+          <nav aria-label="Paramètres du compte">
+            <p>Préférences</p>
+            <button className={settingsCategory === 'account' ? 'selected' : ''} onClick={() => setSettingsCategory('account')}><Users size={15} />Compte</button>
+            {settingsCategory === 'account' && <>
+              <button className={`account-settings-subitem ${activeAccountSection === 'account-info' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-info')}>Infos du compte</button>
+              <button className={`account-settings-subitem ${activeAccountSection === 'account-security' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-security')}>Mot de passe et sécurité</button>
+              <button className={`account-settings-subitem ${activeAccountSection === 'account-status' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-status')}>Statut du compte</button>
+              <button className={`account-settings-subitem ${activeAccountSection === 'account-family' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-family')}>Centre familial</button>
+            </>}
+            <button className={settingsCategory === 'privacy' ? 'selected' : ''} onClick={() => setSettingsCategory('privacy')}><Shield size={15} />Données et confidentialité</button>
+            <button className={settingsCategory === 'messaging' ? 'selected' : ''} onClick={() => setSettingsCategory('messaging')}><MessageCircle size={15} />Permissions de messagerie</button>
+            <button className={settingsCategory === 'notifications' ? 'selected' : ''} onClick={() => setSettingsCategory('notifications')}><Bell size={15} />Notifications</button>
+            <hr />
+            <p>Profil</p>
+            <button className={`account-settings-subitem ${activeAccountSection === 'account-badges' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-badges')}>Badges</button>
+            <button onClick={() => setShowProfileEditor(true)}><UserRound size={15} />Personnaliser mon profil</button>
+          </nav>
+        </aside>
+        <main className="account-settings-main">
+          <header className="account-settings-topbar"><span>{settingsCategory === 'account' ? 'Compte' : settingsCategory === 'privacy' ? 'Données et confidentialité' : settingsCategory === 'messaging' ? 'Permissions de messagerie' : 'Notifications'}</span><button aria-label="Fermer les paramètres" onClick={onClose}><X size={17} /></button></header>
+          <div className="account-settings-scroll">
+            {settingsCategory === 'account' ? (
+            <section className="account-settings-content">
+              <section className="account-settings-section" id="account-info">
+                <h1>Infos du compte</h1>
+                <div className="account-settings-group">
+                  <div className="account-settings-row"><strong>Nom d’utilisateur</strong><span>{profile.handle || 'Non défini'}</span><button onClick={() => setShowProfileEditor(true)}>Modifier</button></div>
+                  <div className="account-settings-row"><strong>Nom affiché</strong><span>{profile.name || 'Non défini'}</span><button onClick={() => setShowProfileEditor(true)}>Modifier</button></div>
+                  <div className="account-settings-row"><strong>E-mail</strong><span>{authUser.email} · vérifié</span></div>
+                  <div className="account-settings-row"><strong>Numéro de téléphone</strong><span>Aucun numéro associé</span><button disabled>Ajouter</button></div>
+                </div>
+              </section>
+              <section className="account-settings-section" id="account-security">
+                <h2>Mot de passe et sécurité</h2>
+                <div className="account-settings-group">
+                  <div className="account-settings-row"><strong>Mot de passe</strong><span>Empreinte protégée localement, sans serveur</span><button disabled>Modifier</button></div>
+                  <div className="account-settings-row"><strong>Authentification multi-facteurs</strong><span>Non configurée</span><button disabled>Configurer</button></div>
+                  <div className="account-settings-row"><strong>Appareils connectés</strong><span>Ce profil est enregistré dans ce navigateur</span></div>
+                </div>
+              </section>
+              <AccountStatusSection userId={profileId} />
+              <section className="account-settings-section" id="account-family">
+                <h2>Centre familial</h2>
+                <div className="account-settings-row account-settings-family">
+                  <div><strong>Configurer le centre familial</strong><p>Les fonctions de supervision nécessitent un service en ligne.</p></div>
+                  <button disabled>Indisponible</button>
+                </div>
+              </section>
+              <section className="account-settings-section account-close-section" id="account-close">
+                <div className="account-settings-row account-settings-family">
+                  <div><strong>Désactive ton compte</strong><p>La désactivation n’est pas disponible pour un profil local.</p></div>
+                  <button disabled>Désactiver le compte</button>
+                </div>
+                <div className="account-settings-row account-settings-family">
+                  <div><strong>Ferme ton compte</strong><p>La suppression d’un compte nécessite une authentification en ligne.</p></div>
+                  <button className="delete-account-button" disabled>Supprimer le compte</button>
+                </div>
+              </section>
+              <section className="account-settings-section account-badges-section" id="account-badges">
+                <h2>Badges de profil</h2>
+                <p className="account-settings-note">Les badges sont attribués selon les conditions ci-dessous. Les offres Nitro et les boosts sont simulés localement, sans paiement réel.</p>
+                <div className="account-badge-grid">
+                  {badgeCatalog.map((badge) => (
+                    <article className={`account-badge-card ${earnedBadges.has(badge.id) ? 'earned' : ''}`} key={badge.id}>
+                      <span className="account-badge-icon">
+                        <BadgeMark
+                          key={badge.id === 'nitro' && nitroPlan ? nitroPlan : badge.id}
+                          image={badge.id === 'nitro' && nitroPlan ? nitroPlans.find((plan) => plan.id === nitroPlan)?.image : badge.image}
+                          fallback={badge.id === 'nitro' && nitroPlan ? nitroPlans.find((plan) => plan.id === nitroPlan)?.icon ?? badge.icon : badge.icon}
+                          className="account-badge-logo"
+                        />
+                      </span>
+                      <strong>{badge.name}</strong><p>{badge.description}</p><small>{earnedBadges.has(badge.id) ? 'Attribué' : 'À obtenir'}</small>
+                    </article>
+                  ))}
+                </div>
+                <section className="nitro-offers-section">
+                  <h3>Offres Nitro — simulation</h3>
+                  <p className="account-settings-note">Aucune somme n’est prélevée. Choisir une offre active ses avantages dans cette démonstration.</p>
+                  <div className="nitro-offers-grid">
+                    {nitroPlans.map((plan) => (
+                      <article className={`nitro-offer-card ${nitroPlan === plan.id ? 'selected' : ''}`} key={plan.id}>
+                        <h4><span className="nitro-offer-title"><BadgeMark key={plan.image} image={plan.image} fallback={plan.icon} className="nitro-offer-logo" />{plan.name}</span><span>{plan.price}<small>/mois</small></span></h4>
+                        <ul>{plan.features.map((feature) => <li key={feature}>{feature}</li>)}</ul>
+                        <button aria-pressed={nitroPlan === plan.id} onClick={() => onNitroPlanChange(nitroPlan === plan.id ? null : plan.id)}>
+                          {nitroPlan === plan.id ? 'Offre active — annuler' : 'Activer en simulation'}
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+                <section className="public-search-setting">
+                  <label>
+                    <span><strong>Ne pas apparaître dans les résultats publics</strong><small>Option Nitro. La recherche publique n’est pas encore connectée dans cette version locale.</small></span>
+                    <input type="checkbox" checked={hideFromSearch} disabled={!nitroPlan} onChange={(event) => setHideFromSearch(event.target.checked)} />
+                  </label>
+                </section>
+                <section className="server-boost-section">
+                  <h3>Booster un serveur</h3>
+                  {!communities.length && <p className="account-settings-note">Crée un serveur pour pouvoir le booster.</p>}
+                  {communities.map((community) => {
+                    const isBoosted = boostedServerIds.includes(community.id)
+                    return (
+                      <div className="account-settings-row account-settings-family" key={community.id}>
+                        <div><strong>{community.name}</strong><p>{isBoosted ? 'Boost actif dans cette simulation.' : 'Un Nitro actif est requis pour booster ce serveur.'}</p></div>
+                        <button disabled={!hasNitro && !isBoosted} onClick={() => onBoostedServerIdsChange((current) => isBoosted ? current.filter((id) => id !== community.id) : [...current, community.id])}>
+                          {isBoosted ? 'Retirer le boost' : 'Booster'}
+                        </button>
+                      </div>
+                    )
+                  })}
+                </section>
+                {(isOwner || isModerator) && (
+                  <section className="badge-admin-panel">
+                    <h3>{isOwner ? 'Panneau Owner' : 'Panneau Modérateur'}</h3>
+                    <p className="account-settings-note">
+                      ID de ton profil : <code>{profileId}</code>
+                      {isOwner ? ' — Tu peux gérer les badges et attribuer le rôle Modérateur.' : ' — Tu peux attribuer uniquement le badge Vérifié.'}
+                    </p>
+                    <label>ID du profil<input value={adminTargetId} onChange={(event) => setAdminTargetId(event.target.value)} placeholder="ID du profil à gérer" /></label>
+                    <label>Badge à attribuer
+                      <select value={adminBadgeId} onChange={(event) => {
+                        if (isBadgeId(event.target.value)) setAdminBadgeId(event.target.value)
+                      }}>
+                        {badgeCatalog
+                          .filter((badge) => isOwner || badge.id === 'verified')
+                          .map((badge) => <option key={badge.id} value={badge.id}>{badge.name}</option>)}
+                      </select>
+                    </label>
+                    <button className="badge-admin-submit" onClick={assignBadge}>Attribuer le badge</button>
+                    {adminNotice && <p className="admin-notice" role="status">{adminNotice}</p>}
+                    <div className="admin-known-profiles">
+                      <strong>Profils connus</strong>
+                      <button onClick={() => setAdminTargetId(profileId)}>Moi · <code>{profileId}</code></button>
+                      {friends.map((friend) => <button key={friend.id} onClick={() => setAdminTargetId(friend.id)}>{friend.name} · <code>{friend.id}</code></button>)}
+                    </div>
+                    {Object.entries(badgeAssignments).filter(([id]) => id !== profileId).map(([id, badges]) => (
+                      <p className="admin-assignment" key={id}><code>{id}</code> : {badges.map((badgeId) => badgeCatalog.find((badge) => badge.id === badgeId)?.name ?? badgeId).join(', ')}</p>
+                    ))}
+                  </section>
+                )}
+              </section>
+            </section>
+            ) : (
+              <AccountSettingsExtras page={settingsCategory} userId={profileId} friends={friends} />
+            )}
+          </div>
+        </main>
+      </div>
+    )
+  }
+
+  return (
+    <div className="profile-settings">
+      <aside className="profile-settings-nav">
+        <button className="profile-settings-back" onClick={() => setShowProfileEditor(false)}>‹ Retour aux paramètres du compte</button>
+        <button className="profile-settings-title" onClick={() => document.getElementById('profile-preview')?.scrollIntoView({ behavior: 'smooth' })}>
+          <span>Profil principal</span><ChevronDown size={15} /><b>»</b>
+        </button>
+        <section>
+          <h3>Plaque nominative</h3>
+          <label className="nameplate-input"><UserRound size={22} /><input aria-label="Nom affiché" value={profile.name} maxLength={32} onChange={(event) => onProfileChange({ ...profile, name: event.target.value })} /><span>＋</span></label>
+        </section>
+        <section>
+          <h3>Avatar et décoration</h3>
+          <div className="avatar-edit-options">
+            <label className="avatar-edit-tile" title="Importer un avatar">
+              <span className="avatar-edit-image" style={appearance.avatar ? { backgroundImage: `url("${appearance.avatar}")` } : undefined}>{!appearance.avatar && <UserRound size={24} />}</span>
+              <input type="file" accept="image/*" onChange={(event) => loadImage(event.target.files?.[0], 'avatar')} />
+            </label>
+            <button className={`avatar-frame-tile ${appearance.avatarFrame !== 'none' ? 'selected' : ''}`} onClick={() => onAppearanceChange((current) => ({ ...current, avatarFrame: current.avatarFrame === 'none' ? 'violet' : current.avatarFrame === 'violet' ? 'gold' : 'none' }))}>
+              <span className={`avatar-frame-sample ${appearance.avatarFrame}`}><Plus size={19} /></span>
+              <small>Cadre</small>
+            </button>
+          </div>
+        </section>
+        <section>
+          <h3>Style du pseudonyme <b className="new-pill">NOUVEAU</b></h3>
+          <div className="nickname-preview" style={{ color: appearance.nameColor }}>{profile.name || 'Votre pseudo'}</div>
+          <div className="nickname-colors">
+            {['#202127', '#8e7bff', '#ff8cb4', '#f5bc57'].map((color) => (
+              <button key={color} aria-label={`Couleur du pseudo ${color}`} aria-pressed={appearance.nameColor === color} style={{ backgroundColor: color }} onClick={() => onAppearanceChange((current) => ({ ...current, nameColor: color }))} />
+            ))}
+          </div>
+        </section>
+        <section>
+          <h3>Thème et bannière</h3>
+          <div className="theme-tiles">
+            <label className="banner-theme-tile" style={{ backgroundColor: appearance.bannerColor }}>
+              <span>Couleur</span><input aria-label="Choisir la couleur de bannière" type="color" value={appearance.bannerColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, bannerColor: event.target.value }))} />
+            </label>
+            <label className="banner-upload-tile">
+              <Upload size={18} /><small>{appearance.bannerImage ? 'Changer la bannière' : 'Importer la bannière'}</small>
+              <input type="file" accept="image/*" onChange={(event) => loadImage(event.target.files?.[0], 'bannerImage')} />
+            </label>
+          </div>
+          {appearance.bannerImage && <button className="remove-banner" onClick={() => onAppearanceChange((current) => ({ ...current, bannerImage: '' }))}>Retirer l’image de bannière</button>}
+          {uploadError && <p className="upload-error" role="alert">{uploadError}</p>}
+        </section>
+        <section>
+          <h3>Thèmes supplémentaires</h3>
+          <div className="nitro-theme-options">
+            {[
+              { name: 'Aurore', bannerColor: '#7466cf', nameColor: '#fff2b0' },
+              { name: 'Océan', bannerColor: '#378ca5', nameColor: '#b8f5ff' },
+              { name: 'Coucher de soleil', bannerColor: '#d46b8f', nameColor: '#ffe1a8' },
+            ].map((theme) => (
+              <button
+                key={theme.name}
+                disabled={!nitroPlan}
+                style={{ background: `linear-gradient(135deg,${theme.bannerColor},#252631)` }}
+                onClick={() => onAppearanceChange((current) => ({ ...current, bannerColor: theme.bannerColor, nameColor: theme.nameColor }))}
+              >{theme.name}</button>
+            ))}
+          </div>
+          {!nitroPlan && <small className="premium-lock-note">Nécessite une offre Nitro en simulation.</small>}
+          {nitroPlan === 'deluxe' && (
+            <label className="gaming-card-color-control">Couleur de la Gaming Card
+              <input type="color" value={appearance.gamingCardColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, gamingCardColor: event.target.value }))} />
+            </label>
+          )}
+        </section>
+        <section>
+          <h3>Effet de profil et cadre</h3>
+          <div className="profile-effect-options">
+            {(['violet', 'gold'] as const).map((frame) => (
+              <button key={frame} className={appearance.avatarFrame === frame ? 'selected' : ''} onClick={() => onAppearanceChange((current) => ({ ...current, avatarFrame: current.avatarFrame === frame ? 'none' : frame }))}>
+                <span className={`effect-avatar ${frame}`}><Plus size={17} /></span>
+                <small>{frame === 'violet' ? 'Halo' : 'Solaire'}</small>
+              </button>
+            ))}
+          </div>
+        </section>
+      </aside>
+
+      <main className="profile-settings-main">
+        <header><span>APERÇU DU PROFIL</span><small>Les modifications sont visibles en direct.</small></header>
+        <article className="full-profile-preview" id="profile-preview">
+          <div className="full-profile-banner" style={bannerStyle} />
+          <div className="full-profile-content">
+            <div className={`full-profile-avatar ${appearance.avatarFrame}`} style={appearance.avatar ? { backgroundImage: `url("${appearance.avatar}")` } : undefined}>{!appearance.avatar && <UserRound size={39} />}<span className={`presence-dot ${presenceStatus}`} /></div>
+            <div className="full-profile-status">{presenceStatus === 'online' ? profile.status || 'Disponible pour discuter' : presenceOptions.find((option) => option.id === presenceStatus)?.label}</div>
+            <div className="full-profile-name" style={{ color: appearance.nameColor }}>{profile.name || 'Votre pseudo'}</div>
+            <div className="full-profile-meta"><span>@{profile.handle || 'utilisateur'}</span><i>·</i>
+              <label className="server-tag-select"><select aria-label="Tag du serveur" value={profile.serverTag} onChange={(event) => onProfileChange({ ...profile, serverTag: event.target.value })}><option value="">Ajouter un tag…</option>{communities.map((community) => <option key={community.id} value={community.id}>{community.name}</option>)}</select></label>
+            </div>
+            <div className="profile-badge-row">
+              <span>✦ Communauté</span><span>♧ {friendsCount} amis</span>
+              {badgeCatalog.filter((badge) => earnedBadges.has(badge.id)).map((badge) => <ProfileBadgeIcon key={badge.id} badge={badge} nitroPlan={nitroPlan} />)}
+            </div>
+            <section className={`gaming-card gaming-card-${nitroPlan ?? 'locked'}`} style={nitroPlan === 'deluxe' ? { background: `linear-gradient(110deg,${appearance.gamingCardColor},#222331)` } : undefined}>
+              <div><small>GAMING CARD</small><strong>{profile.name || 'Votre pseudo'}</strong></div>
+              <span>NIVEAU {profile.level}</span>
+              <p>{nitroPlan === 'perqui' ? 'Carte animée' : nitroPlan === 'deluxe' ? 'Personnalisation avancée' : nitroPlan === 'kaitoune' ? 'Carte standard' : 'Débloque une Gaming Card avec Nitro'}</p>
+            </section>
+            <div className="profile-actions-row"><span>{friendsCount} ami{friendsCount === 1 ? '' : 's'}</span><span>{communities.length} serveur{communities.length === 1 ? '' : 's'}</span></div>
+            <section className="full-profile-bio"><h3>Bio</h3><textarea aria-label="Bio du profil" value={profile.about} maxLength={190} rows={3} onChange={(event) => onProfileChange({ ...profile, about: event.target.value })} placeholder="Présentez-vous à votre communauté…" /></section>
+            <section className="profile-connections"><h3>Connexions</h3><p>Aucune connexion externe n’est liée à ce profil.</p></section>
+            <section className="profile-private-note"><h3>Note personnelle</h3><p>Visible uniquement par vous.</p></section>
+          </div>
+        </article>
+        <div className="profile-edit-fields">
+          <label><span>Nom d’utilisateur unique</span><div><b>@</b><input value={profile.handle} readOnly aria-describedby="username-account-note" /></div><small id="username-account-note">Identifiant choisi à l’inscription.</small></label>
+          <label><span>Statut personnalisé</span><input value={profile.status} maxLength={60} onChange={(event) => onProfileChange({ ...profile, status: event.target.value })} placeholder="Disponible pour discuter" /></label>
+          <label><span>Niveau de compte personnalisé {nitroPlan ? '' : '(Nitro requis)'}</span><input type="number" min={1} max={100} disabled={!nitroPlan} value={profile.level} onChange={(event) => {
+            const level = Number(event.target.value)
+            if (Number.isInteger(level) && level >= 1 && level <= 100) onProfileChange({ ...profile, level })
+          }} /></label>
+        </div>
+      </main>
+    </div>
+  )
+}
+
+export default App

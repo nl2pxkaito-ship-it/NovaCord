@@ -1,0 +1,39 @@
+type User @table {
+  username: String!
+  email: String!
+  avatarUrl: String
+  bio: String
+}
+
+type Server @table {
+  name: String!
+  owner: User!
+  iconUrl: String
+  description: String
+}
+
+type Channel @table {
+  name: String!
+  server: Server!
+  topic: String
+  type: String
+}
+
+type Message @table {
+  content: String!
+  sender: User!
+  channel: Channel!
+  timestamp: Timestamp!
+}
+
+type Member @table(key: ["user", "server"]) {
+  user: User!
+  server: Server!
+  role: String
+}
+
+type Role @table {
+  name: String!
+  server: Server!
+  permissions: String
+}

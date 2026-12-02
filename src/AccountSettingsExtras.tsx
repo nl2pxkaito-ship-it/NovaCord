@@ -1,0 +1,556 @@
+import { useEffect, useState } from 'react'
+import { fetchFirebaseAccountStatus, formatFirebaseAccountStatusError, type FirebaseAccountStatus } from './firebaseAuth'
+
+type SettingsPage = 'privacy' | 'messaging' | 'notifications'
+type Visibility = 'friends-and-servers' | 'small-servers' | 'friends-only'
+type MediaFilter = 'blur' | 'show' | 'block'
+type SpamFilter = 'all' | 'non-friends' | 'none'
+type GameMessageVisibility = 'all' | 'same-game' | 'none'
+
+type AccountPreferences = {
+  improveNovaCord: boolean
+  personalizeNovaCord: boolean
+  activityAds: boolean
+  thirdPartyAds: boolean
+  discoveryMessages: boolean
+  profileVisibility: Visibility
+  shareProfileUpdates: boolean
+  activitySharing: boolean
+  voiceVerification: boolean
+  filterFriendsMedia: MediaFilter
+  filterOtherMedia: MediaFilter
+  filterServerMedia: MediaFilter
+  allowAgeRestrictedContent: boolean
+  spamFilter: SpamFilter
+  allowServerDirectMessages: boolean
+  allowMessageRequests: boolean
+  friendRequestsFromEveryone: boolean
+  friendRequestsFromMutuals: boolean
+  friendRequestsFromServerMembers: boolean
+  personalizedFriendRequests: boolean
+  gameMessages: boolean
+  gameInvites: boolean
+  gameMessageVisibility: GameMessageVisibility
+  blockedUserIds: string[]
+  desktopNotifications: boolean
+  soundNotifications: boolean
+  unreadBadges: boolean
+}
+
+const defaultPreferences: AccountPreferences = {
+  improveNovaCord: true,
+  personalizeNovaCord: true,
+  activityAds: true,
+  thirdPartyAds: true,
+  discoveryMessages: false,
+  profileVisibility: 'friends-and-servers',
+  shareProfileUpdates: true,
+  activitySharing: true,
+  voiceVerification: false,
+  filterFriendsMedia: 'blur',
+  filterOtherMedia: 'block',
+  filterServerMedia: 'blur',
+  allowAgeRestrictedContent: false,
+  spamFilter: 'all',
+  allowServerDirectMessages: true,
+  allowMessageRequests: true,
+  friendRequestsFromEveryone: true,
+  friendRequestsFromMutuals: true,
+  friendRequestsFromServerMembers: true,
+  personalizedFriendRequests: false,
+  gameMessages: true,
+  gameInvites: true,
+  gameMessageVisibility: 'all',
+  blockedUserIds: [],
+  desktopNotifications: true,
+  soundNotifications: true,
+  unreadBadges: true,
+}
+
+const preferenceKeys = Object.keys(defaultPreferences) as (keyof AccountPreferences)[]
+
+function isAccountPreferences(value: unknown): value is AccountPreferences {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const preferences = value as Record<string, unknown>
+  return preferenceKeys.every((key) => (
+    key === 'blockedUserIds'
+      ? Array.isArray(preferences[key]) && preferences[key].every((item) => typeof item === 'string')
+      : typeof preferences[key] === 'boolean'
+        || (key === 'profileVisibility' && ['friends-and-servers', 'small-servers', 'friends-only'].includes(String(preferences[key])))
+        || (['filterFriendsMedia', 'filterOtherMedia', 'filterServerMedia'].includes(key) && ['blur', 'show', 'block'].includes(String(preferences[key])))
+        || (key === 'spamFilter' && ['all', 'non-friends', 'none'].includes(String(preferences[key])))
+        || (key === 'gameMessageVisibility' && ['all', 'same-game', 'none'].includes(String(preferences[key])))
+  ))
+}
+
+function readPreferences(key: string): AccountPreferences {
+  try {
+    const saved = localStorage.getItem(key)
+    if (!saved) return defaultPreferences
+    const parsed: unknown = JSON.parse(saved)
+    if (!isAccountPreferences(parsed)) throw new Error('Les préférences du compte ne sont pas valides.')
+    return parsed
+  } catch (error) {
+    console.error('Impossible de lire les préférences du compte.', error)
+    return defaultPreferences
+  }
+}
+
+function preferenceStorageKey(userId: string): string {
+  return `novacord:${userId}:account-preferences`
+}
+
+function SettingsSwitch({
+  title,
+  description,
+  checked,
+  onChange,
+  disabled = false,
+}: {
+  title: string
+  description?: string
+  checked: boolean
+  onChange: (checked: boolean) => void
+  disabled?: boolean
+}) {
+  return (
+    <label className="settings-pref-row">
+      <span><strong>{title}</strong>{description && <small>{description}</small>}</span>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+    </label>
+  )
+}
+
+function SettingsRadio<T extends string>({
+  name,
+  value,
+  options,
+  onChange,
+}: {
+  name: string
+  value: T
+  options: { value: T; title: string; description?: string }[]
+  onChange: (value: T) => void
+}) {
+  return (
+    <div className="settings-radio-list">
+      {options.map((option) => (
+        <label className="settings-radio-option" key={option.value}>
+          <input type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />
+          <span><strong>{option.title}</strong>{option.description && <small>{option.description}</small>}</span>
+        </label>
+      ))}
+    </div>
+  )
+}
+
+export function AccountSettingsExtras({
+  page,
+  userId,
+  friends,
+}: {
+  page: SettingsPage
+  userId: string
+  friends: { id: string; name: string; handle: string }[]
+}) {
+  const storageKey = preferenceStorageKey(userId)
+  const [preferences, setPreferences] = useState(() => readPreferences(storageKey))
+  const [storageNotice, setStorageNotice] = useState('')
+
+  const updatePreference = <K extends keyof AccountPreferences>(key: K, value: AccountPreferences[K]) => {
+    const updatedPreferences = { ...preferences, [key]: value }
+    setPreferences(updatedPreferences)
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(updatedPreferences))
+      setStorageNotice('')
+    } catch (error) {
+      console.error('Impossible d’enregistrer les préférences du compte.', error)
+      setStorageNotice('Impossible d’enregistrer ces réglages dans ce navigateur.')
+    }
+  }
+
+  return (
+    <div className="account-settings-content account-settings-extra">
+      {page === 'privacy' && (
+        <PrivacySettings preferences={preferences} updatePreference={updatePreference} />
+      )}
+      {page === 'messaging' && (
+        <MessagingSettings preferences={preferences} updatePreference={updatePreference} friends={friends} />
+      )}
+      {page === 'notifications' && (
+        <NotificationSettings preferences={preferences} updatePreference={updatePreference} />
+      )}
+      {storageNotice && <p className="settings-storage-notice" role="alert">{storageNotice}</p>}
+    </div>
+  )
+}
+
+function PrivacySettings({
+  preferences,
+  updatePreference,
+}: {
+  preferences: AccountPreferences
+  updatePreference: <K extends keyof AccountPreferences>(key: K, value: AccountPreferences[K]) => void
+}) {
+  const [showDataDialog, setShowDataDialog] = useState(false)
+
+  return (
+    <>
+      <h1>Données et confidentialité</h1>
+      <p className="settings-local-notice">Ces choix sont enregistrés dans ce navigateur. Ils ne modifient pas encore la visibilité du profil côté serveur.</p>
+      <section className="account-settings-section">
+        <h2>Confidentialité du profil</h2>
+        <p className="settings-page-description">Choisis qui peut consulter ton profil complet.</p>
+        <SettingsRadio
+          name="profile-visibility"
+          value={preferences.profileVisibility}
+          onChange={(value) => updatePreference('profileVisibility', value)}
+          options={[
+            { value: 'friends-and-servers', title: 'Ami(e)s et tous les serveurs', description: 'Ton profil complet est visible par tes ami(e)s et les serveurs que tu rejoins.' },
+            { value: 'small-servers', title: 'Ami(e)s et petits serveurs uniquement', description: 'Ton profil complet est visible sur les serveurs de 200 membres ou moins.' },
+            { value: 'friends-only', title: 'Ami(e)s uniquement', description: 'Toutes les autres personnes voient une version limitée.' },
+          ]}
+        />
+        <SettingsSwitch
+          title="Partager quand je mets mon profil à jour"
+          description="Autorise tes ami(e)s à recevoir une notification lorsque tu modifies ton profil."
+          checked={preferences.shareProfileUpdates}
+          onChange={(value) => updatePreference('shareProfileUpdates', value)}
+        />
+        <SettingsSwitch
+          title="Partager mon activité"
+          description="Permet d’afficher les jeux et applications que tu utilises."
+          checked={preferences.activitySharing}
+          onChange={(value) => updatePreference('activitySharing', value)}
+        />
+      </section>
+      <section className="account-settings-section">
+        <h2>Confidentialité des activités</h2>
+        <p className="settings-page-description">Contrôle si ton activité est visible par tes contacts.</p>
+        <SettingsSwitch
+          title="Afficher mon activité actuelle"
+          description="Les autres membres pourront voir l’activité que tu partages."
+          checked={preferences.activitySharing}
+          onChange={(value) => updatePreference('activitySharing', value)}
+        />
+      </section>
+      <section className="account-settings-section">
+        <h2>Chiffrement de bout en bout vocal</h2>
+        <SettingsSwitch
+          title="Activer les codes de vérification permanents"
+          description="Le contrôle des appareils vocaux sera disponible quand les appels en ligne seront connectés."
+          checked={preferences.voiceVerification}
+          onChange={(value) => updatePreference('voiceVerification', value)}
+        />
+      </section>
+      <section className="account-settings-section">
+        <h2>Utilisation des données</h2>
+        <p className="settings-page-description">Choisis comment NovaCord utilise les informations de ton compte.</p>
+        <button className="settings-open-data-dialog" onClick={() => setShowDataDialog(true)}>Comment NovaCord utilise mes données</button>
+      </section>
+      {showDataDialog && (
+        <div className="settings-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowDataDialog(false) }}>
+          <section className="settings-data-dialog" role="dialog" aria-modal="true" aria-labelledby="data-dialog-title">
+            <button className="settings-dialog-close" aria-label="Fermer" onClick={() => setShowDataDialog(false)}>×</button>
+            <h2 id="data-dialog-title">Comment NovaCord utilise mes données</h2>
+            <p>Les préférences ci-dessous sont enregistrées localement. Les options de personnalisation ne transmettent pas de données publicitaires.</p>
+            <SettingsSwitch
+              title="Utiliser les données pour que NovaCord fonctionne"
+              description="Les données de compte et les messages sont nécessaires aux fonctions de base."
+              checked
+              disabled
+              onChange={() => undefined}
+            />
+            <SettingsSwitch
+              title="Utiliser les données pour améliorer NovaCord"
+              checked={preferences.improveNovaCord}
+              onChange={(value) => updatePreference('improveNovaCord', value)}
+            />
+            <SettingsSwitch
+              title="Utiliser mes données pour personnaliser mon expérience"
+              checked={preferences.personalizeNovaCord}
+              onChange={(value) => updatePreference('personalizeNovaCord', value)}
+            />
+            <SettingsSwitch
+              title="Utiliser mon activité pour personnaliser du contenu sponsorisé"
+              checked={preferences.activityAds}
+              onChange={(value) => updatePreference('activityAds', value)}
+            />
+            <SettingsSwitch
+              title="Utiliser des données tierces pour personnaliser du contenu sponsorisé"
+              checked={preferences.thirdPartyAds}
+              onChange={(value) => updatePreference('thirdPartyAds', value)}
+            />
+            <SettingsSwitch
+              title="Afficher le contenu des messages issus des salons Découverte sur les pages web"
+              checked={preferences.discoveryMessages}
+              onChange={(value) => updatePreference('discoveryMessages', value)}
+            />
+          </section>
+        </div>
+      )}
+    </>
+  )
+}
+
+function MessagingSettings({
+  preferences,
+  updatePreference,
+  friends,
+}: {
+  preferences: AccountPreferences
+  updatePreference: <K extends keyof AccountPreferences>(key: K, value: AccountPreferences[K]) => void
+  friends: { id: string; name: string; handle: string }[]
+}) {
+  const [section, setSection] = useState<'content' | 'spam' | 'direct' | 'requests' | 'games' | 'blocked'>('content')
+  const [friendToBlock, setFriendToBlock] = useState('')
+  const sections = [
+    { id: 'content', label: 'Filtres de contenu' },
+    { id: 'spam', label: 'Filtres de spam' },
+    { id: 'direct', label: 'Messages privés' },
+    { id: 'requests', label: 'Demandes d’amis' },
+    { id: 'games', label: 'Jeux connectés' },
+    { id: 'blocked', label: 'Ignorer et bloquer' },
+  ] as const
+  const updateBlocked = (blockedUserIds: string[]) => updatePreference('blockedUserIds', blockedUserIds)
+
+  return (
+    <div className="messaging-settings">
+      <h1>Permissions de messagerie</h1>
+      <nav className="messaging-settings-tabs" aria-label="Réglages de messagerie">
+        {sections.map((item) => (
+          <button key={item.id} className={section === item.id ? 'active' : ''} onClick={() => setSection(item.id)}>{item.label}</button>
+        ))}
+      </nav>
+      <p className="settings-local-notice">Ces réglages sont enregistrés dans ce navigateur. Les filtres et permissions ne sont pas encore appliqués aux messages en ligne.</p>
+      <div className="messaging-settings-content">
+        {section === 'content' && (
+          <>
+            <h2>Filtres de contenu</h2>
+            <p className="settings-page-description">Choisis comment afficher les médias sensibles.</p>
+            <MediaFilterSelect label="Messages privés des amis" value={preferences.filterFriendsMedia} onChange={(value) => updatePreference('filterFriendsMedia', value)} />
+            <MediaFilterSelect label="Messages privés d’autres personnes" value={preferences.filterOtherMedia} onChange={(value) => updatePreference('filterOtherMedia', value)} />
+            <MediaFilterSelect label="Messages dans les salons de serveur" value={preferences.filterServerMedia} onChange={(value) => updatePreference('filterServerMedia', value)} />
+            <SettingsSwitch
+              title="Autoriser l’accès aux commandes réservées aux adultes dans les messages privés"
+              description="Cette option ne sera active qu’après une vérification d’âge."
+              checked={preferences.allowAgeRestrictedContent}
+              onChange={(value) => updatePreference('allowAgeRestrictedContent', value)}
+            />
+          </>
+        )}
+        {section === 'spam' && (
+          <>
+            <h2>Filtres de spam</h2>
+            <p className="settings-page-description">Choisis le niveau de filtrage souhaité pour les messages indésirables.</p>
+            <SettingsRadio
+              name="spam-filter"
+              value={preferences.spamFilter}
+              onChange={(value) => updatePreference('spamFilter', value)}
+              options={[
+                { value: 'all', title: 'Filtrer tous les spams' },
+                { value: 'non-friends', title: 'Filtrer les messages des personnes qui ne sont pas mes amis', description: 'Option recommandée.' },
+                { value: 'none', title: 'Ne pas filtrer les spams' },
+              ]}
+            />
+          </>
+        )}
+        {section === 'direct' && (
+          <>
+            <h2>Permissions des messages privés</h2>
+            <label className="settings-select-row">Serveur sélectionné
+              <select aria-label="Serveur pour les permissions de messages privés">
+                <option>Tous les serveurs</option>
+              </select>
+            </label>
+            <SettingsSwitch title="Messages privés" description="Autoriser les messages des membres de serveurs." checked={preferences.allowServerDirectMessages} onChange={(value) => updatePreference('allowServerDirectMessages', value)} />
+            <SettingsSwitch title="Demandes de message" description="Filtrer les messages des personnes que tu ne connais pas." checked={preferences.allowMessageRequests} onChange={(value) => updatePreference('allowMessageRequests', value)} />
+          </>
+        )}
+        {section === 'requests' && (
+          <>
+            <h2>Permissions des demandes d’amis</h2>
+            <p className="settings-page-description">Choisis qui peut t’envoyer une demande d’ami.</p>
+            <SettingsSwitch title="Tout le monde" checked={preferences.friendRequestsFromEveryone} onChange={(value) => updatePreference('friendRequestsFromEveryone', value)} />
+            <SettingsSwitch title="Amis d’amis" checked={preferences.friendRequestsFromMutuals} onChange={(value) => updatePreference('friendRequestsFromMutuals', value)} />
+            <SettingsSwitch title="Membres du serveur" description="Les membres peuvent envoyer une demande depuis les serveurs que tu autorises." checked={preferences.friendRequestsFromServerMembers} onChange={(value) => updatePreference('friendRequestsFromServerMembers', value)} />
+            <SettingsSwitch title="Afficher les messages personnalisés" checked={preferences.personalizedFriendRequests} onChange={(value) => updatePreference('personalizedFriendRequests', value)} />
+          </>
+        )}
+        {section === 'games' && (
+          <>
+            <h2>Messagerie dans les jeux connectés</h2>
+            <p className="settings-page-description">Gère les messages et invitations liés à tes jeux connectés.</p>
+            <SettingsSwitch title="Autoriser les amis des jeux à m’envoyer des messages privés et des invitations" checked={preferences.gameMessages} onChange={(value) => updatePreference('gameMessages', value)} />
+            <SettingsSwitch title="Afficher les messages privés dans les jeux" checked={preferences.gameInvites} onChange={(value) => updatePreference('gameInvites', value)} />
+            <SettingsRadio
+              name="game-message-visibility"
+              value={preferences.gameMessageVisibility}
+              onChange={(value) => updatePreference('gameMessageVisibility', value)}
+              options={[
+                { value: 'all', title: 'Afficher tous les MP' },
+                { value: 'same-game', title: 'Afficher uniquement les MP des personnes qui jouent aussi au jeu' },
+                { value: 'none', title: 'N’afficher aucun MP' },
+              ]}
+            />
+            <h3>Applications autorisées</h3>
+            <p className="settings-page-description">Aucune application externe n’est actuellement connectée.</p>
+          </>
+        )}
+        {section === 'blocked' && (
+          <>
+            <h2>Ignorer et bloquer</h2>
+            <p className="settings-page-description">Cette liste est locale et ne bloque pas encore les messages des comptes sur le service.</p>
+            <div className="blocked-user-add">
+              <select aria-label="Choisir un ami à bloquer" value={friendToBlock} onChange={(event) => setFriendToBlock(event.target.value)}>
+                <option value="">Choisir un profil…</option>
+                {friends.filter((friend) => !preferences.blockedUserIds.includes(friend.id)).map((friend) => (
+                  <option key={friend.id} value={friend.id}>{friend.name} · @{friend.handle}</option>
+                ))}
+              </select>
+              <button disabled={!friendToBlock} onClick={() => {
+                if (friendToBlock) updateBlocked([...preferences.blockedUserIds, friendToBlock])
+                setFriendToBlock('')
+              }}>Bloquer</button>
+            </div>
+            <div className="blocked-users-list">
+              <strong>Comptes bloqués · {preferences.blockedUserIds.length}</strong>
+              {preferences.blockedUserIds.length === 0 && <p>Aucun compte bloqué.</p>}
+              {preferences.blockedUserIds.map((id) => {
+                const friend = friends.find((item) => item.id === id)
+                return (
+                  <div className="blocked-user-row" key={id}>
+                    <span><strong>{friend?.name ?? 'Profil local'}</strong><small>{friend ? `@${friend.handle}` : id}</small></span>
+                    <button onClick={() => updateBlocked(preferences.blockedUserIds.filter((blockedId) => blockedId !== id))}>Débloquer</button>
+                  </div>
+                )
+              })}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function MediaFilterSelect({ label, value, onChange }: { label: string; value: MediaFilter; onChange: (value: MediaFilter) => void }) {
+  return (
+    <label className="settings-select-row">{label}
+      <select value={value} onChange={(event) => {
+        if (event.target.value === 'blur' || event.target.value === 'show' || event.target.value === 'block') onChange(event.target.value)
+      }}>
+        <option value="blur">Flou</option>
+        <option value="show">Afficher</option>
+        <option value="block">Bloquer</option>
+      </select>
+    </label>
+  )
+}
+
+function NotificationSettings({
+  preferences,
+  updatePreference,
+}: {
+  preferences: AccountPreferences
+  updatePreference: <K extends keyof AccountPreferences>(key: K, value: AccountPreferences[K]) => void
+}) {
+  return (
+    <>
+      <h1>Notifications</h1>
+      <section className="account-settings-section">
+        <h2>Préférences de notification</h2>
+        <SettingsSwitch title="Notifications sur le bureau" checked={preferences.desktopNotifications} onChange={(value) => updatePreference('desktopNotifications', value)} />
+        <SettingsSwitch title="Sons de notification" checked={preferences.soundNotifications} onChange={(value) => updatePreference('soundNotifications', value)} />
+        <SettingsSwitch title="Badge de messages non lus" checked={preferences.unreadBadges} onChange={(value) => updatePreference('unreadBadges', value)} />
+      </section>
+      <p className="settings-page-description">Ces préférences sont enregistrées dans ce navigateur. Les notifications système seront disponibles lorsque la messagerie en ligne sera connectée.</p>
+    </>
+  )
+}
+
+const accountStatusSteps: { id: FirebaseAccountStatus['level']; title: string; description: string }[] = [
+  { id: 'good', title: 'C’est tout bon !', description: 'Aucune infraction active.' },
+  { id: 'limited', title: 'Limité', description: 'Une infraction active.' },
+  { id: 'very-limited', title: 'Très limité', description: 'Deux infractions actives.' },
+  { id: 'at-risk', title: 'En danger', description: 'Trois infractions actives.' },
+  { id: 'suspended', title: 'Suspendu', description: 'Compte désactivé définitivement.' },
+]
+
+export function AccountStatusSection({ userId }: { userId: string }) {
+  const [status, setStatus] = useState<FirebaseAccountStatus | null>(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [refreshVersion, setRefreshVersion] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    void fetchFirebaseAccountStatus().then((result) => {
+      if (active) {
+        setStatus(result)
+        setError('')
+      }
+    }).catch((loadError: unknown) => {
+      console.error('Impossible de charger le statut du compte Firebase.', loadError)
+      if (active) setError(formatFirebaseAccountStatusError(loadError))
+    }).finally(() => {
+      if (active) setLoading(false)
+    })
+    return () => { active = false }
+  }, [refreshVersion, userId])
+
+  const level = status?.level ?? 'good'
+  const currentStep = accountStatusSteps.findIndex((step) => step.id === level)
+  const activeInfractions = status?.infractions.filter((infraction) => infraction.active) ?? []
+  const expiredInfractions = status?.infractions.filter((infraction) => !infraction.active && infraction.type === 'warning') ?? []
+
+  return (
+    <section className="account-settings-section account-status-section" id="account-status">
+      <div className="account-status-heading">
+        <div><h2>Statut du compte</h2><p>Le niveau évolue selon les sanctions appliquées par l’équipe de modération.</p></div>
+        <button onClick={() => { setLoading(true); setRefreshVersion((version) => version + 1) }} disabled={loading}>Actualiser</button>
+      </div>
+      {loading && <p role="status">Chargement du statut sécurisé…</p>}
+      {error && <p className="settings-load-error" role="alert">{error}</p>}
+      {status && (
+        <>
+          <div className={`account-status-summary ${status.permanentlySuspended ? 'suspended' : ''}`}>
+            <div className="account-status-avatar">{status.permanentlySuspended ? '!' : '◈'}</div>
+            <div><strong>Ton compte est <span>{accountStatusSteps[currentStep]?.title.replace(' !', '')}</span></strong>
+              <small>{status.permanentlySuspended ? 'Ce compte est suspendu définitivement et désactivé dans Firebase Auth.' : accountStatusSteps[currentStep]?.description}</small>
+            </div>
+          </div>
+          <div className="account-status-steps">
+            {accountStatusSteps.map((step, index) => (
+              <div className={index === currentStep ? 'current' : index < currentStep ? 'passed' : ''} key={step.id}>
+                <i>{index < currentStep ? '✓' : index + 1}</i><span>{step.title.replace(' !', '')}</span>
+              </div>
+            ))}
+          </div>
+          <div className="account-status-infraction-group">
+            <strong>Infractions actives — {activeInfractions.length}</strong>
+            <p>Les infractions actives déterminent le statut du compte.</p>
+            {activeInfractions.length === 0 && <small>Aucune infraction active.</small>}
+            {activeInfractions.map((infraction) => (
+              <article key={infraction.id}>
+                <strong>{infraction.type === 'suspension' ? 'Suspension définitive' : 'Avertissement'}</strong>
+                <p>{infraction.reason}</p>
+                {infraction.createdAt && <time>{new Date(infraction.createdAt).toLocaleString('fr-FR')}</time>}
+              </article>
+            ))}
+          </div>
+          <div className="account-status-infraction-group expired">
+            <strong>Infractions expirées — {expiredInfractions.length}</strong>
+            <p>Ces infractions ne font plus évoluer le statut.</p>
+            {expiredInfractions.map((infraction) => (
+              <article key={infraction.id}>
+                <strong>Avertissement expiré</strong>
+                <p>{infraction.reason}</p>
+                {infraction.expiredAt && <time>{new Date(infraction.expiredAt).toLocaleString('fr-FR')}</time>}
+              </article>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
