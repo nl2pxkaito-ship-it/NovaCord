@@ -15,7 +15,18 @@ Si l’écran vocal affiche `internal [0]`, configure d’abord `LIVEKIT_URL` (U
 
 Ne partage pas et n’ajoute pas de clé de compte de service au dépôt. Le panneau staff demande un UID Firebase Auth cible; les sanctions locales existantes ne sont pas envoyées au backend.
 
-Les préférences de confidentialité, messagerie et notifications sont actuellement conservées dans le navigateur. Les filtres et blocages ne s’appliquent pas encore aux messages en ligne. L’application affiche une erreur si le service de statut du compte n’est pas déployé ou accessible.
+## Ajouter des amis et envoyer des messages privés
+
+Les demandes d’amis et les messages privés sont synchronisés en direct avec Firestore entre comptes NovaCord. Pour les activer :
+
+1. Active Firebase Authentication (e-mail/mot de passe) et crée la base Firestore par défaut dans le même projet que `VITE_FIREBASE_PROJECT_ID`.
+2. Depuis la racine, sélectionne ce projet avec `firebase use --add`, puis déploie les règles avec `firebase deploy --only firestore:rules` (ou `firebase deploy --only firestore:rules,functions`).
+3. Chaque personne doit créer un compte NovaCord et vérifier son adresse e-mail. Dans **Amis → Ajouter un ami**, recherche son nom d’utilisateur (préfixe accepté) ou son identifiant public à 18 chiffres. Elle accepte ensuite la demande dans **Demandes reçues**.
+4. Clique sur **Message** à côté d’un ami pour ouvrir le DM. Les nouveaux messages apparaissent automatiquement chez les deux personnes; les conversations affichent leurs 100 messages les plus récents et acceptent des messages texte de 2 000 caractères maximum.
+
+Les profils publiés dans Firestore ne contiennent pas l’adresse e-mail. Les règles Firestore autorisent seulement les participants à lire leurs demandes, leurs contacts et leurs messages; elles doivent être déployées pour que la fonctionnalité soit accessible. Les anciens contacts fictifs stockés uniquement dans le navigateur ne sont pas migrés. Les paramètres de confidentialité, notifications et serveurs restent locaux; les filtres et blocages ne s’appliquent pas encore aux messages en ligne.
+
+L’application affiche une erreur si Firestore n’est pas créé, si les règles ne sont pas déployées ou si l’accès au service est refusé.
 
 ## Paiements Nitro avec Stripe et Cloudflare
 

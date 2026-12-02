@@ -1,0 +1,346 @@
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  updateDoc,
+  where,
+  writeBatch,
+  type DocumentData,
+  type Unsubscribe,
+} from 'firebase/firestore'
+import type { LocalAccount } from './localAuth'
+import { getFirebaseFirestore } from './firebaseAuth'
+
+export type FriendContact = {
+  id: string
+  name: string
+  handle: string
+  color: string
+}
+
+export type FriendRequest = {
+  id: string
+  fromUid: string
+  toUid: string
+  fromName: string
+  fromHandle: string
+  status: 'pending' | 'accepted' | 'declined'
+}
+
+export type FirebaseUserSearchResult = {
+  id: string
+  name: string
+  handle: string
+  publicId: string
+}
+
+export type DirectMessage = {
+  id: string
+  text: string
+  author: string
+  time: string
+}
+
+function mapFriend(id: string, value: DocumentData): FriendContact {
+  if (
+    typeof value.name !== 'string'
+    || typeof value.handle !== 'string'
+    || typeof value.color !== 'string'
+  ) {
+    throw new Error('Un profil ami enregistré dans Firestore est invalide.')
+  }
+  return { id, name: value.name, handle: value.handle, color: value.color }
+}
+
+function mapFriendRequest(id: string, value: DocumentData): FriendRequest {
+  if (
+    typeof value.fromUid !== 'string'
+    || typeof value.toUid !== 'string'
+    || typeof value.fromName !== 'string'
+    || typeof value.fromHandle !== 'string'
+    || (value.status !== 'pending' && value.status !== 'accepted' && value.status !== 'declined')
+  ) {
+    throw new Error('Une demande d’ami enregistrée dans Firestore est invalide.')
+  }
+  return {
+    id,
+    fromUid: value.fromUid,
+    toUid: value.toUid,
+    fromName: value.fromName,
+    fromHandle: value.fromHandle,
+    status: value.status,
+  }
+}
+
+function colorForUid(uid: string): string {
+  const colors = ['#806cff', '#e65f9c', '#33a88a', '#db9a32']
+  let hash = 0
+  for (const character of uid) hash = (hash * 31 + character.charCodeAt(0)) >>> 0
+  return colors[hash % colors.length]
+}
+
+export function directConversationId(firstUid: string, secondUid: string): string {
+  return [firstUid, secondUid].sort().join('__')
+}
+
+export async function ensureFirebasePublicProfile(uid: string, account: LocalAccount): Promise<void> {
+  const db = getFirebaseFirestore()
+  const profileRef = doc(db, 'users', uid)
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(profileRef)
+    if (snapshot.exists()) return
+    transaction.set(profileRef, {
+      username: account.username,
+      usernameLower: account.username.toLowerCase(),
+      nickname: account.nickname,
+      publicId: account.publicId ?? '',
+      createdAt: account.createdAt,
+    })
+  })
+}
+
+export async function searchFirebaseUsers(searchInput: string, currentUid: string): Promise<FirebaseUserSearchResult[]> {
+  const searchTerm = searchInput.trim().replace(/^@/, '').toLowerCase()
+  if (searchTerm.length < 2) throw new Error('Saisis au moins deux caractères ou un identifiant public complet.')
+
+  const db = getFirebaseFirestore()
+  const users = collection(db, 'users')
+  const snapshots = /^\d{18}$/.test(searchTerm)
+    ? [await getDocs(query(users, where('publicId', '==', searchTerm), limit(8)))]
+    : [await getDocs(query(
+        users,
+        where('usernameLower', '>=', searchTerm),
+        where('usernameLower', '<=', `${searchTerm}\uf8ff`),
+        limit(8),
+      ))]
+
+  const matches = snapshots.flatMap((snapshot) => snapshot.docs)
+    .filter((user) => user.id !== currentUid)
+    .map((user) => {
+      const profile = user.data()
+      if (
+        typeof profile.nickname !== 'string'
+        || typeof profile.username !== 'string'
+        || typeof profile.publicId !== 'string'
+      ) {
+        throw new Error('Un profil utilisateur trouvé dans Firestore est invalide.')
+      }
+      return { id: user.id, name: profile.nickname, handle: profile.username, publicId: profile.publicId }
+    })
+  return matches
+}
+
+export function subscribeFirebaseFriends(
+  uid: string,
+  onFriends: (friends: FriendContact[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  return onSnapshot(collection(getFirebaseFirestore(), 'users', uid, 'friends'), (snapshot) => {
+    try {
+      onFriends(snapshot.docs.map((friend) => mapFriend(friend.id, friend.data())))
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error('Impossible de lire la liste des amis.'))
+    }
+  }, onError)
+}
+
+export function subscribeFirebaseFriendRequests(
+  uid: string,
+  onRequests: (requests: FriendRequest[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  return onSnapshot(query(collection(getFirebaseFirestore(), 'friendRequests'), where('toUid', '==', uid)), (snapshot) => {
+    try {
+      onRequests(snapshot.docs
+        .filter((request) => request.data().status === 'pending')
+        .map((request) => mapFriendRequest(request.id, request.data())))
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error('Impossible de lire les demandes d’amis.'))
+    }
+  }, onError)
+}
+
+export async function sendFirebaseFriendRequest(
+  account: LocalAccount,
+  target: FirebaseUserSearchResult,
+): Promise<void> {
+  const uid = account.authUid ?? account.id
+  if (uid === target.id) throw new Error('Tu ne peux pas t’ajouter toi-même.')
+  const db = getFirebaseFirestore()
+  const targetFriendRef = doc(db, 'users', uid, 'friends', target.id)
+  if ((await getDoc(targetFriendRef)).exists()) throw new Error('Cette personne est déjà dans tes amis.')
+  const [outgoingRequests, incomingRequests] = await Promise.all([
+    getDocs(query(collection(db, 'friendRequests'), where('fromUid', '==', uid))),
+    getDocs(query(collection(db, 'friendRequests'), where('toUid', '==', uid))),
+  ])
+  if (outgoingRequests.docs.some((request) => {
+    const data = request.data()
+    return data.toUid === target.id && data.status === 'pending'
+  })) throw new Error('Une demande est déjà en attente pour cette personne.')
+  if (incomingRequests.docs.some((request) => {
+    const data = request.data()
+    return data.fromUid === target.id && data.status === 'pending'
+  })) throw new Error('Cette personne t’a déjà envoyé une demande. Accepte-la depuis ta liste d’amis.')
+  await addDoc(collection(db, 'friendRequests'), {
+    fromUid: uid,
+    toUid: target.id,
+    fromName: account.nickname,
+    fromHandle: account.username,
+    status: 'pending',
+    createdAt: serverTimestamp(),
+  })
+}
+
+export async function acceptFirebaseFriendRequest(uid: string, requestId: string): Promise<void> {
+  const db = getFirebaseFirestore()
+  const requestRef = doc(db, 'friendRequests', requestId)
+  await runTransaction(db, async (transaction) => {
+    const requestSnapshot = await transaction.get(requestRef)
+    if (!requestSnapshot.exists()) throw new Error('Cette demande d’ami n’existe plus.')
+    const request = mapFriendRequest(requestSnapshot.id, requestSnapshot.data())
+    if (request.toUid !== uid || request.status !== 'pending') {
+      throw new Error('Cette demande d’ami ne peut plus être acceptée.')
+    }
+    const senderProfileRef = doc(db, 'users', request.fromUid)
+    const receiverProfileRef = doc(db, 'users', uid)
+    const conversationRef = doc(db, 'conversations', directConversationId(request.fromUid, uid))
+    const senderFriendRef = doc(db, 'users', uid, 'friends', request.fromUid)
+    const receiverFriendRef = doc(db, 'users', request.fromUid, 'friends', uid)
+    const [senderProfile, receiverProfile, conversation, senderFriend, receiverFriend] = await Promise.all([
+      transaction.get(senderProfileRef),
+      transaction.get(receiverProfileRef),
+      transaction.get(conversationRef),
+      transaction.get(senderFriendRef),
+      transaction.get(receiverFriendRef),
+    ])
+    if (!senderProfile.exists() || !receiverProfile.exists()) {
+      throw new Error('Le profil de l’un des comptes est introuvable.')
+    }
+    if (senderFriend.exists() || receiverFriend.exists()) throw new Error('Cette personne est déjà dans tes amis.')
+    const sender = senderProfile.data()
+    const receiver = receiverProfile.data()
+    if (typeof sender.username !== 'string' || typeof receiver.username !== 'string') {
+      throw new Error('Les profils de ces comptes sont incomplets.')
+    }
+
+    transaction.update(requestRef, { status: 'accepted' })
+    transaction.set(senderFriendRef, {
+      name: request.fromName,
+      handle: request.fromHandle,
+      color: colorForUid(request.fromUid),
+      requestId,
+      createdAt: serverTimestamp(),
+    })
+    transaction.set(receiverFriendRef, {
+      name: typeof receiver.nickname === 'string' ? receiver.nickname : receiver.username,
+      handle: receiver.username,
+      color: colorForUid(uid),
+      requestId,
+      createdAt: serverTimestamp(),
+    })
+    if (!conversation.exists()) {
+      transaction.set(conversationRef, {
+        members: [request.fromUid, uid].sort(),
+        createdAt: serverTimestamp(),
+      })
+    }
+  })
+}
+
+export async function declineFirebaseFriendRequest(uid: string, requestId: string): Promise<void> {
+  const requestRef = doc(getFirebaseFirestore(), 'friendRequests', requestId)
+  const requestSnapshot = await getDoc(requestRef)
+  if (!requestSnapshot.exists()) throw new Error('Cette demande d’ami n’existe plus.')
+  const request = mapFriendRequest(requestSnapshot.id, requestSnapshot.data())
+  if (request.toUid !== uid || request.status !== 'pending') {
+    throw new Error('Cette demande d’ami ne peut plus être refusée.')
+  }
+  await updateDoc(requestRef, { status: 'declined' })
+}
+
+export async function removeFirebaseFriend(uid: string, friendUid: string): Promise<void> {
+  const db = getFirebaseFirestore()
+  const batch = writeBatch(db)
+  batch.delete(doc(db, 'users', uid, 'friends', friendUid))
+  batch.delete(doc(db, 'users', friendUid, 'friends', uid))
+  await batch.commit()
+}
+
+export function subscribeFirebaseDirectMessages(
+  uid: string,
+  friendUid: string,
+  onMessages: (messages: DirectMessage[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  const db = getFirebaseFirestore()
+  const conversationRef = doc(db, 'conversations', directConversationId(uid, friendUid))
+  let unsubscribeMessages: Unsubscribe | undefined
+  let didSubscribeToMessages = false
+  const unsubscribeConversation = onSnapshot(conversationRef, (conversation) => {
+    if (!conversation.exists()) {
+      onMessages([])
+      return
+    }
+    if (didSubscribeToMessages) return
+    didSubscribeToMessages = true
+    unsubscribeMessages = onSnapshot(query(
+      collection(conversationRef, 'messages'),
+      orderBy('sentAt', 'desc'),
+      limit(100),
+    ), (snapshot) => {
+      try {
+        onMessages(snapshot.docs.map((message) => {
+          const data = message.data()
+          if (typeof data.text !== 'string' || typeof data.author !== 'string') {
+            throw new Error('Un message reçu dans Firestore est invalide.')
+          }
+          const sentAt = data.sentAt?.toDate?.()
+          return {
+            id: message.id,
+            text: data.text,
+            author: data.author,
+            time: sentAt instanceof Date
+              ? sentAt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+              : '…',
+          }
+        }).reverse())
+      } catch (error) {
+        onError(error instanceof Error ? error : new Error('Impossible de lire les messages privés.'))
+      }
+    }, onError)
+  }, onError)
+  return () => {
+    unsubscribeConversation()
+    unsubscribeMessages?.()
+  }
+}
+
+export async function sendFirebaseDirectMessage(
+  uid: string,
+  friendUid: string,
+  author: string,
+  textInput: string,
+): Promise<void> {
+  const text = textInput.trim()
+  if (!text || text.length > 2000) throw new Error('Un message doit contenir entre 1 et 2 000 caractères.')
+  const db = getFirebaseFirestore()
+  const conversationRef = doc(db, 'conversations', directConversationId(uid, friendUid))
+  const conversation = await getDoc(conversationRef)
+  if (!conversation.exists() || !conversation.data().members?.includes(uid)) {
+    throw new Error('Cette conversation n’est pas disponible. Vérifie que cette personne est toujours dans tes amis.')
+  }
+  await addDoc(collection(conversationRef, 'messages'), {
+    senderUid: uid,
+    author: author.slice(0, 32),
+    text,
+    sentAt: serverTimestamp(),
+  })
+}

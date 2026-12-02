@@ -17,11 +17,26 @@ import {
   type FirebaseAccountStatus,
   type FirebaseAuthSnapshot,
 } from './firebaseAuth'
+import {
+  acceptFirebaseFriendRequest,
+  declineFirebaseFriendRequest,
+  removeFirebaseFriend,
+  searchFirebaseUsers,
+  sendFirebaseDirectMessage,
+  sendFirebaseFriendRequest,
+  subscribeFirebaseDirectMessages,
+  subscribeFirebaseFriendRequests,
+  subscribeFirebaseFriends,
+  type DirectMessage,
+  type FirebaseUserSearchResult,
+  type FriendContact,
+  type FriendRequest,
+} from './socialMessaging'
 import { fetchNitroSubscription, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
 import type { LocalAccount } from './localAuth'
 import './App.css'
 
-type View = 'friends' | 'home' | 'settings' | 'serverSettings' | 'voice'
+type View = 'friends' | 'dm' | 'home' | 'settings' | 'serverSettings' | 'voice'
 type CommunityTemplate = 'custom' | 'gaming' | 'friends' | 'study' | 'school'
 type ProfileAppearance = { avatar: string; bannerImage: string; bannerColor: string; nameColor: string; gamingCardColor: string; avatarFrame: 'none' | 'violet' | 'gold' }
 type Channel = { id: string; name: string; type: 'text' | 'voice' }
@@ -30,7 +45,7 @@ type Role = { id: string; name: string; color: string; icon?: string; permission
 type Community = { id: string; name: string; color: string; channels: Channel[]; roles: Role[] }
 type ChatMessage = { id: string; text: string; author: string; time: string; attachment?: { name: string; type: string; size: number; url: string } }
 type ScheduledMessage = { id: string; channelId: string; text: string; sendAt: number }
-type Friend = { id: string; name: string; handle: string; color: string }
+type Friend = FriendContact
 type BannedMember = Friend & { reason: string; bannedAt: string }
 type ModerationAction = { id: string; action: 'warning' | 'ban' | 'unban'; memberId: string; memberName: string; handle: string; reason: string; createdAt: string }
 type BadgeId = 'tenure' | 'booster' | 'nitro' | 'exclusive' | 'mutual' | 'bot' | 'partner' | 'event' | 'reactive' | 'eco' | 'verified' | 'moderator' | 'owner'
@@ -297,25 +312,6 @@ function readCommunities(key: string): Community[] {
   }
 }
 
-function readFriends(key: string): Friend[] {
-  const saved = localStorage.getItem(key)
-  if (!saved) return []
-  try {
-    const parsed: unknown = JSON.parse(saved)
-    if (!Array.isArray(parsed)) throw new Error('La liste des amis enregistrée est invalide.')
-    return parsed.filter((item): item is Friend => (
-      typeof item === 'object' && item !== null &&
-      'id' in item && typeof item.id === 'string' &&
-      'name' in item && typeof item.name === 'string' &&
-      'handle' in item && typeof item.handle === 'string' &&
-      'color' in item && typeof item.color === 'string'
-    ))
-  } catch (error) {
-    console.error('Impossible de lire la liste des amis.', error)
-    return []
-  }
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -425,7 +421,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [showCommunityMenu, setShowCommunityMenu] = useState(false)
   const communityTitleRef = useRef<HTMLDivElement>(null)
   const [communities, setCommunities] = useState<Community[]>(() => readCommunities(userStorageKey(authUser.id, 'communities')))
-  const [friends, setFriends] = useState<Friend[]>(() => readFriends(userStorageKey(authUser.id, 'friends')))
+  const [friends, setFriends] = useState<Friend[]>([])
+  const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([])
+  const [socialError, setSocialError] = useState('')
+  const [activeDmFriend, setActiveDmFriend] = useState<Friend | null>(null)
+  const [directMessages, setDirectMessages] = useState<DirectMessage[]>([])
+  const [dmDraft, setDmDraft] = useState('')
+  const [dmError, setDmError] = useState('')
   const [bannedMembers, setBannedMembers] = useState<BannedMember[]>(() => readStoredRecords(userStorageKey(authUser.id, 'banned-members'), isBannedMember))
   const [moderationLog, setModerationLog] = useState<ModerationAction[]>(() => readStoredRecords(userStorageKey(authUser.id, 'moderation-log'), isModerationAction))
   const [isStaffPanelOpen, setIsStaffPanelOpen] = useState(false)
@@ -439,6 +441,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [nitroBillingNotice, setNitroBillingNotice] = useState('')
   const [nitroBillingAction, setNitroBillingAction] = useState<NitroPlan | 'portal' | null>(null)
   const profileId = authUser.id
+  const firebaseUid = authUser.authUid ?? authUser.id
   const publicProfileId = authUser.publicId ?? ''
   const profileCreatedAt = authUser.createdAt
   const [ownerId] = useState(() => authUser.username.toLowerCase() === 'kaitodevall'
@@ -470,6 +473,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [storageError, setStorageError] = useState('')
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const [friendName, setFriendName] = useState('')
+  const [friendSearchResults, setFriendSearchResults] = useState<FirebaseUserSearchResult[]>([])
+  const [friendSearchNotice, setFriendSearchNotice] = useState('')
+  const [friendSearchLoading, setFriendSearchLoading] = useState(false)
+  const [friendRequestSentIds, setFriendRequestSentIds] = useState<string[]>([])
+  const [friendActionPendingId, setFriendActionPendingId] = useState('')
   const [friendFilter, setFriendFilter] = useState('')
   const [showProfile, setShowProfile] = useState(false)
   const [profileIdCopyStatus, setProfileIdCopyStatus] = useState('')
@@ -586,6 +594,35 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   if (nitroPlan && boostedServerIds.length > 0) earnedBadges.add('booster')
 
   useEffect(() => {
+    let active = true
+    const handleError = (error: Error) => {
+      console.error('Impossible de synchroniser les amis avec Firestore.', error)
+      if (active) setSocialError(error.message)
+    }
+    const unsubscribeFriends = subscribeFirebaseFriends(firebaseUid, (nextFriends) => {
+      if (!active) return
+      setFriends(nextFriends)
+    }, handleError)
+    const unsubscribeRequests = subscribeFirebaseFriendRequests(firebaseUid, (requests) => {
+      if (!active) return
+      setFriendRequests(requests)
+    }, handleError)
+    return () => {
+      active = false
+      unsubscribeFriends()
+      unsubscribeRequests()
+    }
+  }, [firebaseUid])
+
+  useEffect(() => {
+    if (view !== 'dm' || !activeDmFriend) return
+    return subscribeFirebaseDirectMessages(firebaseUid, activeDmFriend.id, setDirectMessages, (error) => {
+      console.error('Impossible de synchroniser les messages privés.', error)
+      setDmError(error.message)
+    })
+  }, [activeDmFriend, firebaseUid, view])
+
+  useEffect(() => {
     if (!showCommunityMenu) return
     const closeOnOutsideClick = (event: PointerEvent) => {
       if (event.target instanceof Node && !communityTitleRef.current?.contains(event.target)) {
@@ -653,15 +690,6 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       setStorageError('Impossible d’enregistrer vos serveurs dans ce navigateur.')
     }
   }, [authUser.id, communities])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(userStorageKey(authUser.id, 'friends'), JSON.stringify(friends))
-    } catch (error) {
-      console.error('Impossible d’enregistrer la liste des amis.', error)
-      setStorageError('Impossible d’enregistrer vos amis dans ce navigateur.')
-    }
-  }, [authUser.id, friends])
 
   useEffect(() => {
     try {
@@ -798,20 +826,88 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setDialog('community')
   }
 
-  const addFriend = () => {
-    const handle = friendName.trim().replace(/^@/, '')
-    if (!handle) return
-    if (bannedMembers.some((member) => member.handle.toLowerCase() === handle.toLowerCase())) return
-    if (friends.some((friend) => friend.handle.toLowerCase() === handle.toLowerCase())) return
-    const friend: Friend = {
-      id: crypto.randomUUID(),
-      name: handle,
-      handle,
-      color: ['#806cff', '#e65f9c', '#33a88a', '#db9a32'][friends.length % 4],
+  const searchForFriend = async () => {
+    setFriendSearchLoading(true)
+    setFriendSearchNotice('')
+    setFriendSearchResults([])
+    try {
+      const results = await searchFirebaseUsers(friendName, firebaseUid)
+      setFriendSearchResults(results)
+      if (!results.length) setFriendSearchNotice('Aucun compte trouvé. Essaie son identifiant public à 18 chiffres.')
+    } catch (error) {
+      setFriendSearchNotice(error instanceof Error ? error.message : 'La recherche de comptes a échoué.')
+    } finally {
+      setFriendSearchLoading(false)
     }
-    setFriends((current) => [...current, friend])
-    setFriendName('')
-    setDialog(null)
+  }
+
+  const requestFriendship = async (target: FirebaseUserSearchResult) => {
+    setFriendActionPendingId(target.id)
+    setFriendSearchNotice('')
+    try {
+      await sendFirebaseFriendRequest(authUser, target)
+      setFriendRequestSentIds((current) => [...current, target.id])
+      setFriendSearchNotice(`Demande envoyée à @${target.handle}.`)
+    } catch (error) {
+      setFriendSearchNotice(error instanceof Error ? error.message : 'Impossible d’envoyer la demande d’ami.')
+    } finally {
+      setFriendActionPendingId('')
+    }
+  }
+
+  const acceptFriendship = async (request: FriendRequest) => {
+    setFriendActionPendingId(request.id)
+    setSocialError('')
+    try {
+      await acceptFirebaseFriendRequest(firebaseUid, request.id)
+    } catch (error) {
+      setSocialError(error instanceof Error ? error.message : 'Impossible d’accepter cette demande.')
+    } finally {
+      setFriendActionPendingId('')
+    }
+  }
+
+  const declineFriendship = async (request: FriendRequest) => {
+    setFriendActionPendingId(request.id)
+    setSocialError('')
+    try {
+      await declineFirebaseFriendRequest(firebaseUid, request.id)
+    } catch (error) {
+      setSocialError(error instanceof Error ? error.message : 'Impossible de refuser cette demande.')
+    } finally {
+      setFriendActionPendingId('')
+    }
+  }
+
+  const removeFriend = async (friendId: string) => {
+    setSocialError('')
+    try {
+      await removeFirebaseFriend(firebaseUid, friendId)
+    } catch (error) {
+      setSocialError(error instanceof Error ? error.message : 'Impossible de retirer cet ami.')
+    }
+  }
+
+  const openDirectMessage = (friend: Friend) => {
+    setActiveDmFriend(friend)
+    setDirectMessages([])
+    setDmDraft('')
+    setDmError('')
+    setView('dm')
+    setMobileSidebarOpen(false)
+  }
+
+  const sendDirectMessage = async () => {
+    if (!activeDmFriend) return
+    const text = dmDraft.trim()
+    if (!text) return
+    setDmError('')
+    try {
+      await sendFirebaseDirectMessage(firebaseUid, activeDmFriend.id, profile.name, text)
+      setDmDraft('')
+    } catch (error) {
+      setDmError(error instanceof Error ? error.message : 'Impossible d’envoyer ce message.')
+    }
   }
 
   const recordModerationAction = (action: ModerationAction['action'], member: Friend, reason: string) => {
@@ -929,7 +1025,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   return (
     <main className={`app${nitroPlan ? ' nitro-animated-nickname' : ''}${nitroPlan === 'perqui' ? ' perqui-custom-cursor' : ''}`}>
       <nav className="community-rail" aria-label="Communautés">
-        <button className={`brand-mark ${view === 'friends' ? 'active' : ''}`} aria-label="Accueil" title="Amis" onClick={() => { setView('friends'); setMobileSidebarOpen(false) }}>
+        <button className={`brand-mark ${view === 'friends' || view === 'dm' ? 'active' : ''}`} aria-label="Accueil" title="Amis" onClick={() => { setView('friends'); setMobileSidebarOpen(false) }}>
           <span className="brand-glyph">N</span>
         </button>
         <button className="mobile-menu-button" aria-label="Afficher les salons" onClick={() => setMobileSidebarOpen((open) => !open)}><Menu size={18} /></button>
@@ -952,10 +1048,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         <div className="community-title-container" ref={communityTitleRef}>
           <button
             className="community-title"
-            aria-haspopup={view !== 'friends' && activeCommunity ? 'menu' : undefined}
-            aria-expanded={view !== 'friends' && activeCommunity ? showCommunityMenu : undefined}
+            aria-haspopup={view !== 'friends' && view !== 'dm' && activeCommunity ? 'menu' : undefined}
+            aria-expanded={view !== 'friends' && view !== 'dm' && activeCommunity ? showCommunityMenu : undefined}
             onClick={() => {
-              if (view === 'friends' || !activeCommunity) {
+              if (view === 'friends' || view === 'dm' || !activeCommunity) {
                 setView('friends')
                 setShowCommunityMenu(false)
               } else {
@@ -964,11 +1060,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               setMobileSidebarOpen(false)
             }}
           >
-            {view !== 'friends' && activeCommunity && <span className="community-status-dot" />}
-            <span>{view === 'friends' ? 'Accueil' : activeCommunity?.name ?? 'Aucun serveur'}</span>
+            {view !== 'friends' && view !== 'dm' && activeCommunity && <span className="community-status-dot" />}
+            <span>{view === 'dm' ? activeDmFriend?.name ?? 'Messages' : view === 'friends' ? 'Accueil' : activeCommunity?.name ?? 'Aucun serveur'}</span>
             <ChevronDown size={16} />
           </button>
-          {showCommunityMenu && activeCommunity && view !== 'friends' && (
+          {showCommunityMenu && activeCommunity && view !== 'friends' && view !== 'dm' && (
             <div className="community-menu" role="menu" aria-label={`Actions pour ${activeCommunity.name}`}>
               <button role="menuitem" onClick={() => { setView('serverSettings'); setShowCommunityMenu(false) }}>
                 <Settings size={15} /> Paramètres du serveur
@@ -989,12 +1085,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         </div>
 
         <div className="sidebar-scroll">
-          {view === 'friends' ? (
+          {view === 'friends' || view === 'dm' ? (
             <div className="home-sidebar">
-              <button className="home-sidebar-active"><Users size={16} /> Amis</button>
+              <button className={view === 'friends' ? 'home-sidebar-active' : ''} onClick={() => setView('friends')}><Users size={16} /> Amis</button>
               <div className="friend-sidebar-heading">AMIS <button aria-label="Ajouter un ami" onClick={() => { setFriendName(''); setDialog('friend') }}><Plus size={14} /></button></div>
               {friends.length === 0 ? <p className="friend-sidebar-empty">Votre liste d’amis est vide.</p> : friends.map((friend) => (
-                <div className="friend-sidebar-row" key={friend.id}><span style={{ background: friend.color }}>{friend.name.slice(0, 2).toUpperCase()}</span><div><b>{friend.name}</b><small>@{friend.handle}</small></div></div>
+                <button className={`friend-sidebar-row ${activeDmFriend?.id === friend.id && view === 'dm' ? 'active' : ''}`} key={friend.id} onClick={() => openDirectMessage(friend)}><span style={{ background: friend.color }}>{friend.name.slice(0, 2).toUpperCase()}</span><div><b>{friend.name}</b><small>@{friend.handle}</small></div><MessageCircle size={13} /></button>
               ))}
             </div>
           ) : activeCommunity ? (
@@ -1126,16 +1222,31 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       {mobileSidebarOpen && <button className="mobile-sidebar-scrim" aria-label="Fermer les salons" onClick={() => setMobileSidebarOpen(false)} />}
 
       <section className="workspace">
+        {socialError && <p className="social-error" role="alert">{socialError}</p>}
         {view === 'friends' ? (
           <FriendsView
             friends={visibleFriends}
+            incomingRequests={friendRequests}
             totalFriends={friends.length}
             filter={friendFilter}
             onFilterChange={setFriendFilter}
-            onAdd={() => { setFriendName(''); setDialog('friend') }}
-            onRemove={(friendId) => setFriends((current) => current.filter((friend) => friend.id !== friendId))}
+            onAdd={() => { setFriendName(''); setFriendSearchResults([]); setFriendSearchNotice(''); setDialog('friend') }}
+            onRemove={(friendId) => void removeFriend(friendId)}
+            onMessage={openDirectMessage}
+            onAccept={(request) => void acceptFriendship(request)}
+            onDecline={(request) => void declineFriendship(request)}
+            pendingActionId={friendActionPendingId}
             showStaffButton={hasStaffAccess}
             onOpenStaff={() => setIsStaffPanelOpen(true)}
+          />
+        ) : view === 'dm' && activeDmFriend ? (
+          <DirectMessageView
+            friend={activeDmFriend}
+            messages={directMessages}
+            draft={dmDraft}
+            error={dmError}
+            onDraftChange={setDmDraft}
+            onSend={() => void sendDirectMessage()}
           />
         ) : view === 'settings' ? (
           <SettingsView
@@ -1370,16 +1481,27 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               )}
             </div>
           ) : dialog === 'friend' ? (
-            <form className="create-dialog friend-dialog" onSubmit={(event) => { event.preventDefault(); addFriend() }}>
+            <form className="create-dialog friend-dialog" onSubmit={(event) => { event.preventDefault(); void searchForFriend() }}>
               <button type="button" className="dialog-close" aria-label="Fermer" onClick={() => setDialog(null)}><X size={17} /></button>
               <small>VOTRE CARNET D’AMIS</small>
               <h2>Ajouter un ami</h2>
-              <p>Enregistrez un nom d’utilisateur dans votre liste d’amis sur cet appareil.</p>
-              <label><span>Nom d’utilisateur</span><input autoFocus value={friendName} maxLength={32} onChange={(event) => setFriendName(event.target.value)} placeholder="ex. alex_42" required /></label>
-              {friends.some((friend) => friend.handle.toLowerCase() === friendName.trim().replace(/^@/, '').toLowerCase()) && <p className="invite-notice">Cet ami est déjà dans votre liste.</p>}
-              {bannedMembers.some((member) => member.handle.toLowerCase() === friendName.trim().replace(/^@/, '').toLowerCase()) && <p className="invite-notice">Ce nom d’utilisateur est banni dans cette simulation locale.</p>}
-              <button className="dialog-submit" type="submit" disabled={!friendName.trim() || friends.some((friend) => friend.handle.toLowerCase() === friendName.trim().replace(/^@/, '').toLowerCase()) || bannedMembers.some((member) => member.handle.toLowerCase() === friendName.trim().replace(/^@/, '').toLowerCase())}>Ajouter à mes amis</button>
-              <p className="friend-local-note">La recherche et les demandes d’amis entre comptes seront disponibles avec le backend.</p>
+              <p>Recherche son nom d’utilisateur ou colle son identifiant public à 18 chiffres pour lui envoyer une demande.</p>
+              <label><span>Nom d’utilisateur ou identifiant public</span><input autoFocus value={friendName} maxLength={32} onChange={(event) => { setFriendName(event.target.value); setFriendSearchResults([]); setFriendSearchNotice('') }} placeholder="ex. alex_42 ou 123456789012345678" required /></label>
+              <button className="dialog-submit" type="submit" disabled={!friendName.trim() || friendSearchLoading}>{friendSearchLoading ? 'Recherche…' : 'Rechercher'}</button>
+              {friendSearchNotice && <p className="friend-search-notice" role="status">{friendSearchNotice}</p>}
+              {friendSearchResults.map((result) => {
+                const isFriend = friends.some((friend) => friend.id === result.id)
+                const alreadyRequested = friendRequestSentIds.includes(result.id)
+                return (
+                  <div className="friend-search-result" key={result.id}>
+                    <span className="friend-card-avatar" style={{ backgroundColor: '#806cff' }}>{result.name.slice(0, 2).toUpperCase()}</span>
+                    <span><strong>{result.name}</strong><small>@{result.handle} · {result.publicId}</small></span>
+                    <button type="button" disabled={isFriend || alreadyRequested || friendActionPendingId === result.id} onClick={() => void requestFriendship(result)}>
+                      {isFriend ? 'Déjà ami' : alreadyRequested ? 'Envoyée' : friendActionPendingId === result.id ? 'Envoi…' : 'Ajouter'}
+                    </button>
+                  </div>
+                )
+              })}
             </form>
           ) : (
             <form className="create-dialog" onSubmit={(event) => { event.preventDefault(); createChannel() }}>
@@ -1410,20 +1532,30 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
 function FriendsView({
   friends,
+  incomingRequests,
   totalFriends,
   filter,
   onFilterChange,
   onAdd,
   onRemove,
+  onMessage,
+  onAccept,
+  onDecline,
+  pendingActionId,
   showStaffButton,
   onOpenStaff,
 }: {
   friends: Friend[]
+  incomingRequests: FriendRequest[]
   totalFriends: number
   filter: string
   onFilterChange: (value: string) => void
   onAdd: () => void
   onRemove: (friendId: string) => void
+  onMessage: (friend: Friend) => void
+  onAccept: (request: FriendRequest) => void
+  onDecline: (request: FriendRequest) => void
+  pendingActionId: string
   showStaffButton: boolean
   onOpenStaff: () => void
 }) {
@@ -1440,6 +1572,21 @@ function FriendsView({
         <div className="friends-title-row"><div><small>VOTRE CERCLE</small><h1>Amis</h1></div>
           <label className="friends-search"><Search size={15} /><input value={filter} onChange={(event) => onFilterChange(event.target.value)} placeholder="Rechercher un ami" />{filter && <button aria-label="Effacer la recherche" onClick={() => onFilterChange('')}><X size={13} /></button>}</label>
         </div>
+        {incomingRequests.length > 0 && (
+          <section className="friends-list-card friend-requests-card">
+            <header><h2>Demandes reçues</h2><span>{incomingRequests.length}</span></header>
+            <div className="friends-rows">
+              {incomingRequests.map((request) => (
+                <article className="friend-card-row" key={request.id}>
+                  <div className="friend-card-avatar" style={{ backgroundColor: '#806cff' }}>{request.fromName.slice(0, 2).toUpperCase()}<span /></div>
+                  <div className="friend-card-identity"><strong>{request.fromName}</strong><small>@{request.fromHandle}</small></div>
+                  <button className="accept-friend-button" disabled={pendingActionId === request.id} onClick={() => onAccept(request)}>{pendingActionId === request.id ? '…' : 'Accepter'}</button>
+                  <button className="remove-friend-button" title="Refuser la demande" aria-label={`Refuser la demande de ${request.fromName}`} disabled={pendingActionId === request.id} onClick={() => onDecline(request)}><X size={15} /></button>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
         <section className="friends-list-card">
           <header><h2>Tous les amis</h2><span>{totalFriends}</span></header>
           {friends.length === 0 ? (
@@ -1454,14 +1601,72 @@ function FriendsView({
               {friends.map((friend) => (
                 <article className="friend-card-row" key={friend.id}>
                   <div className="friend-card-avatar" style={{ backgroundColor: friend.color }}>{friend.name.slice(0, 2).toUpperCase()}<span /></div>
-                  <div className="friend-card-identity"><strong>{friend.name}</strong><small>@{friend.handle} · Contact local</small></div>
+                  <div className="friend-card-identity"><strong>{friend.name}</strong><small>@{friend.handle}</small></div>
+                  <button className="accept-friend-button" onClick={() => onMessage(friend)}><MessageCircle size={13} /> Message</button>
                   <button className="remove-friend-button" title={`Retirer ${friend.name}`} aria-label={`Retirer ${friend.name}`} onClick={() => onRemove(friend.id)}><X size={15} /></button>
                 </article>
               ))}
             </div>
           )}
-          <p className="friends-local-note">Cette liste est enregistrée sur cet appareil. Les demandes d’amis entre comptes ne sont pas encore connectées à un serveur.</p>
         </section>
+      </div>
+    </div>
+  )
+}
+
+function DirectMessageView({
+  friend,
+  messages,
+  draft,
+  error,
+  onDraftChange,
+  onSend,
+}: {
+  friend: Friend
+  messages: DirectMessage[]
+  draft: string
+  error: string
+  onDraftChange: (value: string) => void
+  onSend: () => void
+}) {
+  const messageListRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    messageListRef.current?.scrollTo({ top: messageListRef.current.scrollHeight })
+  }, [messages])
+
+  return (
+    <div className="dm-page">
+      <header className="topbar">
+        <div className="channel-heading">
+          <MessageCircle size={18} />
+          <strong>{friend.name}</strong>
+          <span className="heading-divider" />
+          <small>@{friend.handle}</small>
+        </div>
+      </header>
+      <div className="dm-conversation">
+        <div className="dm-messages" ref={messageListRef} aria-live="polite">
+          <div className="dm-welcome">
+            <div className="friend-card-avatar" style={{ backgroundColor: friend.color }}>{friend.name.slice(0, 2).toUpperCase()}</div>
+            <h1>{friend.name}</h1>
+            <p>C’est le début de votre conversation privée.</p>
+          </div>
+          {messages.map((message) => (
+            <article className="message" key={message.id}>
+              <div className="avatar message-avatar" style={{ background: friend.color }}>{message.author.slice(0, 2).toUpperCase()}</div>
+              <div className="message-body">
+                <div className="message-meta"><strong>{message.author}</strong><time>{message.time}</time></div>
+                <p>{message.text}</p>
+              </div>
+            </article>
+          ))}
+        </div>
+        <form className="dm-composer" onSubmit={(event) => { event.preventDefault(); onSend() }}>
+          <input value={draft} maxLength={2000} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSend() } }} placeholder={`Écrire à ${friend.name}`} aria-label={`Message à ${friend.name}`} />
+          <button type="submit" disabled={!draft.trim()} aria-label="Envoyer le message"><Send size={16} /></button>
+        </form>
+        {error && <p className="dm-error" role="alert">{error}</p>}
       </div>
     </div>
   )

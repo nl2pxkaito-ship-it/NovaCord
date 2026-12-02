@@ -13,7 +13,9 @@ import {
   type User,
 } from 'firebase/auth'
 import { getFunctions, httpsCallable } from 'firebase/functions'
+import { getFirestore, type Firestore } from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
+import { ensureFirebasePublicProfile } from './socialMessaging'
 
 export type AccountStatusLevel = 'good' | 'limited' | 'very-limited' | 'at-risk' | 'suspended'
 export type AccountInfraction = {
@@ -172,6 +174,10 @@ function requireFirebaseAuth(): Auth {
   return firebaseAuth
 }
 
+export function getFirebaseFirestore(): Firestore {
+  return getFirestore(requireFirebaseAuth().app)
+}
+
 function isProfile(value: unknown): value is LocalAccount {
   if (typeof value !== 'object' || value === null) return false
   return 'id' in value && typeof value.id === 'string'
@@ -229,16 +235,21 @@ export async function generatePublicAccountId(uid: string): Promise<string> {
 
 async function accountForUser(user: User): Promise<LocalAccount> {
   const savedProfile = readFirebaseProfiles()[user.uid]
-  if (savedProfile?.publicId) return { ...savedProfile, email: user.email ?? savedProfile.email }
+  if (savedProfile?.publicId) {
+    const account = { ...savedProfile, authUid: user.uid, email: user.email ?? savedProfile.email }
+    await ensureFirebasePublicProfile(user.uid, account)
+    return account
+  }
 
   const email = user.email ?? ''
   const legacyProfile = readLegacyProfiles().find((profile) => profile.email.toLowerCase() === email.toLowerCase())
   const fallbackName = email.split('@')[0].replace(/[^a-zA-Z0-9._]/g, '').slice(0, 24) || 'novacord'
   const publicId = savedProfile?.publicId ?? legacyProfile?.publicId ?? await generatePublicAccountId(user.uid)
   const account: LocalAccount = legacyProfile
-    ? { ...legacyProfile, email, publicId }
+    ? { ...legacyProfile, authUid: user.uid, email, publicId }
     : {
         id: user.uid,
+        authUid: user.uid,
         publicId,
         email,
         username: fallbackName,
@@ -246,6 +257,7 @@ async function accountForUser(user: User): Promise<LocalAccount> {
         createdAt: user.metadata.creationTime ?? new Date().toISOString(),
       }
   saveFirebaseProfile(user.uid, account)
+  await ensureFirebasePublicProfile(user.uid, account)
   return account
 }
 
@@ -305,6 +317,7 @@ export async function registerFirebaseAccount(input: {
     const legacyProfile = readLegacyProfiles().find((profile) => profile.email.toLowerCase() === email)
     const account: LocalAccount = {
       id: legacyProfile?.id ?? credential.user.uid,
+      authUid: credential.user.uid,
       publicId: legacyProfile?.publicId ?? await generatePublicAccountId(credential.user.uid),
       email,
       username: legacyProfile?.username ?? username,

@@ -1,5 +1,6 @@
 export type LocalAccount = {
   id: string
+  authUid?: string
   publicId?: string
   email: string
   username: string
