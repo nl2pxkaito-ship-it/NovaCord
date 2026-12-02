@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
     "FIREBASE_PROJECT_ID": "novacord-f3906",
-    "APP_ORIGIN": "https://REMPLACE-MOI.vercel.app"
+    "APP_ORIGIN": "https://nova-cord-nine.vercel.app"
   },
   "d1_databases": [
     {
