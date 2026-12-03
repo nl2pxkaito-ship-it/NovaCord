@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { isCommunity, isCommunityChatMessage, isMessageAttachment } from './serverCommunities'
+import {
+  groupCommunityMembersByRole,
+  isCommunity,
+  isCommunityChatMessage,
+  isMessageAttachment,
+  type CommunityMember,
+  type CommunityRole,
+} from './serverCommunities'
 
 const validCommunity = {
   id: 'community-1',
@@ -33,6 +40,31 @@ describe('shared community response validation', () => {
       ...validCommunity,
       roles: [{ ...validCommunity.roles[0], permissions: ['manage-everything'] }],
     })).toBe(false)
+  })
+})
+
+describe('community member role groups', () => {
+  const members: CommunityMember[] = [
+    { uid: 'owner', displayName: 'Owner', username: 'owner', roleIds: [], joinedAt: '' },
+    { uid: 'admin', displayName: 'Admin', username: 'admin', roleIds: ['admin-role', 'moderator-role', 'everyone'], joinedAt: '' },
+    { uid: 'moderator', displayName: 'Moderator', username: 'moderator', roleIds: ['moderator-role', 'everyone'], joinedAt: '' },
+    { uid: 'member', displayName: 'Member', username: 'member', roleIds: ['everyone'], joinedAt: '' },
+  ]
+  const roles: CommunityRole[] = [
+    { id: 'admin-role', name: 'Administrateur', color: '#f0b232', permissions: ['manageRoles'] },
+    { id: 'moderator-role', name: 'Modérateur', color: '#806cff', permissions: ['viewChannels'] },
+    { id: 'everyone', name: '@everyone', color: '#aeb2bf', permissions: ['viewChannels'] },
+  ]
+
+  it('groups members once under their highest listed role and keeps the owner separate', () => {
+    const groups = groupCommunityMembersByRole(members, roles, 'owner')
+
+    expect(groups.map((group) => [group.name, group.members.map((member) => member.uid)])).toEqual([
+      ['Propriétaire', ['owner']],
+      ['Administrateur', ['admin']],
+      ['Modérateur', ['moderator']],
+      ['Membres', ['member']],
+    ])
   })
 })
 

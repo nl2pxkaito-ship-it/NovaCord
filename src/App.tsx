@@ -82,17 +82,18 @@ import {
 } from './socialMessaging'
 import { fetchNitroSubscription, hasNitroFeature, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
 import type { LocalAccount } from './localAuth'
-import type {
-  Community as SharedCommunity,
-  CommunityAuditLog,
-  CommunityBan,
-  CommunityChatMessage,
-  CommunityChannel,
-  CommunityInvite,
-  CommunityMember,
-  MessageAttachment,
-  CommunityPermission,
-  CommunityRole,
+import {
+  groupCommunityMembersByRole,
+  type Community as SharedCommunity,
+  type CommunityAuditLog,
+  type CommunityBan,
+  type CommunityChatMessage,
+  type CommunityChannel,
+  type CommunityInvite,
+  type CommunityMember,
+  type MessageAttachment,
+  type CommunityPermission,
+  type CommunityRole,
 } from './serverCommunities'
 import './App.css'
 
@@ -193,6 +194,220 @@ async function liveKitIdentityForUid(uid: string): Promise<string> {
 function messageTime(isoTime: string): string {
   const date = new Date(isoTime)
   return Number.isNaN(date.getTime()) ? '…' : date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+}
+
+function CommunityMemberGroups({
+  members,
+  roles,
+  profiles,
+  ownerUid,
+  communityColor,
+  currentUid,
+  currentAppearance,
+  currentName,
+  onSelect,
+}: {
+  members: CommunityMember[]
+  roles: Role[]
+  profiles: Record<string, FirebasePublicProfile>
+  ownerUid?: string
+  communityColor: string
+  currentUid: string
+  currentAppearance: ProfileAppearance
+  currentName: string
+  onSelect: (uid: string) => void
+}) {
+  const groups = groupCommunityMembersByRole(members, roles, ownerUid)
+  if (!groups.length) return <p className="server-member-empty">Aucun membre à afficher.</p>
+
+  return (
+    <div className="server-member-groups">
+      {groups.map((group) => (
+        <section className="server-member-group" key={group.id}>
+          <h3><span style={{ backgroundColor: group.color }} />{group.name} — {group.members.length}</h3>
+          {group.members.map((member) => {
+            const memberProfile = profiles[member.uid]
+            const isSelf = member.uid === currentUid
+            const name = memberProfile?.name ?? (isSelf ? currentName : member.displayName)
+            const memberRoles = roles.filter((role) => role.name !== '@everyone' && member.roleIds.includes(role.id))
+            return (
+              <button
+                type="button"
+                className="server-member-sidebar-row"
+                key={member.uid}
+                title={`Voir le profil de ${name}`}
+                onClick={() => onSelect(member.uid)}
+              >
+                <ProfileAvatar
+                  image={memberProfile?.avatar ?? (isSelf ? currentAppearance.avatar : '')}
+                  overlay={memberProfile?.avatarOverlay ?? (isSelf ? currentAppearance.avatarOverlay : '')}
+                  frame={memberProfile?.avatarFrame ?? (isSelf ? currentAppearance.avatarFrame : 'none')}
+                  effect={memberProfile?.avatarEffect ?? (isSelf ? currentAppearance.avatarEffect : 'none')}
+                  effectColor={memberProfile?.effectColor ?? (isSelf ? currentAppearance.effectColor : '#8e7bff')}
+                  fallback={name.slice(0, 2).toUpperCase()}
+                  className="server-member-sidebar-avatar"
+                  backgroundColor={communityColor}
+                />
+                <span className="server-member-details">
+                  <strong style={nicknameTextStyle(
+                    memberProfile?.nameStyle ?? (isSelf ? currentAppearance.nameStyle : 'normal'),
+                    memberProfile?.nameColor ?? (isSelf ? currentAppearance.nameColor : undefined),
+                  )}>{name}</strong>
+                  {memberRoles.length > 0 && (
+                    <span className="server-member-role-badges">
+                      {memberRoles.map((role) => (
+                        <small key={role.id} style={{ color: role.color, '--role-color': role.color } as CSSProperties}>
+                          {role.icon && <i>{role.icon}</i>}{role.name}
+                        </small>
+                      ))}
+                    </span>
+                  )}
+                </span>
+              </button>
+            )
+          })}
+        </section>
+      ))}
+    </div>
+  )
+}
+
+function ServerMemberProfileDialog({
+  member,
+  memberProfile,
+  communityName,
+  communityColor,
+  communityOwnerUid,
+  currentUid,
+  roles,
+  assignableRoles,
+  canManageRoles,
+  currentAppearance,
+  currentName,
+  currentHandle,
+  currentAbout,
+  onClose,
+  onAssignRole,
+}: {
+  member: CommunityMember
+  memberProfile?: FirebasePublicProfile
+  communityName: string
+  communityColor: string
+  communityOwnerUid?: string
+  currentUid: string
+  roles: Role[]
+  assignableRoles: Role[]
+  canManageRoles: boolean
+  currentAppearance: ProfileAppearance
+  currentName: string
+  currentHandle: string
+  currentAbout: string
+  onClose: () => void
+  onAssignRole: (memberUid: string, roleId: string) => Promise<void>
+}) {
+  const [rolePickerOpen, setRolePickerOpen] = useState(false)
+  const [savingRoleId, setSavingRoleId] = useState('')
+  const [roleError, setRoleError] = useState('')
+  const isSelf = member.uid === currentUid
+  const name = memberProfile?.name ?? (isSelf ? currentName : member.displayName)
+  const handle = memberProfile?.handle ?? (isSelf ? currentHandle : member.username)
+  const about = memberProfile?.about ?? (isSelf ? currentAbout : '')
+  const avatar = memberProfile?.avatar ?? (isSelf ? currentAppearance.avatar : '')
+  const overlay = memberProfile?.avatarOverlay ?? (isSelf ? currentAppearance.avatarOverlay : '')
+  const frame = memberProfile?.avatarFrame ?? (isSelf ? currentAppearance.avatarFrame : 'none')
+  const effect = memberProfile?.avatarEffect ?? (isSelf ? currentAppearance.avatarEffect : 'none')
+  const effectColor = memberProfile?.effectColor ?? (isSelf ? currentAppearance.effectColor : '#8e7bff')
+  const banner = memberProfile?.banner ?? (isSelf ? currentAppearance.bannerImage : '')
+  const bannerColor = memberProfile?.bannerColor ?? (isSelf ? currentAppearance.bannerColor : communityColor)
+  const themeColor = memberProfile?.themeColor ?? (isSelf ? currentAppearance.themeColor : '#25262d')
+  const textColor = memberProfile?.textColor ?? (isSelf ? currentAppearance.textColor : '#f1f1f4')
+  const assignedRoles = roles.filter((role) => role.name !== '@everyone' && member.roleIds.includes(role.id))
+
+  const addRole = async (roleId: string) => {
+    setSavingRoleId(roleId)
+    setRoleError('')
+    try {
+      await onAssignRole(member.uid, roleId)
+      setRolePickerOpen(false)
+    } catch (error) {
+      setRoleError(error instanceof Error ? error.message : 'Impossible d’ajouter ce rôle.')
+    } finally {
+      setSavingRoleId('')
+    }
+  }
+
+  return (
+    <div className="server-member-profile-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose()
+    }}>
+      <section
+        className="server-member-profile"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="server-member-profile-name"
+        style={{ backgroundColor: themeColor, color: textColor }}
+      >
+        <button type="button" className="server-member-profile-close" aria-label="Fermer le profil" onClick={onClose}><X size={16} /></button>
+        <div className="server-member-profile-banner" style={banner ? { backgroundImage: `url("${banner}")` } : { backgroundColor: bannerColor }} />
+        <div className="server-member-profile-content">
+          <ProfileAvatar
+            image={avatar}
+            overlay={overlay}
+            frame={frame}
+            effect={effect}
+            effectColor={effectColor}
+            fallback={name.slice(0, 2).toUpperCase()}
+            className="server-member-profile-avatar"
+            backgroundColor={communityColor}
+          />
+          <h2 id="server-member-profile-name" style={nicknameTextStyle(
+            memberProfile?.nameStyle ?? (isSelf ? currentAppearance.nameStyle : 'normal'),
+            memberProfile?.nameColor ?? (isSelf ? currentAppearance.nameColor : undefined),
+          )}>{name}</h2>
+          <span className="server-member-profile-handle">@{handle}</span>
+          <p className="server-member-profile-server">{communityName}</p>
+          {about && <p className="server-member-profile-about">{about}</p>}
+          <div className="server-member-profile-roles">
+            <strong>Rôles</strong>
+            {assignedRoles.length
+              ? assignedRoles.map((role) => (
+                <span key={role.id} style={{ color: role.color, '--role-color': role.color } as CSSProperties}>
+                  {role.icon && <i>{role.icon}</i>}{role.name}
+                </span>
+              ))
+              : <small>Aucun rôle attribué.</small>}
+          </div>
+          {canManageRoles && member.uid !== communityOwnerUid && (
+            <div className="server-member-role-actions">
+              <button
+                type="button"
+                className="server-member-add-role"
+                aria-expanded={rolePickerOpen}
+                onClick={() => { setRolePickerOpen((open) => !open); setRoleError('') }}
+              >
+                <Plus size={15} /> Ajouter un rôle
+              </button>
+              {rolePickerOpen && (
+                <div className="server-member-role-picker" role="list" aria-label="Choisir un rôle">
+                  {assignableRoles.length
+                    ? assignableRoles.map((role) => (
+                      <button type="button" role="listitem" key={role.id} disabled={Boolean(savingRoleId)} onClick={() => void addRole(role.id)}>
+                        <i style={{ backgroundColor: role.color }} />
+                        {role.icon && <span>{role.icon}</span>}
+                        {role.name}
+                        {savingRoleId === role.id && <small>Enregistrement…</small>}
+                      </button>
+                    ))
+                    : <p>Aucun autre rôle disponible.</p>}
+                </div>
+              )}
+              {roleError && <p className="server-member-role-error" role="alert">{roleError}</p>}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  )
 }
 
 function MessageAttachmentView({ attachment }: { attachment: MessageAttachment }) {
@@ -639,6 +854,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     members: CommunityMember[]
     error: string
   } | null>(null)
+  const [selectedServerMemberUid, setSelectedServerMemberUid] = useState('')
   const [serverMemberProfiles, setServerMemberProfiles] = useState<Record<string, FirebasePublicProfile>>({})
   const [serverMessageError, setServerMessageError] = useState('')
   const [isSendingServerMessage, setIsSendingServerMessage] = useState(false)
@@ -834,6 +1050,19 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     ? serverMembersResult.members
     : emptyCommunityMembers
   const serverMembersError = serverMembersResult?.communityId === activeCommunityId ? serverMembersResult.error : ''
+  const selectedServerMember = serverMembers.find((member) => member.uid === selectedServerMemberUid)
+  const currentServerMember = serverMembers.find((member) => member.uid === firebaseUid)
+  const currentServerRoleIds = new Set(currentServerMember?.roleIds ?? [])
+  const currentServerPermissions = new Set<Permission>(activeCommunity?.roles
+    .filter((role) => currentServerRoleIds.has(role.id))
+    .flatMap((role) => role.permissions) ?? [])
+  const isActiveCommunityOwner = activeCommunity?.ownerUid === firebaseUid
+  const canManageServerRoles = Boolean(isActiveCommunityOwner || currentServerPermissions.has('manageRoles'))
+  const assignableServerRoles = activeCommunity?.roles.filter((role) => (
+    role.name !== '@everyone'
+    && !selectedServerMember?.roleIds.includes(role.id)
+    && (isActiveCommunityOwner || role.permissions.every((permission) => currentServerPermissions.has(permission)))
+  )) ?? []
   const activeMessages = activeChannel ? messages[activeChannel.id] ?? emptyChatMessages : emptyChatMessages
   const sentMessagesCount = Object.values(messages).reduce(
     (total, threadMessages) => total + threadMessages.filter((message) => message.author === profile.name).length,
@@ -1600,6 +1829,25 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     }
   }
 
+  const addCommunityMemberRole = async (targetUid: string, roleId: string): Promise<void> => {
+    if (!activeCommunity) throw new Error('Aucun serveur actif.')
+    const member = serverMembers.find((item) => item.uid === targetUid)
+    if (!member) throw new Error('Ce membre ne fait plus partie du serveur.')
+    if (!activeCommunity.roles.some((role) => role.id === roleId)) {
+      throw new Error('Ce rôle n’existe plus dans le serveur.')
+    }
+    if (member.roleIds.includes(roleId)) return
+
+    const roleIds = [...member.roleIds, roleId]
+    await updateFirebaseCommunityMemberRoles(activeCommunity.id, targetUid, roleIds)
+    setServerMembersResult((current) => current?.communityId === activeCommunity.id
+      ? {
+        ...current,
+        members: current.members.map((item) => item.uid === targetUid ? { ...item, roleIds } : item),
+      }
+      : current)
+  }
+
   const sendMessage = async () => {
     const text = draft.trim()
     if ((!text && !selectedFile) || !activeCommunity || !activeChannel || activeChannel.type !== 'text' || isSendingServerMessage) return
@@ -1661,6 +1909,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   const selectCommunity = (community: Community) => {
     setShowCommunityMenu(false)
+    setSelectedServerMemberUid('')
     setActiveCommunityId(community.id)
     const firstChannel = community.channels.find((channel) => channel.type === 'text') ?? community.channels[0]
     setActiveChannelId(firstChannel?.id ?? '')
@@ -1830,29 +2079,20 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 ))}
               </div>
 
-              <div className="channel-group server-member-sidebar">
+              <div className={`channel-group server-member-sidebar ${view === 'voice' ? 'voice-member-sidebar' : ''}`}>
                 <div className="group-label"><Users size={13} /> MEMBRES <span>{serverMembers.length}</span></div>
                 {serverMembersError && <p className="server-member-error" role="alert">{serverMembersError}</p>}
-                {serverMembers.map((member) => {
-                  const memberProfile = getServerMemberProfile(member.uid)
-                  const isSelf = member.uid === firebaseUid
-                  const name = memberProfile?.name ?? (isSelf ? profile.name : member.displayName)
-                  return (
-                    <div className="server-member-sidebar-row" key={member.uid}>
-                      <ProfileAvatar
-                        image={memberProfile?.avatar ?? (isSelf ? profileAppearance.avatar : '')}
-                        overlay={memberProfile?.avatarOverlay ?? (isSelf ? profileAppearance.avatarOverlay : '')}
-                        frame={memberProfile?.avatarFrame ?? (isSelf ? profileAppearance.avatarFrame : 'none')}
-                        effect={memberProfile?.avatarEffect ?? (isSelf ? profileAppearance.avatarEffect : 'none')}
-                        effectColor={memberProfile?.effectColor ?? (isSelf ? profileAppearance.effectColor : '#8e7bff')}
-                        fallback={name.slice(0, 2).toUpperCase()}
-                        className="server-member-sidebar-avatar"
-                        backgroundColor={activeCommunity.color}
-                      />
-                      <span title={`@${memberProfile?.handle ?? member.username}`}>{name}</span>
-                    </div>
-                  )
-                })}
+                <CommunityMemberGroups
+                  members={serverMembers}
+                  roles={activeCommunity.roles}
+                  profiles={serverMemberProfiles}
+                  ownerUid={activeCommunity.ownerUid}
+                  communityColor={activeCommunity.color}
+                  currentUid={firebaseUid}
+                  currentAppearance={profileAppearance}
+                  currentName={profile.name}
+                  onSelect={setSelectedServerMemberUid}
+                />
               </div>
             </>
           ) : (
@@ -2084,6 +2324,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             syncError={communitySyncError}
             nitroPlan={nitroPlan}
             showStaffButton={hasStaffAccess}
+            onMembersChange={(change) => setServerMembersResult((current) => current?.communityId === activeCommunity.id
+              ? { ...current, members: change(current.members) }
+              : current)}
             onOpenStaff={() => setIsStaffPanelOpen(true)}
             onUpdate={updateCommunity}
             onDelete={deleteActiveCommunity}
@@ -2154,6 +2397,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                           fallback={author.slice(0, 2).toUpperCase()}
                           className="avatar message-avatar"
                           backgroundColor={activeCommunity.color}
+                          onClick={() => setSelectedServerMemberUid(message.senderUid)}
+                          label={`Voir le profil de ${author}`}
                         />
                         <div className="message-body">
                           <div className="message-meta">
@@ -2232,17 +2477,23 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 </aside>
               )}
 
-              <aside className="right-panel">
+              <aside className="right-panel server-member-panel">
                 <div className="right-tabs">
-                  <button className="active">Serveur</button>
+                  <button className="active">Membres <b>{serverMembers.length}</b></button>
                 </div>
-                <div className="members server-stats">
-                  <small>SALONS — {activeCommunity.channels.length}</small>
-                  <p>{textChannels.length} textuels · {voiceChannels.length} vocaux</p>
-                  <small>RÔLES — {activeCommunity.roles.length}</small>
-                  {activeCommunity.roles.map((role) => <span className="role-pill" key={role.id} style={{ color: role.color }}>{role.name}</span>)}
-                  <button className="manage-server-button" onClick={() => setView('serverSettings')}><Settings size={14} /> Paramètres du serveur</button>
-                </div>
+                {serverMembersError && <p className="server-member-error" role="alert">{serverMembersError}</p>}
+                <CommunityMemberGroups
+                  members={serverMembers}
+                  roles={activeCommunity.roles}
+                  profiles={serverMemberProfiles}
+                  ownerUid={activeCommunity.ownerUid}
+                  communityColor={activeCommunity.color}
+                  currentUid={firebaseUid}
+                  currentAppearance={profileAppearance}
+                  currentName={profile.name}
+                  onSelect={setSelectedServerMemberUid}
+                />
+                <button className="manage-server-button" onClick={() => setView('serverSettings')}><Settings size={14} /> Paramètres du serveur</button>
               </aside>
             </div>
           </>
@@ -2250,6 +2501,25 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           <EmptyWorkspace onCreate={openCommunityDialog} />
         )}
       </section>
+      {selectedServerMember && activeCommunity && (view === 'home' || view === 'voice') && (
+        <ServerMemberProfileDialog
+          member={selectedServerMember}
+          memberProfile={getServerMemberProfile(selectedServerMember.uid)}
+          communityName={activeCommunity.name}
+          communityColor={activeCommunity.color}
+          communityOwnerUid={activeCommunity.ownerUid}
+          currentUid={firebaseUid}
+          roles={activeCommunity.roles}
+          assignableRoles={assignableServerRoles}
+          canManageRoles={canManageServerRoles}
+          currentAppearance={profileAppearance}
+          currentName={profile.name}
+          currentHandle={profile.handle}
+          currentAbout={profile.about}
+          onClose={() => setSelectedServerMemberUid('')}
+          onAssignRole={addCommunityMemberRole}
+        />
+      )}
       {storageError && <div className="storage-warning" role="alert">{storageError}</div>}
       {dialog && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDialog(null) }}>
@@ -3027,6 +3297,7 @@ function ServerSettingsView({
   syncError,
   nitroPlan,
   showStaffButton,
+  onMembersChange,
   onOpenStaff,
   onUpdate,
   onDelete,
@@ -3039,6 +3310,7 @@ function ServerSettingsView({
   syncError: string
   nitroPlan: NitroPlan | null
   showStaffButton: boolean
+  onMembersChange: (update: (members: CommunityMember[]) => CommunityMember[]) => void
   onOpenStaff: () => void
   onUpdate: (community: Community) => void
   onDelete: () => void
@@ -3113,6 +3385,10 @@ function ServerSettingsView({
   }, [community.id, community.ownerUid, currentUid, community.roles])
 
   const update = (changes: Partial<Community>) => onUpdate({ ...community, ...changes })
+  const updateMemberList = (change: (current: CommunityMember[]) => CommunityMember[]) => {
+    setMembers(change)
+    onMembersChange(change)
+  }
   const runAction = async (action: () => Promise<void>) => {
     setActionLoading(true)
     setSettingsError('')
@@ -3355,24 +3631,35 @@ function ServerSettingsView({
                     className="server-member-row-avatar"
                     backgroundColor={community.color}
                   />
-                  <div><strong>{memberProfiles[member.uid]?.name ?? member.displayName}</strong><small>@{memberProfiles[member.uid]?.handle ?? member.username} · {member.uid === community.ownerUid ? 'Propriétaire' : member.uid.slice(0, 12)}</small></div>
+                  <div>
+                    <strong>{memberProfiles[member.uid]?.name ?? member.displayName}</strong>
+                    <small>@{memberProfiles[member.uid]?.handle ?? member.username} · {member.uid === community.ownerUid ? 'Propriétaire' : member.uid.slice(0, 12)}</small>
+                    <span className="server-member-assigned-roles">
+                      {community.roles.filter((role) => role.name !== '@everyone' && member.roleIds.includes(role.id)).map((role) => (
+                        <span className="server-member-role-chip" key={role.id} style={{ color: role.color, '--role-color': role.color } as CSSProperties}>
+                          {role.icon && <i>{role.icon}</i>}{role.name}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
                   {canManageRoles && member.uid !== community.ownerUid && <div className="server-member-role-list">
-                    {community.roles.map((role) => <label key={role.id}><input type="checkbox" checked={member.roleIds.includes(role.id)} onChange={(event) => {
+                    <small>Rôles du membre · coche pour attribuer</small>
+                    {community.roles.map((role) => <label key={role.id}><input type="checkbox" disabled={actionLoading} checked={member.roleIds.includes(role.id)} onChange={(event) => {
                       const roleIds = event.target.checked ? [...member.roleIds, role.id] : member.roleIds.filter((id) => id !== role.id)
                       void runAction(async () => {
                         await updateFirebaseCommunityMemberRoles(community.id, member.uid, roleIds)
-                        setMembers((current) => current.map((item) => item.uid === member.uid ? { ...item, roleIds } : item))
+                        updateMemberList((current) => current.map((item) => item.uid === member.uid ? { ...item, roleIds } : item))
                       })
                     }} />{role.name}</label>)}
                   </div>}
                   {canManageServer && member.uid !== community.ownerUid && <div className="server-member-actions">
                     <button disabled={actionLoading} onClick={() => void runAction(async () => {
                       await kickFirebaseCommunityMember(community.id, member.uid)
-                      setMembers((current) => current.filter((item) => item.uid !== member.uid))
+                      updateMemberList((current) => current.filter((item) => item.uid !== member.uid))
                     })}>Expulser</button>
                     <button disabled={actionLoading} onClick={() => void runAction(async () => {
                       await banFirebaseCommunityMember(community.id, member.uid, 'Banni depuis les paramètres du serveur.')
-                      setMembers((current) => current.filter((item) => item.uid !== member.uid))
+                      updateMemberList((current) => current.filter((item) => item.uid !== member.uid))
                       setBans(await fetchFirebaseCommunityBans(community.id))
                     })}>Bannir</button>
                   </div>}

@@ -40,6 +40,56 @@ export type CommunityMember = {
   joinedAt: string
 }
 
+export type CommunityMemberRoleGroup = {
+  id: string
+  roleId?: string
+  name: string
+  color: string
+  icon?: string
+  members: CommunityMember[]
+}
+
+export function groupCommunityMembersByRole(
+  members: readonly CommunityMember[],
+  roles: readonly CommunityRole[],
+  ownerUid?: string,
+): CommunityMemberRoleGroup[] {
+  const ownerGroup: CommunityMemberRoleGroup = {
+    id: 'community-owner',
+    name: 'Propriétaire',
+    color: '#edba58',
+    members: [],
+  }
+  const roleGroups = roles
+    .filter((role) => role.name !== '@everyone')
+    .map<CommunityMemberRoleGroup>((role) => ({
+      id: `role-${role.id}`,
+      roleId: role.id,
+      name: role.name,
+      color: role.color,
+      ...(role.icon ? { icon: role.icon } : {}),
+      members: [],
+    }))
+  const defaultGroup: CommunityMemberRoleGroup = {
+    id: 'community-members',
+    name: 'Membres',
+    color: '#9296a5',
+    members: [],
+  }
+
+  for (const member of members) {
+    if (member.uid === ownerUid) {
+      ownerGroup.members.push(member)
+      continue
+    }
+    const assignedRole = roleGroups.find((group) => group.roleId && member.roleIds.includes(group.roleId))
+    const group = assignedRole ?? defaultGroup
+    group.members.push(member)
+  }
+
+  return [ownerGroup, ...roleGroups, defaultGroup].filter((group) => group.members.length > 0)
+}
+
 export type MessageAttachment = {
   id: string
   name: string
