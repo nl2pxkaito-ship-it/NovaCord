@@ -7,6 +7,7 @@ type NitroPlan = 'perqui' | 'deluxe' | 'kaitoune'
 
 interface Env {
   DB: D1Database
+  ATTACHMENTS: R2Bucket
   FIREBASE_PROJECT_ID: string
   APP_ORIGIN: string
   STRIPE_SECRET_KEY: string

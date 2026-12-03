@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isCommunity } from './serverCommunities'
+import { isCommunity, isCommunityChatMessage, isMessageAttachment } from './serverCommunities'
 
 const validCommunity = {
   id: 'community-1',
@@ -33,5 +33,30 @@ describe('shared community response validation', () => {
       ...validCommunity,
       roles: [{ ...validCommunity.roles[0], permissions: ['manage-everything'] }],
     })).toBe(false)
+  })
+})
+
+describe('shared message validation', () => {
+  const attachment = {
+    id: '550e8400-e29b-41d4-a716-446655440000',
+    name: 'image.png',
+    type: 'image/png',
+    size: 1024,
+  }
+
+  it('accepts a shared channel message with a private attachment reference', () => {
+    expect(isCommunityChatMessage({
+      id: 'message-1',
+      senderUid: 'member-1',
+      author: 'Member',
+      text: '',
+      createdAt: '2026-12-03T12:00:00.000Z',
+      attachments: [attachment],
+    })).toBe(true)
+  })
+
+  it('rejects unsupported or oversized attachment metadata', () => {
+    expect(isMessageAttachment({ ...attachment, type: 'application/x-executable' })).toBe(false)
+    expect(isMessageAttachment({ ...attachment, size: 10 * 1024 * 1024 + 1 })).toBe(false)
   })
 })

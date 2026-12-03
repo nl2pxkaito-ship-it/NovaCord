@@ -21,7 +21,9 @@ import {
   fetchFirebaseCommunityBans,
   fetchFirebaseCommunityBoostStatus,
   fetchFirebaseCommunityInvites,
+  fetchFirebaseCommunityMessages,
   fetchFirebaseCommunityMembers,
+  downloadFirebaseMessageAttachment,
   joinFirebaseCommunity,
   fetchFirebaseStaffAccountDetails,
   kickFirebaseCommunityMember,
@@ -30,8 +32,10 @@ import {
   revokeFirebaseCommunityInvite,
   setFirebaseCommunityBoost,
   signOutFirebase,
+  sendFirebaseCommunityMessage,
   submitFirebaseModerationAction,
   unbanFirebaseCommunityMember,
+  uploadFirebaseMessageAttachment,
   updateFirebaseCommunity,
   updateFirebaseCommunityMemberRoles,
   type FirebaseAccountStatus,
@@ -82,9 +86,11 @@ import type {
   Community as SharedCommunity,
   CommunityAuditLog,
   CommunityBan,
+  CommunityChatMessage,
   CommunityChannel,
   CommunityInvite,
   CommunityMember,
+  MessageAttachment,
   CommunityPermission,
   CommunityRole,
 } from './serverCommunities'
@@ -170,12 +176,77 @@ type Channel = CommunityChannel
 type Permission = CommunityPermission
 type Role = CommunityRole
 type Community = SharedCommunity
-type ChatMessage = { id: string; text: string; author: string; time: string; attachment?: { name: string; type: string; size: number; url: string } }
-type ScheduledMessage = { id: string; channelId: string; text: string; sendAt: number }
+type ChatMessage = CommunityChatMessage
+type ScheduledMessage = { id: string; communityId: string; channelId: string; text: string; sendAt: number }
 type Friend = FriendContact
 type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible'
+const emptyChatMessages: ChatMessage[] = []
+const emptyCommunityMembers: CommunityMember[] = []
 const OWNER_FIREBASE_UID = '60Px00unZucT52b2DDAONEsqNj32'
 const OWNER_PUBLIC_ID = '125561944236878744'
+
+async function liveKitIdentityForUid(uid: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(uid)))
+  return `u_${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
+function messageTime(isoTime: string): string {
+  const date = new Date(isoTime)
+  return Number.isNaN(date.getTime()) ? '…' : date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+}
+
+function MessageAttachmentView({ attachment }: { attachment: MessageAttachment }) {
+  const [imageUrl, setImageUrl] = useState('')
+  const [error, setError] = useState('')
+  const [downloading, setDownloading] = useState(false)
+  const isImage = attachment.type.startsWith('image/')
+
+  useEffect(() => {
+    if (!isImage) return
+    let active = true
+    let objectUrl = ''
+    void downloadFirebaseMessageAttachment(attachment.id).then((blob) => {
+      objectUrl = URL.createObjectURL(blob)
+      if (active) setImageUrl(objectUrl)
+      else URL.revokeObjectURL(objectUrl)
+    }, (downloadError: unknown) => {
+      if (active) setError(downloadError instanceof Error ? downloadError.message : 'Impossible de charger l’image.')
+    })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [attachment.id, isImage])
+
+  const download = async () => {
+    setDownloading(true)
+    setError('')
+    try {
+      const blob = await downloadFirebaseMessageAttachment(attachment.id)
+      const objectUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = attachment.name
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+    } catch (downloadError) {
+      setError(downloadError instanceof Error ? downloadError.message : 'Impossible de télécharger ce fichier.')
+    } finally {
+      setDownloading(false)
+    }
+  }
+
+  return (
+    <div className={isImage ? 'message-image-attachment' : 'message-file-attachment'}>
+      {isImage && imageUrl
+        ? <a href={imageUrl} download={attachment.name}><img src={imageUrl} alt={attachment.name} loading="lazy" /></a>
+        : <button type="button" onClick={() => void download()} disabled={downloading}>
+          <Upload size={13} />{downloading ? 'Téléchargement…' : attachment.name}<small>{formatFileSize(attachment.size)}</small>
+        </button>}
+      {error && <span role="alert">{error}</span>}
+    </div>
+  )
+}
 
 const VoiceRoomView = lazy(() => import('./VoiceRoomView').then(({ VoiceRoomView }) => ({ default: VoiceRoomView })))
 const DirectCallView = lazy(() => import('./DirectCallView').then(({ DirectCallView }) => ({ default: DirectCallView })))
@@ -563,6 +634,15 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [communitySyncError, setCommunitySyncError] = useState('')
   const communitySaveTimers = useRef(new Map<string, number>())
   const communitySaveQueues = useRef(new Map<string, Promise<void>>())
+  const [serverMembersResult, setServerMembersResult] = useState<{
+    communityId: string
+    members: CommunityMember[]
+    error: string
+  } | null>(null)
+  const [serverMemberProfiles, setServerMemberProfiles] = useState<Record<string, FirebasePublicProfile>>({})
+  const [serverMessageError, setServerMessageError] = useState('')
+  const [isSendingServerMessage, setIsSendingServerMessage] = useState(false)
+  const [voiceAvatars, setVoiceAvatars] = useState<Record<string, string>>({})
   const [friends, setFriends] = useState<Friend[]>([])
   const [friendProfiles, setFriendProfiles] = useState<Record<string, FirebasePublicProfile>>({})
   const [blockedUserIds, setBlockedUserIds] = useState<string[]>([])
@@ -750,7 +830,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const activeChannel = activeCommunity?.channels.find((channel) => channel.id === activeChannelId)
   const textChannels = activeCommunity?.channels.filter((channel) => channel.type === 'text') ?? []
   const voiceChannels = activeCommunity?.channels.filter((channel) => channel.type === 'voice') ?? []
-  const activeMessages = activeChannel ? messages[activeChannel.id] ?? [] : []
+  const serverMembers = serverMembersResult?.communityId === activeCommunityId
+    ? serverMembersResult.members
+    : emptyCommunityMembers
+  const serverMembersError = serverMembersResult?.communityId === activeCommunityId ? serverMembersResult.error : ''
+  const activeMessages = activeChannel ? messages[activeChannel.id] ?? emptyChatMessages : emptyChatMessages
   const sentMessagesCount = Object.values(messages).reduce(
     (total, threadMessages) => total + threadMessages.filter((message) => message.author === profile.name).length,
     0,
@@ -765,6 +849,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   if (activeDmFriend?.id === OWNER_FIREBASE_UID) dmFriendBadges.add('owner')
   const hasStaffAccess = isOwner || currentBadges.has('moderator')
   const incomingCall = incomingCalls.find((call) => call.callerUid !== activeDmFriend?.id)
+  const getServerMemberProfile = (uid: string) => serverMemberProfiles[uid]
   const earnedBadges = new Set<BadgeId>(currentBadges)
   if (isOwner) earnedBadges.add('owner')
   if (Date.parse(profileCreatedAt) + 365 * 24 * 60 * 60 * 1000 <= currentTime) earnedBadges.add('tenure')
@@ -1023,6 +1108,85 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [communitiesLoaded, communityIdsKey])
 
   useEffect(() => {
+    if (!activeCommunityId) return
+    let active = true
+    void fetchFirebaseCommunityMembers(activeCommunityId).then((members) => {
+      if (active) setServerMembersResult({ communityId: activeCommunityId, members, error: '' })
+    }, (error: unknown) => {
+      console.error('Impossible de charger les membres du serveur.', error)
+      if (active) setServerMembersResult({
+        communityId: activeCommunityId,
+        members: [],
+        error: error instanceof Error ? error.message : 'Impossible de charger les membres.',
+      })
+    })
+    return () => { active = false }
+  }, [activeCommunityId])
+
+  useEffect(() => {
+    let active = true
+    const subscriptions = serverMembers
+      .filter((member) => member.uid !== firebaseUid)
+      .map((member) => subscribeFirebasePublicProfile(
+        member.uid,
+        (memberProfile) => {
+          if (active) setServerMemberProfiles((current) => ({ ...current, [member.uid]: memberProfile }))
+        },
+        (error) => {
+          console.error(`Impossible de charger le profil du membre ${member.uid}.`, error)
+        },
+      ))
+    return () => {
+      active = false
+      subscriptions.forEach((unsubscribe) => unsubscribe())
+    }
+  }, [firebaseUid, serverMembers])
+
+  useEffect(() => {
+    let active = true
+    void Promise.all(serverMembers.map(async (member) => {
+      const identity = await liveKitIdentityForUid(member.uid)
+      const avatar = member.uid === firebaseUid
+        ? profileAppearance.avatar
+        : serverMemberProfiles[member.uid]?.avatar ?? ''
+      return [identity, avatar] as const
+    })).then((entries) => {
+      if (active) setVoiceAvatars(Object.fromEntries(entries))
+    }).catch((error: unknown) => {
+      console.error('Impossible de préparer les avatars des participants vocaux.', error)
+    })
+    return () => { active = false }
+  }, [firebaseUid, profileAppearance.avatar, serverMemberProfiles, serverMembers])
+
+  useEffect(() => {
+    if (view !== 'home' || !activeCommunity || !activeChannel || activeChannel.type !== 'text') return
+    let active = true
+    let loading = false
+    const refreshMessages = async () => {
+      if (loading) return
+      loading = true
+      try {
+        const nextMessages = await fetchFirebaseCommunityMessages(activeCommunity.id, activeChannel.id)
+        if (active) {
+          setMessages((current) => ({ ...current, [activeChannel.id]: nextMessages }))
+          setServerMessageError('')
+        }
+      } catch (error) {
+        console.error('Impossible de synchroniser les messages du salon.', error)
+        if (active) setServerMessageError(error instanceof Error ? error.message : 'Impossible de charger les messages du salon.')
+      } finally {
+        loading = false
+      }
+    }
+    void refreshMessages()
+    const interval = window.setInterval(() => void refreshMessages(), 3000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [activeChannel, activeCommunity, view])
+
+  useEffect(() => {
     try {
       localStorage.setItem(userStorageKey(authUser.id, 'boosted-servers'), JSON.stringify(boostedServerIds))
     } catch (error) {
@@ -1131,23 +1295,25 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       const now = Date.now()
       const dueMessages = scheduledMessages.filter((message) => message.sendAt <= now)
       if (dueMessages.length) {
-        setMessages((current) => dueMessages.reduce((updated, scheduled) => ({
-          ...updated,
-          [scheduled.channelId]: [
-            ...(updated[scheduled.channelId] ?? []),
-            {
-              id: scheduled.id,
-              text: scheduled.text,
-              author: profile.name,
-              time: new Date(scheduled.sendAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
-            },
-          ],
-        }), current))
+        void Promise.all(dueMessages.map((scheduled) => sendFirebaseCommunityMessage(
+          scheduled.communityId,
+          scheduled.channelId,
+          scheduled.text,
+          [],
+        ))).then(() => {
+          setServerMessageError('')
+          setScheduledMessages((current) => current.filter((message) => !dueMessages.some((due) => due.id === message.id)))
+        }, (error: unknown) => {
+          console.error('Impossible d’envoyer un message programmé.', error)
+          setServerMessageError(error instanceof Error ? error.message : 'Impossible d’envoyer un message programmé.')
+          setScheduledMessages((current) => current.map((message) => dueMessages.some((due) => due.id === message.id)
+            ? { ...message, sendAt: now + 60_000 }
+            : message))
+        })
       }
-      setScheduledMessages((current) => current.filter((message) => message.sendAt > now))
     }, delay)
     return () => window.clearTimeout(timer)
-  }, [nitroPlan, scheduledMessages, profile.name])
+  }, [nitroPlan, scheduledMessages])
 
   const visibleFriends = useMemo(() => (
     displayFriends.filter((friend) =>
@@ -1158,7 +1324,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const filteredMessages = useMemo(() => {
     if (!search.trim()) return activeMessages
     return activeMessages.filter((message) =>
-      `${message.author} ${message.text} ${message.attachment?.name ?? ''}`.toLowerCase().includes(search.toLowerCase()),
+      `${message.author} ${message.text} ${message.attachments.map((attachment) => attachment.name).join(' ')}`.toLowerCase().includes(search.toLowerCase()),
     )
   }, [activeMessages, search])
 
@@ -1408,8 +1574,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   const openFriendProfile = (friend: Friend) => openDirectMessage(friend, true)
 
-  const sendDirectMessage = async (): Promise<boolean> => {
+  const sendDirectMessage = async (file: File | null): Promise<boolean> => {
     if (!activeDmFriend) return false
+    const text = dmDraft.trim()
+    if (!text && !file) return false
     if (blockedUserIds.includes(activeDmFriend.id)) {
       setDmError('Tu as bloqué ce compte. Débloque-le depuis son profil pour envoyer un message.')
       return false
@@ -1418,11 +1586,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       setDmError('Cette personne n’est plus dans tes amis. Envoie-lui une nouvelle demande pour reprendre la conversation.')
       return false
     }
-    const text = dmDraft.trim()
-    if (!text) return false
     setDmError('')
     try {
-      await sendFirebaseDirectMessage(firebaseUid, activeDmFriend.id, profile.name, text)
+      const attachments = file
+        ? [await uploadFirebaseMessageAttachment(file, { type: 'dm', peerUid: activeDmFriend.id })]
+        : []
+      await sendFirebaseDirectMessage(firebaseUid, activeDmFriend.id, profile.name, text, attachments)
       setDmDraft('')
       return true
     } catch (error) {
@@ -1431,47 +1600,40 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     }
   }
 
-  const sendMessage = () => {
+  const sendMessage = async () => {
     const text = draft.trim()
-    if ((!text && !selectedFile) || !activeChannel || activeChannel.type !== 'text') return
-    const appendMessage = (attachment?: ChatMessage['attachment']) => {
-      const message: ChatMessage = {
-        id: crypto.randomUUID(),
-        author: profile.name,
-        time: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
-        text,
-        ...(attachment ? { attachment } : {}),
-      }
+    if ((!text && !selectedFile) || !activeCommunity || !activeChannel || activeChannel.type !== 'text' || isSendingServerMessage) return
+    setIsSendingServerMessage(true)
+    setServerMessageError('')
+    try {
+      const attachments = selectedFile
+        ? [await uploadFirebaseMessageAttachment(selectedFile, {
+          type: 'server',
+          communityId: activeCommunity.id,
+          channelId: activeChannel.id,
+        })]
+        : []
+      const message = await sendFirebaseCommunityMessage(activeCommunity.id, activeChannel.id, text, attachments)
       setMessages((current) => ({
         ...current,
-        [activeChannel.id]: [...(current[activeChannel.id] ?? []), message],
+        [activeChannel.id]: [...(current[activeChannel.id] ?? []).filter((item) => item.id !== message.id), message]
+          .sort((first, second) => first.createdAt.localeCompare(second.createdAt)),
       }))
       setDraft('')
       setSelectedFile(null)
       setFileError('')
+    } catch (error) {
+      console.error('Impossible d’envoyer le message du serveur.', error)
+      setServerMessageError(error instanceof Error ? error.message : 'Impossible d’envoyer le message.')
+    } finally {
+      setIsSendingServerMessage(false)
     }
-
-    if (selectedFile) {
-      try {
-        appendMessage({
-          name: selectedFile.name,
-          type: selectedFile.type || 'application/octet-stream',
-          size: selectedFile.size,
-          url: URL.createObjectURL(selectedFile),
-        })
-      } catch (error) {
-        console.error('Impossible de joindre ce fichier au message.', error)
-        setFileError('Le fichier n’a pas pu être joint.')
-      }
-      return
-    }
-    appendMessage()
   }
 
   const scheduleMessage = (now: number) => {
     const text = draft.trim()
     const sendAt = new Date(scheduleAt).getTime()
-    if (!hasNitroFeature(nitroPlan, 'scheduledMessages') || !activeChannel || activeChannel.type !== 'text') return
+    if (!hasNitroFeature(nitroPlan, 'scheduledMessages') || !activeCommunity || !activeChannel || activeChannel.type !== 'text') return
     if (!text) {
       setScheduleNotice('Écris un message avant de le programmer.')
       return
@@ -1486,6 +1648,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     }
     setScheduledMessages((current) => [...current, {
       id: crypto.randomUUID(),
+      communityId: activeCommunity.id,
       channelId: activeChannel.id,
       text,
       sendAt,
@@ -1665,6 +1828,31 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     )}
                   </div>
                 ))}
+              </div>
+
+              <div className="channel-group server-member-sidebar">
+                <div className="group-label"><Users size={13} /> MEMBRES <span>{serverMembers.length}</span></div>
+                {serverMembersError && <p className="server-member-error" role="alert">{serverMembersError}</p>}
+                {serverMembers.map((member) => {
+                  const memberProfile = getServerMemberProfile(member.uid)
+                  const isSelf = member.uid === firebaseUid
+                  const name = memberProfile?.name ?? (isSelf ? profile.name : member.displayName)
+                  return (
+                    <div className="server-member-sidebar-row" key={member.uid}>
+                      <ProfileAvatar
+                        image={memberProfile?.avatar ?? (isSelf ? profileAppearance.avatar : '')}
+                        overlay={memberProfile?.avatarOverlay ?? (isSelf ? profileAppearance.avatarOverlay : '')}
+                        frame={memberProfile?.avatarFrame ?? (isSelf ? profileAppearance.avatarFrame : 'none')}
+                        effect={memberProfile?.avatarEffect ?? (isSelf ? profileAppearance.avatarEffect : 'none')}
+                        effectColor={memberProfile?.effectColor ?? (isSelf ? profileAppearance.effectColor : '#8e7bff')}
+                        fallback={name.slice(0, 2).toUpperCase()}
+                        className="server-member-sidebar-avatar"
+                        backgroundColor={activeCommunity.color}
+                      />
+                      <span title={`@${memberProfile?.handle ?? member.username}`}>{name}</span>
+                    </div>
+                  )
+                })}
               </div>
             </>
           ) : (
@@ -1891,6 +2079,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             key={activeCommunity.id}
             community={activeCommunity}
             currentUid={firebaseUid}
+            memberProfiles={serverMemberProfiles}
+            currentAvatar={profileAppearance.avatar}
             syncError={communitySyncError}
             nitroPlan={nitroPlan}
             showStaffButton={hasStaffAccess}
@@ -1905,6 +2095,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               key={activeChannel.id}
               channel={activeChannel}
               profileName={profile.name}
+              participantAvatars={voiceAvatars}
               availableSounds={activeCommunity.soundboard}
               muted={isMuted}
               onJoin={() => setJoinedVoiceChannelId(activeChannel.id)}
@@ -1944,31 +2135,39 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                   <div className="channel-hero">
                     <div className="hero-icon"><Hash size={30} /></div>
                     <h1>Bienvenue dans #{activeChannel.name}</h1>
-                    <p>Voici le début du salon. Lancez la conversation avec votre communauté.</p>
+                    <p>Les messages sont partagés avec les membres du serveur.</p>
                   </div>
 
-                  {filteredMessages.map((message) => (
-                    <article className="message" key={message.id}>
-                      <ProfileAvatar
-                        image={profileAppearance.avatar}
-                        overlay={profileAppearance.avatarOverlay}
-                        frame={profileAppearance.avatarFrame}
-                        effect={profileAppearance.avatarEffect}
-                        effectColor={profileAppearance.effectColor}
-                        fallback={message.author.slice(0, 2).toUpperCase()}
-                        className="avatar message-avatar"
-                        backgroundColor={activeCommunity.color}
-                      />
-                      <div className="message-body">
-                        <div className="message-meta">
-                          <strong>{message.author}</strong>
-                          <time>{message.time}</time>
+                  {serverMessageError && <p className="server-message-error" role="alert">{serverMessageError}</p>}
+                  {filteredMessages.map((message) => {
+                    const memberProfile = getServerMemberProfile(message.senderUid)
+                    const isSelf = message.senderUid === firebaseUid
+                    const author = memberProfile?.name ?? message.author
+                    return (
+                      <article className="message" key={message.id}>
+                        <ProfileAvatar
+                          image={memberProfile?.avatar ?? (isSelf ? profileAppearance.avatar : '')}
+                          overlay={memberProfile?.avatarOverlay ?? (isSelf ? profileAppearance.avatarOverlay : '')}
+                          frame={memberProfile?.avatarFrame ?? (isSelf ? profileAppearance.avatarFrame : 'none')}
+                          effect={memberProfile?.avatarEffect ?? (isSelf ? profileAppearance.avatarEffect : 'none')}
+                          effectColor={memberProfile?.effectColor ?? (isSelf ? profileAppearance.effectColor : '#8e7bff')}
+                          fallback={author.slice(0, 2).toUpperCase()}
+                          className="avatar message-avatar"
+                          backgroundColor={activeCommunity.color}
+                        />
+                        <div className="message-body">
+                          <div className="message-meta">
+                            <strong style={nicknameTextStyle(memberProfile?.nameStyle ?? 'normal', memberProfile?.nameColor)}>{author}</strong>
+                            <time>{messageTime(message.createdAt)}</time>
+                          </div>
+                          {message.text && <p>{message.text}</p>}
+                          {message.attachments.map((attachment) => (
+                            <MessageAttachmentView key={attachment.id} attachment={attachment} />
+                          ))}
                         </div>
-                        {message.text && <p>{message.text}</p>}
-                        {message.attachment && <a className="message-attachment" href={message.attachment.url} download={message.attachment.name}><Upload size={13} />{message.attachment.name}<small>{formatFileSize(message.attachment.size)}</small></a>}
-                      </div>
-                    </article>
-                  ))}
+                      </article>
+                    )
+                  })}
                 </div>
 
                 <div className="composer-wrap">
@@ -1982,9 +2181,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                       onChange={(event) => {
                         const file = event.target.files?.[0]
                         if (!file) return
-                        const limit = hasNitroFeature(nitroPlan, 'advancedFileSharing') ? 100 * 1024 * 1024 : 8 * 1024 * 1024
+                        const limit = 10 * 1024 * 1024
                         if (file.size > limit) {
-                          setFileError(`La limite pour ce fichier est de ${formatFileSize(limit)} avec l’offre actuelle.`)
+                          setFileError(`La limite est de ${formatFileSize(limit)} par fichier.`)
                           setSelectedFile(null)
                         } else {
                           setSelectedFile(file)
@@ -1996,13 +2195,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     <input
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
+                      onKeyDown={(e) => e.key === 'Enter' && void sendMessage()}
                       placeholder={`Écrire à #${activeChannel.name}`}
                     />
                     <button className="schedule-toggle" title={hasNitroFeature(nitroPlan, 'scheduledMessages') ? 'Programmer un message' : 'Messages programmés : offre Nitro requise'} disabled={!hasNitroFeature(nitroPlan, 'scheduledMessages')} onClick={() => setIsScheduleOpen((open) => !open)}><CalendarDays size={15} /></button>
-                    <button className="send" title="Envoyer" onClick={sendMessage}><Send size={16} /></button>
+                    <button className="send" title="Envoyer" disabled={isSendingServerMessage} onClick={() => void sendMessage()}><Send size={16} /></button>
                   </div>
-                  {selectedFile && <div className="composer-file-chip">{selectedFile.name} <button aria-label="Retirer le fichier" onClick={() => setSelectedFile(null)}><X size={12} /></button></div>}
+                  {selectedFile && <div className="composer-file-chip">{selectedFile.name} <button type="button" aria-label="Retirer le fichier" onClick={() => setSelectedFile(null)}><X size={12} /></button></div>}
                   {fileError && <p className="composer-feedback" role="alert">{fileError}</p>}
                   {isScheduleOpen && (
                     <div className="scheduled-compose-controls">
@@ -2293,7 +2492,7 @@ function DirectMessageView({
   onOpenProfile: () => void
   onCloseProfile: () => void
   onDraftChange: (value: string) => void
-  onSend: () => Promise<boolean>
+  onSend: (file: File | null) => Promise<boolean>
   onRemoveFriend: () => Promise<void>
   onToggleBlock: () => Promise<void>
   onReport: (reason: UserReportReason, details: string) => Promise<void>
@@ -2302,8 +2501,11 @@ function DirectMessageView({
 }) {
   const messageListRef = useRef<HTMLDivElement>(null)
   const cooldownTimer = useRef<number | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [isSending, setIsSending] = useState(false)
   const [isCoolingDown, setIsCoolingDown] = useState(false)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [fileError, setFileError] = useState('')
   const [showReportForm, setShowReportForm] = useState(false)
   const [reportReason, setReportReason] = useState<UserReportReason>('spam')
   const [reportDetails, setReportDetails] = useState('')
@@ -2328,10 +2530,12 @@ function DirectMessageView({
   }, [])
 
   const sendMessage = async () => {
-    if (isSending || isCoolingDown || isBlocked || !hasFriendship || !draft.trim()) return
+    if (isSending || isCoolingDown || isBlocked || !hasFriendship || (!draft.trim() && !selectedFile)) return
     setIsSending(true)
     try {
-      if (await onSend()) {
+      if (await onSend(selectedFile)) {
+        setSelectedFile(null)
+        setFileError('')
         setIsCoolingDown(true)
         cooldownTimer.current = window.setTimeout(() => {
           setIsCoolingDown(false)
@@ -2492,18 +2696,42 @@ function DirectMessageView({
                   </strong>
                   <time>{message.time}</time>
                 </div>
-                <p>{message.text}</p>
+                {message.text && <p>{message.text}</p>}
+                {message.attachments.map((attachment) => (
+                  <MessageAttachmentView key={attachment.id} attachment={attachment} />
+                ))}
               </div>
             </article>
             )
           })}
         </div>
         <form className="dm-composer" onSubmit={(event) => { event.preventDefault(); void sendMessage() }}>
+          <button type="button" className="dm-attachment-button" aria-label="Joindre une image ou un fichier" onClick={() => fileInputRef.current?.click()}><Plus size={17} /></button>
+          <input
+            ref={fileInputRef}
+            className="composer-file-input"
+            type="file"
+            aria-label="Choisir une image ou un fichier"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (!file) return
+              if (file.size > 10 * 1024 * 1024) {
+                setFileError('La limite est de 10 Mo par fichier.')
+                setSelectedFile(null)
+              } else {
+                setSelectedFile(file)
+                setFileError('')
+              }
+              event.target.value = ''
+            }}
+          />
           <input value={draft} maxLength={2000} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage() } }} placeholder={`Écrire à ${friendName}`} aria-label={`Message à ${friendName}`} />
-          <button type="submit" disabled={!draft.trim() || isSending || isCoolingDown || isBlocked || !hasFriendship} aria-label="Envoyer le message" title={isBlocked ? 'Débloque ce compte pour envoyer un message' : !hasFriendship ? 'Ajoute ce compte à tes amis pour envoyer un message' : 'Limite d’un message par seconde'}>
+          <button type="submit" disabled={(!draft.trim() && !selectedFile) || isSending || isCoolingDown || isBlocked || !hasFriendship} aria-label="Envoyer le message" title={isBlocked ? 'Débloque ce compte pour envoyer un message' : !hasFriendship ? 'Ajoute ce compte à tes amis pour envoyer un message' : 'Limite d’un message par seconde'}>
             <Send size={16} />
           </button>
         </form>
+        {selectedFile && <div className="composer-file-chip">{selectedFile.name} <button type="button" aria-label="Retirer le fichier" onClick={() => setSelectedFile(null)}><X size={12} /></button></div>}
+        {fileError && <p className="dm-error" role="alert">{fileError}</p>}
         {isBlocked && <p className="dm-error" role="status">Tu as bloqué ce compte. Débloque-le depuis son profil pour reprendre la conversation.</p>}
         {!isBlocked && !hasFriendship && <p className="dm-error" role="status">Cette personne n’est plus dans tes amis. Envoie-lui une nouvelle demande pour reprendre la conversation.</p>}
         {error && <p className="dm-error" role="alert">{error}</p>}
@@ -2794,6 +3022,8 @@ const builtInCommunitySounds = [
 function ServerSettingsView({
   community,
   currentUid,
+  memberProfiles,
+  currentAvatar,
   syncError,
   nitroPlan,
   showStaffButton,
@@ -2804,6 +3034,8 @@ function ServerSettingsView({
 }: {
   community: Community
   currentUid: string
+  memberProfiles: Record<string, FirebasePublicProfile>
+  currentAvatar: string
   syncError: string
   nitroPlan: NitroPlan | null
   showStaffButton: boolean
@@ -3113,7 +3345,17 @@ function ServerSettingsView({
               <div className="server-settings-card-heading"><div><h2>Membres du serveur</h2><p>Les rôles et actions sont appliqués par le Worker.</p></div><b>{members.length} membres</b></div>
               <div className="server-settings-list">
                 {members.map((member) => <article className="server-member-row" key={member.uid}>
-                  <div><strong>{member.displayName}</strong><small>@{member.username} · {member.uid === community.ownerUid ? 'Propriétaire' : member.uid.slice(0, 12)}</small></div>
+                  <ProfileAvatar
+                    image={memberProfiles[member.uid]?.avatar ?? (member.uid === currentUid ? currentAvatar : '')}
+                    overlay={memberProfiles[member.uid]?.avatarOverlay ?? ''}
+                    frame={memberProfiles[member.uid]?.avatarFrame ?? 'none'}
+                    effect={memberProfiles[member.uid]?.avatarEffect ?? 'none'}
+                    effectColor={memberProfiles[member.uid]?.effectColor ?? '#8e7bff'}
+                    fallback={(memberProfiles[member.uid]?.name ?? member.displayName).slice(0, 2).toUpperCase()}
+                    className="server-member-row-avatar"
+                    backgroundColor={community.color}
+                  />
+                  <div><strong>{memberProfiles[member.uid]?.name ?? member.displayName}</strong><small>@{memberProfiles[member.uid]?.handle ?? member.username} · {member.uid === community.ownerUid ? 'Propriétaire' : member.uid.slice(0, 12)}</small></div>
                   {canManageRoles && member.uid !== community.ownerUid && <div className="server-member-role-list">
                     {community.roles.map((role) => <label key={role.id}><input type="checkbox" checked={member.roleIds.includes(role.id)} onChange={(event) => {
                       const roleIds = event.target.checked ? [...member.roleIds, role.id] : member.roleIds.filter((id) => id !== role.id)

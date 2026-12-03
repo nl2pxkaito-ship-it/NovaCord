@@ -40,6 +40,22 @@ export type CommunityMember = {
   joinedAt: string
 }
 
+export type MessageAttachment = {
+  id: string
+  name: string
+  type: string
+  size: number
+}
+
+export type CommunityChatMessage = {
+  id: string
+  senderUid: string
+  author: string
+  text: string
+  createdAt: string
+  attachments: MessageAttachment[]
+}
+
 export type CommunityInvite = {
   code: string
   expires_at: string
@@ -199,4 +215,47 @@ export function isCommunityMember(value: unknown): value is CommunityMember {
     && Array.isArray(value.roleIds)
     && value.roleIds.every((roleId) => typeof roleId === 'string')
     && typeof value.joinedAt === 'string'
+}
+
+const sharedAttachmentTypes = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'text/plain',
+  'application/zip',
+])
+
+export function isMessageAttachment(value: unknown): value is MessageAttachment {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && /^[\da-f-]{36}$/i.test(value.id)
+    && typeof value.name === 'string'
+    && value.name.length > 0
+    && value.name.length <= 120
+    && typeof value.type === 'string'
+    && sharedAttachmentTypes.has(value.type)
+    && typeof value.size === 'number'
+    && Number.isInteger(value.size)
+    && value.size > 0
+    && value.size <= 10 * 1024 * 1024
+}
+
+export function isCommunityChatMessage(value: unknown): value is CommunityChatMessage {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && typeof value.senderUid === 'string'
+    && typeof value.author === 'string'
+    && typeof value.text === 'string'
+    && typeof value.createdAt === 'string'
+    && Array.isArray(value.attachments)
+    && value.attachments.length <= 5
+    && value.attachments.every(isMessageAttachment)
 }

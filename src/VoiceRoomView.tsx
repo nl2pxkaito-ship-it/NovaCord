@@ -7,6 +7,7 @@ type VoiceChannel = { id: string; name: string }
 type ParticipantCard = {
   id: string
   name: string
+  avatarKey: string
   isLocal: boolean
   speaking: boolean
   microphoneEnabled: boolean
@@ -55,6 +56,7 @@ function snapshotParticipants(room: Room): ParticipantCard[] {
   return [room.localParticipant, ...room.remoteParticipants.values()].map((participant) => ({
     id: participant.identity,
     name: participant.name || 'Membre NovaCord',
+    avatarKey: participant.metadata ?? '',
     isLocal: participant.isLocal,
     speaking: participant.isSpeaking,
     microphoneEnabled: participant.isMicrophoneEnabled,
@@ -110,6 +112,7 @@ function VoiceMediaTile({ tile }: { tile: MediaTile }) {
 export function VoiceRoomView({
   channel,
   profileName,
+  participantAvatars,
   availableSounds,
   muted,
   onJoin,
@@ -118,6 +121,7 @@ export function VoiceRoomView({
 }: {
   channel: VoiceChannel
   profileName: string
+  participantAvatars: Record<string, string>
   availableSounds?: string[]
   muted: boolean
   onJoin: () => void
@@ -494,7 +498,11 @@ export function VoiceRoomView({
           <section className="voice-participant-list" aria-label="Participants connectés">
             {participants.map((participant) => (
               <article className={`voice-participant-card ${participant.speaking ? 'speaking' : ''}`} key={participant.id}>
-                <div className="voice-participant-avatar">{participant.name.slice(0, 2).toUpperCase()}</div>
+                <div className="voice-participant-avatar">
+                  {participantAvatars[participant.avatarKey]
+                    ? <img src={participantAvatars[participant.avatarKey]} alt="" />
+                    : participant.name.slice(0, 2).toUpperCase()}
+                </div>
                 <strong>{participant.name}{participant.isLocal ? ' (toi)' : ''}</strong>
                 <span>{participant.microphoneEnabled ? 'Micro ouvert' : 'Micro coupé'}{participant.cameraEnabled ? ' · Caméra' : ''}{participant.screenShareEnabled ? ' · Écran' : ''}</span>
               </article>

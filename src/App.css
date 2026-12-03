@@ -115,6 +115,12 @@ button { border: 0; color: inherit; background: none; }
 .voice-room > button.active { color:#b8adff;background:rgba(128,108,255,.1);border-radius:6px; }
 .voice-user { height:27px;margin-left:31px;display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11px; }
 .voice-user span { width:22px;height:22px;border-radius:50%;display:grid;place-items:center;color:white;font-size:8px;font-weight:800;background:#7967c8; }
+.server-member-sidebar { padding-bottom:8px; }
+.server-member-sidebar .group-label > span { margin-left:auto;color:var(--muted);letter-spacing:0; }
+.server-member-sidebar-row { min-width:0;height:32px;padding:2px 6px;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px; }
+.server-member-sidebar-row > span { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.server-member-sidebar-avatar { width:23px;height:23px;flex:0 0 auto;border-radius:50%;display:grid;place-items:center;color:white;font-size:7px;font-weight:800; }
+.server-member-error { margin:5px;color:#ff9da4;font-size:9px;overflow-wrap:anywhere; }
 .user-bar { height:58px;padding:8px 8px;display:flex;align-items:center;gap:7px;background:#14151c;border-top:1px solid var(--line); }
 .light .user-bar { background:#eff1f5; }
 .avatar { width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:white;font-size:9px;font-weight:800;position:relative;flex:0 0 auto; }
@@ -169,6 +175,15 @@ button { border: 0; color: inherit; background: none; }
 .light .message-body p { color:#515562; }
 .message-attachment { width:max-content;max-width:100%;margin-top:7px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;display:flex;align-items:center;gap:7px;color:#c5bbff;font-size:10px;overflow-wrap:anywhere; }
 .message-attachment small { color:var(--muted); }
+.message-file-attachment { width:max-content;max-width:100%;margin-top:7px; }
+.message-file-attachment button { max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;display:flex;align-items:center;gap:7px;color:#c5bbff;font-size:10px;overflow-wrap:anywhere;text-align:left; }
+.message-file-attachment small { color:var(--muted);white-space:nowrap; }
+.message-file-attachment > span { display:block;margin-top:4px;color:#ff9da4;font-size:9px;overflow-wrap:anywhere; }
+.message-image-attachment { max-width:min(420px,100%);margin-top:8px; }
+.message-image-attachment a { display:inline-block;max-width:100%;overflow:hidden;border:1px solid var(--line);border-radius:9px; }
+.message-image-attachment img { display:block;max-width:100%;max-height:360px;object-fit:contain; }
+.message-image-attachment > span { display:block;margin-top:4px;color:#ff9da4;font-size:9px;overflow-wrap:anywhere; }
+.server-message-error { margin:8px 0;padding:8px 10px;border:1px solid rgba(255,111,125,.35);border-radius:7px;background:rgba(255,111,125,.08);color:#ffabb2;font-size:10px;overflow-wrap:anywhere; }
 .reactions { display:flex;gap:5px;margin-top:7px; }
 .reactions button { height:24px;padding:0 8px;border-radius:12px;background:#242631;border:1px solid var(--line);color:#cfd2dc;font-size:10px; }
 .composer-wrap { padding:8px 18px 16px; }
@@ -286,6 +301,7 @@ button { border: 0; color: inherit; background: none; }
 .voice-participant-card { min-width:170px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel);display:grid;grid-template-columns:34px minmax(0,1fr);grid-template-rows:18px 15px;align-items:center;column-gap:9px;text-align:left; }
 .voice-participant-card.speaking { border-color:#51cf91;box-shadow:0 0 0 1px rgba(81,207,145,.2); }
 .voice-participant-avatar { width:32px;height:32px;grid-row:1/3;border-radius:50%;background:#7967c8;display:grid;place-items:center;color:white;font-size:9px;font-weight:800; }
+.voice-participant-avatar img { width:100%;height:100%;border-radius:inherit;object-fit:cover; }
 .voice-participant-card strong { overflow:hidden;color:#f0eff7;font-size:9px;text-overflow:ellipsis;white-space:nowrap; }
 .voice-participant-card > span { overflow:hidden;color:var(--muted);font-size:8px;text-overflow:ellipsis;white-space:nowrap; }
 .voice-message { margin:0;padding:9px 11px;border:1px solid rgba(227,177,73,.18);border-radius:7px;background:rgba(227,177,73,.05);color:#e1cc95;font-size:9px;line-height:1.45; }
@@ -356,6 +372,7 @@ button { border: 0; color: inherit; background: none; }
 .server-boost-levels > div { min-height:58px;padding:9px;border:1px solid var(--line);border-radius:8px;display:grid;align-content:center;gap:4px;color:#aeb2bf;font-size:9px; }
 .server-boost-levels > div.active { border-color:rgba(128,108,255,.5);background:rgba(128,108,255,.1);color:#e4ddff; }
 .server-member-row { align-items:flex-start!important; }
+.server-member-row-avatar { width:32px;height:32px;flex:0 0 auto;border-radius:50%;display:grid;place-items:center;color:white;font-size:9px;font-weight:800; }
 .server-member-row > div:first-child { min-width:120px;display:grid;gap:4px; }
 .server-member-row > div:first-child small { color:#9da0aa;font-size:9px;overflow-wrap:anywhere; }
 .server-member-role-list { display:flex;flex:1 1 100%;flex-wrap:wrap;gap:5px; }
@@ -799,6 +816,8 @@ button { border: 0; color: inherit; background: none; }
 .dm-composer input { min-width:0;flex:1;height:36px;padding:0 9px;border:0;outline:0;background:transparent;color:var(--text);font-size:12px; }
 .dm-composer button { width:34px;height:34px;border-radius:7px;background:#7967df;color:white;display:grid;place-items:center; }
 .dm-composer button:disabled { opacity:.45;cursor:not-allowed; }
+.dm-composer .dm-attachment-button { width:30px;flex:0 0 auto;background:transparent;color:var(--muted); }
+.dm-composer .dm-attachment-button:hover { color:var(--text);background:rgba(255,255,255,.06); }
 .dm-error { margin:6px 4px 0;color:#ff9da4;font-size:10px; }
 .dm-profile-backdrop { position:fixed;inset:0;z-index:30;background:rgba(8,9,13,.72);display:grid;place-items:center;padding:18px; }
 .dm-profile-card { position:relative;width:min(390px,100%);overflow:hidden;border:1px solid rgba(255,255,255,.1);border-radius:14px;background:#24252c;color:#f0f1f5;box-shadow:0 20px 70px rgba(0,0,0,.45); }

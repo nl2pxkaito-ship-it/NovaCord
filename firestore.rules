@@ -80,6 +80,45 @@ service cloud.firestore {
           && canInteract(firstUid, secondUid);
     }
 
+    function isValidMessageAttachment(attachment) {
+      return attachment is map
+        && attachment.keys().hasOnly(['id', 'name', 'type', 'size'])
+        && attachment.id is string
+        && attachment.id.size() == 36
+        && attachment.name is string
+        && attachment.name.size() > 0
+        && attachment.name.size() <= 120
+        && attachment.type in [
+          'image/png',
+          'image/jpeg',
+          'image/gif',
+          'image/webp',
+          'application/pdf',
+          'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.ms-excel',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'application/vnd.ms-powerpoint',
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          'text/plain',
+          'application/zip'
+        ]
+        && attachment.size is int
+        && attachment.size > 0
+        && attachment.size <= 10485760;
+    }
+
+    function isValidMessageAttachments(data) {
+      return !('attachments' in data)
+        || (data.attachments is list
+          && data.attachments.size() <= 5
+          && (data.attachments.size() < 1 || isValidMessageAttachment(data.attachments[0]))
+          && (data.attachments.size() < 2 || isValidMessageAttachment(data.attachments[1]))
+          && (data.attachments.size() < 3 || isValidMessageAttachment(data.attachments[2]))
+          && (data.attachments.size() < 4 || isValidMessageAttachment(data.attachments[3]))
+          && (data.attachments.size() < 5 || isValidMessageAttachment(data.attachments[4])));
+    }
+
     match /users/{uid} {
       allow get, list: if signedIn();
       allow create: if signedIn()
@@ -322,14 +361,18 @@ service cloud.firestore {
 
         allow read: if isConversationMember();
         allow create: if isConversationMember()
-          && request.resource.data.keys().hasOnly(['senderUid', 'author', 'text', 'sentAt'])
+          && request.resource.data.keys().hasOnly(['senderUid', 'author', 'text', 'attachments', 'sentAt'])
+          && isValidMessageAttachments(request.resource.data)
           && request.resource.data.senderUid == request.auth.uid
           && request.resource.data.author is string
           && request.resource.data.author.size() >= 1
           && request.resource.data.author.size() <= 32
           && request.resource.data.text is string
-          && request.resource.data.text.size() >= 1
           && request.resource.data.text.size() <= 2000
+          && (request.resource.data.text.size() >= 1
+            || ('attachments' in request.resource.data
+              && request.resource.data.attachments is list
+              && request.resource.data.attachments.size() > 0))
           && request.resource.data.sentAt == request.time
           && getAfter(
             /databases/$(database)/documents/conversations/$(conversationId)

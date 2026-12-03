@@ -22,13 +22,17 @@ import {
   isCommunity,
   isCommunityAuditLog,
   isCommunityBan,
+  isCommunityChatMessage,
   isCommunityInvite,
   isCommunityMember,
+  isMessageAttachment,
   type Community,
   type CommunityAuditLog,
   type CommunityBan,
+  type CommunityChatMessage,
   type CommunityInvite,
   type CommunityMember,
+  type MessageAttachment,
 } from './serverCommunities'
 
 export type AccountStatusLevel = 'good' | 'limited' | 'very-limited' | 'at-risk' | 'suspended'
@@ -211,6 +215,35 @@ export async function fetchFirebaseCommunityMembers(communityId: string): Promis
   return result.members
 }
 
+export async function fetchFirebaseCommunityMessages(
+  communityId: string,
+  channelId: string,
+): Promise<CommunityChatMessage[]> {
+  const result = await requestCommunityAction('list-messages', { communityId, channelId })
+  if (!Array.isArray(result.messages) || !result.messages.every(isCommunityChatMessage)) {
+    throw new Error('La liste des messages du serveur reçue est invalide.')
+  }
+  return result.messages
+}
+
+export async function sendFirebaseCommunityMessage(
+  communityId: string,
+  channelId: string,
+  text: string,
+  attachments: MessageAttachment[],
+): Promise<CommunityChatMessage> {
+  const result = await requestCommunityAction('send-message', {
+    communityId,
+    channelId,
+    text,
+    attachmentIds: attachments.map((attachment) => attachment.id),
+  })
+  if (!isRecord(result) || !isCommunityChatMessage(result.message)) {
+    throw new Error('Le message envoyé par le serveur est invalide.')
+  }
+  return result.message
+}
+
 export async function fetchFirebaseCommunityInvites(communityId: string): Promise<CommunityInvite[]> {
   const result = await requestCommunityAction('list-invites', { communityId })
   if (!Array.isArray(result.invites) || !result.invites.every(isCommunityInvite)) {
@@ -368,6 +401,59 @@ export async function fetchLiveKitVoiceCredentials(roomName: string, displayName
     throw new Error('Le backend a renvoyé un jeton vocal invalide.')
   }
   return { serverUrl: result.serverUrl, token: result.token }
+}
+
+export async function uploadFirebaseMessageAttachment(
+  file: File,
+  scope: { type: 'dm'; peerUid: string } | { type: 'server'; communityId: string; channelId: string },
+): Promise<MessageAttachment> {
+  if (!apiBaseUrl) {
+    throw new Error('Le backend gratuit n’est pas configuré. Ajoute VITE_API_BASE_URL dans les variables du site.')
+  }
+  const form = new FormData()
+  form.set('file', file)
+  form.set('scope', scope.type)
+  if (scope.type === 'dm') form.set('peerUid', scope.peerUid)
+  else {
+    form.set('communityId', scope.communityId)
+    form.set('channelId', scope.channelId)
+  }
+  const token = await getFirebaseIdToken()
+  const response = await fetch(`${apiBaseUrl}/api/backend/attachment`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  })
+  const result: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = isRecord(result) && typeof result.error === 'string'
+      ? result.error
+      : `Le backend a répondu avec le code ${response.status}.`
+    throw new Error(message)
+  }
+  if (!isRecord(result) || !isMessageAttachment(result.attachment)) {
+    throw new Error('Le backend a renvoyé une pièce jointe invalide.')
+  }
+  return result.attachment
+}
+
+export async function downloadFirebaseMessageAttachment(id: string): Promise<Blob> {
+  if (!apiBaseUrl) {
+    throw new Error('Le backend gratuit n’est pas configuré. Ajoute VITE_API_BASE_URL dans les variables du site.')
+  }
+  if (!/^[\da-f-]{36}$/i.test(id)) throw new Error('Identifiant de pièce jointe invalide.')
+  const token = await getFirebaseIdToken()
+  const response = await fetch(`${apiBaseUrl}/api/backend/attachment?id=${encodeURIComponent(id)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  if (!response.ok) {
+    const result: unknown = await response.json().catch(() => null)
+    const message = isRecord(result) && typeof result.error === 'string'
+      ? result.error
+      : `Le backend a répondu avec le code ${response.status}.`
+    throw new Error(message)
+  }
+  return response.blob()
 }
 
 export async function fetchDirectCallVoiceCredentials(callId: string): Promise<LiveKitVoiceCredentials> {

@@ -20,6 +20,7 @@ import {
 } from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
 import { getFirebaseFirestore } from './firebaseAuth'
+import { isMessageAttachment, type MessageAttachment } from './serverCommunities'
 
 export type FriendContact = {
   id: string
@@ -50,6 +51,7 @@ export type DirectMessage = {
   text: string
   author: string
   time: string
+  attachments: MessageAttachment[]
 }
 
 export type FirebaseDirectCall = {
@@ -799,7 +801,12 @@ export function subscribeFirebaseDirectMessages(
       try {
         onMessages(snapshot.docs.map((message) => {
           const data = message.data()
-          if (typeof data.text !== 'string' || typeof data.author !== 'string') {
+          if (
+            typeof data.text !== 'string'
+            || typeof data.author !== 'string'
+            || (data.attachments !== undefined
+              && (!Array.isArray(data.attachments) || data.attachments.length > 5 || !data.attachments.every(isMessageAttachment)))
+          ) {
             throw new Error('Un message reçu dans Firestore est invalide.')
           }
           const sentAt = data.sentAt?.toDate?.()
@@ -808,6 +815,7 @@ export function subscribeFirebaseDirectMessages(
             senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
             text: data.text,
             author: data.author,
+            attachments: Array.isArray(data.attachments) ? data.attachments : [],
             time: sentAt instanceof Date
               ? sentAt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
               : '…',
@@ -829,9 +837,15 @@ export async function sendFirebaseDirectMessage(
   friendUid: string,
   author: string,
   textInput: string,
+  attachments: MessageAttachment[] = [],
 ): Promise<void> {
   const text = textInput.trim()
-  if (!text || text.length > 2000) throw new Error('Un message doit contenir entre 1 et 2 000 caractères.')
+  if ((!text && attachments.length === 0) || text.length > 2000) {
+    throw new Error('Écris un message ou ajoute un fichier; le texte est limité à 2 000 caractères.')
+  }
+  if (attachments.length > 5 || !attachments.every(isMessageAttachment)) {
+    throw new Error('La liste des pièces jointes est invalide.')
+  }
   const db = getFirebaseFirestore()
   const conversationRef = doc(db, 'conversations', directConversationId(uid, friendUid))
   const messageRef = doc(collection(conversationRef, 'messages'))
@@ -851,6 +865,7 @@ export async function sendFirebaseDirectMessage(
       senderUid: uid,
       author: author.slice(0, 32),
       text,
+      ...(attachments.length ? { attachments } : {}),
       sentAt: serverTimestamp(),
     })
   })

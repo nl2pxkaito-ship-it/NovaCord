@@ -3,6 +3,7 @@ import { hasFreeNitroEntitlement, rootOwnerUid } from './ownerNitro'
 
 interface Env {
   DB: D1Database
+  ATTACHMENTS: R2Bucket
   FIREBASE_PROJECT_ID: string
   GOOGLE_SERVICE_ACCOUNT_JSON: string
   LIVEKIT_URL: string
@@ -35,6 +36,36 @@ interface CommunityMemberRow {
   username: string
   role_ids_json: string
   joined_at: string
+}
+
+interface CommunityMessageRow {
+  id: string
+  sender_uid: string
+  author: string
+  message_text: string
+  attachments_json: string
+  created_at: string
+}
+
+interface AttachmentRow {
+  id: string
+  object_key: string
+  scope_type: 'dm' | 'server'
+  community_id: string | null
+  channel_id: string | null
+  sender_uid: string
+  recipient_uid: string | null
+  file_name: string
+  content_type: string
+  file_size: number
+  created_at: string
+}
+
+interface MessageAttachment {
+  id: string
+  name: string
+  type: string
+  size: number
 }
 
 interface CommunityInviteRow {
@@ -532,6 +563,7 @@ async function createLiveKitToken(
   displayName: string,
   roomName: string,
   microphoneOnly: boolean,
+  metadata = '',
 ): Promise<{ serverUrl: string; token: string }> {
   if (
     !/^wss:\/\/[^\s]+$/i.test(env.LIVEKIT_URL ?? '')
@@ -558,6 +590,7 @@ async function createLiveKitToken(
     iat: now,
     exp: now + 2 * 60 * 60,
     jti: crypto.randomUUID(),
+    ...(metadata ? { metadata } : {}),
     video: grants,
   })))
   const signingInput = `${header}.${payload}`
@@ -573,12 +606,14 @@ async function createLiveKitToken(
 }
 
 async function createVoiceToken(request: Request, env: Env): Promise<Response> {
-  await authenticate(request, env)
+  const user = await authenticate(request, env)
   const data = await readJson(request)
   const roomName = typeof data.roomName === 'string' ? data.roomName.trim() : ''
   const displayName = typeof data.displayName === 'string' ? data.displayName.trim().slice(0, 48) : ''
   if (!liveKitRoomPattern.test(roomName)) throw new HttpError(400, 'Le code du salon vocal est invalide.')
-  return response(await createLiveKitToken(env, crypto.randomUUID(), displayName, roomName, false))
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(user.uid)))
+  const metadata = `u_${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+  return response(await createLiveKitToken(env, crypto.randomUUID(), displayName, roomName, false, metadata))
 }
 
 async function createDirectCallVoiceToken(request: Request, env: Env): Promise<Response> {
@@ -804,6 +839,137 @@ export function toPublicCommunityMember(member: CommunityMemberRow) {
   }
 }
 
+const maxAttachmentSize = 10 * 1024 * 1024
+const attachmentTypesByExtension: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  txt: 'text/plain',
+  zip: 'application/zip',
+}
+
+export function attachmentContentType(fileName: string): string | null {
+  const extension = fileName.split('.').at(-1)?.toLowerCase() ?? ''
+  return attachmentTypesByExtension[extension] ?? null
+}
+
+function publicAttachment(row: AttachmentRow): MessageAttachment {
+  return {
+    id: row.id,
+    name: row.file_name,
+    type: row.content_type,
+    size: row.file_size,
+  }
+}
+
+function isMessageAttachment(value: unknown): value is MessageAttachment {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && /^[\da-f-]{36}$/i.test(value.id)
+    && typeof value.name === 'string'
+    && value.name.length > 0
+    && value.name.length <= 120
+    && typeof value.type === 'string'
+    && Object.values(attachmentTypesByExtension).includes(value.type)
+    && typeof value.size === 'number'
+    && Number.isInteger(value.size)
+    && value.size > 0
+    && value.size <= maxAttachmentSize
+}
+
+function parseMessageAttachments(serialized: string): MessageAttachment[] {
+  let attachments: unknown
+  try {
+    attachments = JSON.parse(serialized)
+  } catch {
+    throw new HttpError(500, 'Les pièces jointes enregistrées sont illisibles.')
+  }
+  if (!Array.isArray(attachments) || !attachments.every(isMessageAttachment)) {
+    throw new HttpError(500, 'Les pièces jointes enregistrées sont invalides.')
+  }
+  return attachments
+}
+
+async function validateUploadedAttachments(
+  env: Env,
+  ids: unknown,
+  user: AuthenticatedUser,
+  scope: { type: 'dm'; peerUid: string } | { type: 'server'; communityId: string; channelId: string },
+): Promise<MessageAttachment[]> {
+  if (ids === undefined) return []
+  if (!Array.isArray(ids) || ids.length > 5 || !ids.every((id) => typeof id === 'string' && /^[\da-f-]{36}$/i.test(id))) {
+    throw new HttpError(400, 'La liste des pièces jointes est invalide.')
+  }
+  if (new Set(ids).size !== ids.length) throw new HttpError(400, 'Une pièce jointe est répétée.')
+  if (ids.length === 0) return []
+
+  const placeholders = ids.map(() => '?').join(', ')
+  const scopeFilter = scope.type === 'dm'
+    ? 'scope_type = ? AND community_id IS NULL AND channel_id IS NULL AND recipient_uid = ?'
+    : 'scope_type = ? AND community_id = ? AND channel_id = ? AND recipient_uid IS NULL'
+  const scopeValues = scope.type === 'dm'
+    ? ['dm', scope.peerUid]
+    : ['server', scope.communityId, scope.channelId]
+  const rows = await env.DB.prepare(
+    `SELECT id, object_key, scope_type, community_id, channel_id, sender_uid, recipient_uid, file_name, content_type, file_size, created_at FROM message_attachments WHERE sender_uid = ? AND ${scopeFilter} AND id IN (${placeholders})`,
+  ).bind(user.uid, ...scopeValues, ...ids).all<AttachmentRow>()
+  if (rows.results.length !== ids.length) {
+    throw new HttpError(400, 'Une pièce jointe n’appartient pas à cette conversation.')
+  }
+  const byId = new Map(rows.results.map((row) => [row.id, row]))
+  return ids.map((id) => {
+    const row = byId.get(id)
+    if (!row) throw new HttpError(400, 'Une pièce jointe est introuvable.')
+    return publicAttachment(row)
+  })
+}
+
+function communityTextChannel(community: CommunityRow, channelId: string): void {
+  const data = parseCommunityJson(community.community_json)
+  const channels = data.channels
+  if (!Array.isArray(channels)) throw new HttpError(500, 'La liste des salons enregistrée est invalide.')
+  const channel = channels.find((entry: unknown) => isRecord(entry) && entry.id === channelId)
+  if (!isRecord(channel) || channel.type !== 'text') {
+    throw new HttpError(404, 'Ce salon textuel n’existe pas dans ce serveur.')
+  }
+}
+
+async function requireCurrentFriendship(env: Env, firstUid: string, secondUid: string): Promise<void> {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(secondUid) || firstUid === secondUid) {
+    throw new HttpError(400, 'Identifiant de conversation invalide.')
+  }
+  const firestoreAccessToken = await getAdminAccessToken(env)
+  const [firstFriend, secondFriend, firstBlock, secondBlock] = await Promise.all([
+    getFirestoreDocument(env, firestoreAccessToken, `users/${firstUid}/friends/${secondUid}`),
+    getFirestoreDocument(env, firestoreAccessToken, `users/${secondUid}/friends/${firstUid}`),
+    getFirestoreDocument(env, firestoreAccessToken, `users/${firstUid}/blocked/${secondUid}`),
+    getFirestoreDocument(env, firestoreAccessToken, `users/${secondUid}/blocked/${firstUid}`),
+  ])
+  if (!firstFriend || !secondFriend || firstBlock || secondBlock) {
+    throw new HttpError(403, 'Les pièces jointes sont réservées aux amis qui ne se sont pas bloqués.')
+  }
+}
+
+async function getUploadedAttachment(
+  env: Env,
+  id: string,
+): Promise<AttachmentRow> {
+  const row = await env.DB.prepare(
+    'SELECT id, object_key, scope_type, community_id, channel_id, sender_uid, recipient_uid, file_name, content_type, file_size, created_at FROM message_attachments WHERE id = ?',
+  ).bind(id).first<AttachmentRow>()
+  if (!row) throw new HttpError(404, 'Cette pièce jointe est introuvable.')
+  return row
+}
+
 async function logCommunityAction(
   env: Env,
   communityId: string,
@@ -925,6 +1091,205 @@ async function joinCommunity(
   return response({ community: publicCommunity(community, communityRow.owner_uid) })
 }
 
+async function listCommunityMessages(
+  env: Env,
+  user: AuthenticatedUser,
+  community: CommunityRow,
+  data: Record<string, unknown>,
+): Promise<Response> {
+  const channelId = typeof data.channelId === 'string' ? data.channelId : ''
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(channelId)) throw new HttpError(400, 'Identifiant de salon invalide.')
+  await requireCommunityPermission(env, user, community, 'viewChannels')
+  communityTextChannel(community, channelId)
+  const rows = await env.DB.prepare(
+    'SELECT id, sender_uid, author, message_text, attachments_json, created_at FROM community_messages WHERE community_id = ? AND channel_id = ? ORDER BY created_at DESC LIMIT 100',
+  ).bind(community.id, channelId).all<CommunityMessageRow>()
+  const messages = rows.results.reverse().map((row) => ({
+    id: row.id,
+    senderUid: row.sender_uid,
+    author: row.author,
+    text: row.message_text,
+    createdAt: row.created_at,
+    attachments: parseMessageAttachments(row.attachments_json),
+  }))
+  return response({ messages })
+}
+
+async function sendCommunityMessage(
+  env: Env,
+  user: AuthenticatedUser,
+  community: CommunityRow,
+  data: Record<string, unknown>,
+): Promise<Response> {
+  const channelId = typeof data.channelId === 'string' ? data.channelId : ''
+  const text = typeof data.text === 'string' ? data.text.trim() : ''
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(channelId)) throw new HttpError(400, 'Identifiant de salon invalide.')
+  if (text.length > 2000) throw new HttpError(400, 'Un message ne peut pas dépasser 2 000 caractères.')
+  await requireCommunityPermission(env, user, community, 'sendMessages')
+  communityTextChannel(community, channelId)
+  const attachments = await validateUploadedAttachments(env, data.attachmentIds, user, {
+    type: 'server',
+    communityId: community.id,
+    channelId,
+  })
+  if (!text && attachments.length === 0) throw new HttpError(400, 'Écris un message ou ajoute un fichier.')
+  const member = await env.DB.prepare(
+    'SELECT display_name FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+  ).bind(community.id, user.uid).first<{ display_name: string }>()
+  if (!member) throw new HttpError(403, 'Tu ne fais pas partie de ce serveur.')
+  const message = {
+    id: crypto.randomUUID(),
+    senderUid: user.uid,
+    author: member.display_name,
+    text,
+    createdAt: new Date().toISOString(),
+    attachments,
+  }
+  await env.DB.prepare(
+    'INSERT INTO community_messages (id, community_id, channel_id, sender_uid, author, message_text, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).bind(
+    message.id,
+    community.id,
+    channelId,
+    message.senderUid,
+    message.author,
+    message.text,
+    JSON.stringify(message.attachments),
+    message.createdAt,
+  ).run()
+  return response({ message })
+}
+
+async function uploadAttachment(request: Request, env: Env): Promise<Response> {
+  const user = await authenticate(request, env)
+  const declaredLength = Number(request.headers.get('Content-Length') ?? 0)
+  if (declaredLength > maxAttachmentSize + 65_536) {
+    throw new HttpError(413, 'La limite est de 10 Mo par fichier.')
+  }
+
+  let form: FormData
+  try {
+    form = await request.formData()
+  } catch {
+    throw new HttpError(400, 'Le formulaire de fichier est invalide.')
+  }
+  const file = form.get('file')
+  if (!(file instanceof File)) throw new HttpError(400, 'Sélectionne un fichier à envoyer.')
+  const submittedName = file.name.split(/[\\/]/).at(-1) ?? ''
+  const fileName = Array.from(submittedName, (character) => (
+    character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127 ? character : ''
+  )).join('').trim().slice(0, 120)
+  const contentType = attachmentContentType(fileName)
+  if (!fileName || !contentType) {
+    throw new HttpError(415, 'Types acceptés : images, PDF, documents Office, TXT et ZIP.')
+  }
+  if (file.size < 1 || file.size > maxAttachmentSize) throw new HttpError(413, 'La limite est de 10 Mo par fichier.')
+
+  const scope = form.get('scope')
+  let scopeType: 'dm' | 'server'
+  let communityId: string | null = null
+  let channelId: string | null = null
+  let recipientUid: string | null = null
+  if (scope === 'dm') {
+    const peerUid = form.get('peerUid')
+    if (typeof peerUid !== 'string') throw new HttpError(400, 'La conversation privée est invalide.')
+    await requireCurrentFriendship(env, user.uid, peerUid)
+    scopeType = 'dm'
+    recipientUid = peerUid
+  } else if (scope === 'server') {
+    const submittedCommunityId = form.get('communityId')
+    const submittedChannelId = form.get('channelId')
+    if (typeof submittedCommunityId !== 'string' || typeof submittedChannelId !== 'string') {
+      throw new HttpError(400, 'Le salon serveur est invalide.')
+    }
+    const community = await getCommunity(env, submittedCommunityId)
+    await requireCommunityPermission(env, user, community, 'sendMessages')
+    communityTextChannel(community, submittedChannelId)
+    scopeType = 'server'
+    communityId = community.id
+    channelId = submittedChannelId
+  } else {
+    throw new HttpError(400, 'La destination du fichier est invalide.')
+  }
+
+  const id = crypto.randomUUID()
+  const objectKey = `attachments/${id}`
+  const createdAt = new Date().toISOString()
+  await env.ATTACHMENTS.put(objectKey, file.stream(), { httpMetadata: { contentType } })
+  try {
+    await env.DB.prepare(
+      'INSERT INTO message_attachments (id, object_key, scope_type, community_id, channel_id, sender_uid, recipient_uid, file_name, content_type, file_size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).bind(
+      id,
+      objectKey,
+      scopeType,
+      communityId,
+      channelId,
+      user.uid,
+      recipientUid,
+      fileName,
+      contentType,
+      file.size,
+      createdAt,
+    ).run()
+  } catch (error) {
+    await env.ATTACHMENTS.delete(objectKey).catch((cleanupError: unknown) => {
+      console.error('Could not clean up an orphaned R2 attachment.', cleanupError)
+    })
+    throw error
+  }
+  return response({ attachment: { id, name: fileName, type: contentType, size: file.size } })
+}
+
+async function downloadAttachment(request: Request, env: Env): Promise<Response> {
+  const user = await authenticate(request, env)
+  const id = new URL(request.url).searchParams.get('id') ?? ''
+  if (!/^[\da-f-]{36}$/i.test(id)) throw new HttpError(400, 'Identifiant de pièce jointe invalide.')
+  const attachment = await getUploadedAttachment(env, id)
+  if (attachment.scope_type === 'dm') {
+    const peerUid = user.uid === attachment.sender_uid
+      ? attachment.recipient_uid
+      : user.uid === attachment.recipient_uid
+        ? attachment.sender_uid
+        : null
+    if (!peerUid) throw new HttpError(403, 'Tu n’as pas accès à cette pièce jointe.')
+    await requireCurrentFriendship(env, user.uid, peerUid)
+  } else {
+    if (!attachment.community_id || !attachment.channel_id) {
+      throw new HttpError(500, 'La destination de cette pièce jointe est invalide.')
+    }
+    const community = await getCommunity(env, attachment.community_id)
+    await requireCommunityPermission(env, user, community, 'viewChannels')
+    communityTextChannel(community, attachment.channel_id)
+  }
+  const object = await env.ATTACHMENTS.get(attachment.object_key)
+  if (!object) throw new HttpError(404, 'Le fichier n’est plus disponible.')
+  const safeFallbackName = attachment.file_name.replace(/[^\x20-\x7e]|["\\;]/g, '_') || 'fichier'
+  const headers = new Headers({
+    'Content-Type': attachment.content_type,
+    'Content-Length': String(attachment.file_size),
+    'Content-Disposition': `inline; filename="${safeFallbackName}"; filename*=UTF-8''${encodeURIComponent(attachment.file_name)}`,
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+  })
+  return new Response(object.body, { headers })
+}
+
+async function handleAttachmentBackend(request: Request, env: Env): Promise<Response> {
+  try {
+    if (request.method === 'POST') return await uploadAttachment(request, env)
+    if (request.method === 'GET') return await downloadAttachment(request, env)
+    return response({ error: 'Méthode non autorisée.' }, 405)
+  } catch (error) {
+    const status = error instanceof HttpError ? error.status : 500
+    if (!(error instanceof HttpError)) console.error('Attachment request failed.', error)
+    return response(
+      { error: error instanceof HttpError ? error.message : 'Le service de fichiers est momentanément indisponible.' },
+      status,
+    )
+  }
+}
+
 async function createCommunityInvite(
   env: Env,
   user: AuthenticatedUser,
@@ -985,6 +1350,8 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(communityId)) throw new HttpError(400, 'Identifiant de serveur invalide.')
   const community = await getCommunity(env, communityId)
 
+  if (action === 'list-messages') return listCommunityMessages(env, user, community, data)
+  if (action === 'send-message') return sendCommunityMessage(env, user, community, data)
   if (action === 'create-invite') return createCommunityInvite(env, user, data)
   if (action === 'list-members') {
     await requireCommunityPermission(env, user, community, 'viewChannels')
@@ -1197,6 +1564,8 @@ export async function handleFirebaseBackend(
   request: Request,
   env: Env,
 ): Promise<Response | null> {
+  const pathname = new URL(request.url).pathname
+  if (pathname === '/api/backend/attachment') return handleAttachmentBackend(request, env)
   const routes: Record<string, (request: Request, env: Env) => Promise<Response>> = {
     '/api/backend/account-status': getAccountStatus,
     '/api/backend/moderate-account': moderateAccount,
@@ -1206,7 +1575,7 @@ export async function handleFirebaseBackend(
     '/api/backend/direct-call-voice-token': createDirectCallVoiceToken,
     '/api/backend/community': handleCommunityBackend,
   }
-  const route = routes[new URL(request.url).pathname]
+  const route = routes[pathname]
   if (!route) return null
   if (request.method !== 'POST') return response({ error: 'Méthode non autorisée.' }, 405)
   try {

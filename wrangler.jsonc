@@ -18,5 +18,11 @@
       "database_id": "3cc6a3ee-4ae6-4c9c-a6ee-bcdabdd77385",
       "migrations_dir": "worker/migrations"
     }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "ATTACHMENTS",
+      "bucket_name": "novacord"
+    }
   ]
 }

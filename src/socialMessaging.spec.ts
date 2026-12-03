@@ -91,6 +91,27 @@ describe('direct-message rate limit', () => {
       }),
     )
   })
+
+  it('sends an attachment-only direct message', async () => {
+    firestoreMocks.transactionGet.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ members: ['friend-uid', 'sender-uid'] }),
+    })
+    const { sendFirebaseDirectMessage } = await import('./socialMessaging')
+    const attachment = {
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      name: 'photo.png',
+      type: 'image/png',
+      size: 1024,
+    }
+
+    await sendFirebaseDirectMessage('sender-uid', 'friend-uid', 'Sender', '', [attachment])
+
+    expect(firestoreMocks.transactionSet).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ text: '', attachments: [attachment] }),
+    )
+  })
 })
 
 describe('Firebase private calls', () => {

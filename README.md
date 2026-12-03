@@ -21,9 +21,9 @@ Les demandes d’amis et les messages privés sont synchronisés en direct avec 
 1. Active Firebase Authentication (e-mail/mot de passe) et crée la base Firestore par défaut dans le même projet que `VITE_FIREBASE_PROJECT_ID`.
 2. Depuis la racine, sélectionne ce projet avec `firebase use --add`, puis déploie les règles avec `firebase deploy --only firestore:rules` (ou `firebase deploy --only firestore:rules,functions`).
 3. Chaque personne doit créer un compte NovaCord et vérifier son adresse e-mail. Dans **Amis → Ajouter un ami**, recherche son nom d’utilisateur (préfixe accepté) ou son identifiant public à 18 chiffres. Elle accepte ensuite la demande dans **Demandes reçues**.
-4. Clique sur **Message** à côté d’un ami pour ouvrir le DM. Les nouveaux messages apparaissent automatiquement chez les deux personnes; les conversations affichent leurs 100 messages les plus récents et acceptent des messages texte de 2 000 caractères maximum. Les avatars et bios publiques sont synchronisés avec Firestore; clique sur l’avatar d’un ami dans le DM pour afficher son profil. L’envoi est limité à un message par seconde et cette limite est aussi appliquée par les règles Firestore. Le bouton téléphone permet de lancer un appel vocal privé : le destinataire voit l’appel entrant dans l’application, doit l’accepter, puis autoriser son micro. Seuls les amis non bloqués peuvent s’appeler.
+4. Clique sur **Message** à côté d’un ami pour ouvrir le DM. Les nouveaux messages apparaissent automatiquement chez les deux personnes; les conversations affichent leurs 100 messages les plus récents et acceptent des messages texte de 2 000 caractères maximum. Les avatars et bios publiques sont synchronisés avec Firestore; clique sur l’avatar d’un ami dans le DM pour afficher son profil. L’envoi est limité à un message par seconde et cette limite est aussi appliquée par les règles Firestore. Les pièces jointes (PNG, JPG, GIF, WebP, PDF, documents Office, TXT et ZIP) sont téléversées dans le bucket R2 privé via le Worker, avec une limite de 10 Mo par fichier. Le bouton téléphone permet de lancer un appel vocal privé : le destinataire voit l’appel entrant dans l’application, doit l’accepter, puis autoriser son micro. Seuls les amis non bloqués peuvent s’appeler.
 
-Les profils publiés dans Firestore ne contiennent pas l’adresse e-mail. Les règles Firestore autorisent seulement les participants à lire leurs demandes, leurs contacts, leurs appels et leurs messages; elles doivent être déployées pour que la fonctionnalité soit accessible. Les anciens contacts fictifs stockés uniquement dans le navigateur ne sont pas migrés. Les paramètres de confidentialité, notifications et serveurs restent locaux; les filtres ne s’appliquent pas encore aux messages en ligne.
+Les profils publiés dans Firestore ne contiennent pas l’adresse e-mail. Les règles Firestore autorisent seulement les participants à lire leurs demandes, leurs contacts, leurs appels et leurs messages; elles doivent être déployées pour que la fonctionnalité soit accessible. Les pièces jointes restent privées : leur téléchargement est autorisé par le Worker après vérification de l’amitié et de l’absence de blocage. Le bucket R2 `novacord` doit exister et rester privé; il est relié au Worker par le binding `ATTACHMENTS` de `wrangler.jsonc`. Les anciens contacts fictifs stockés uniquement dans le navigateur ne sont pas migrés. Les paramètres de confidentialité et notifications restent locaux; les filtres ne s’appliquent pas encore aux messages en ligne.
 
 L’application affiche une erreur si Firestore n’est pas créé, si les règles ne sont pas déployées ou si l’accès au service est refusé.
 
@@ -43,7 +43,7 @@ Le statut Nitro est vérifié côté serveur et n’est pas accordé à partir d
 
 Le compte propriétaire et tous les comptes détenteurs du badge Owner reçoivent gratuitement l’offre Nitro Perqui. Le Worker vérifie le badge Owner dans Firestore, et bloque la création d’un paiement Stripe pour ces comptes. Si un tel compte possède déjà un client Stripe, il peut encore ouvrir le portail pour résilier un ancien abonnement payant.
 
-Les droits sont calculés à partir de l’offre active renvoyée par le Worker : les trois offres donnent accès aux thèmes, au pseudo animé, aux messages programmés, aux rôles premium, à la Gaming Card, au niveau personnalisé et au masquage de la recherche publique. Perqui et Deluxe ajoutent le badge exclusif et le partage de fichiers jusqu’à 100 Mo; le curseur personnalisé et la Gaming Card animée sont réservés à Perqui. Kaitoune garde une Gaming Card standard.
+Les droits sont calculés à partir de l’offre active renvoyée par le Worker : les trois offres donnent accès aux thèmes, au pseudo animé, aux messages programmés, aux rôles premium, à la Gaming Card, au niveau personnalisé et au masquage de la recherche publique. Perqui et Deluxe ajoutent le badge exclusif et le partage de fichiers avancé (10 Mo maximum par fichier); le curseur personnalisé et la Gaming Card animée sont réservés à Perqui. Kaitoune garde une Gaming Card standard.
 
 1. Crée dans Stripe trois tarifs récurrents mensuels, un par offre. Utilise leurs identifiants `price_...` pour les variables ci-dessous et teste d’abord en mode test.
 2. Crée une base D1 avec `npm run worker:db:create`, puis reporte le `database_id` fourni dans `wrangler.jsonc`. Vérifie que `APP_ORIGIN` y correspond à l’URL exacte du site.
@@ -53,7 +53,7 @@ Les droits sont calculés à partir de l’offre active renvoyée par le Worker 
 6. Dans les variables de build Vercel, définis `VITE_API_BASE_URL` avec l’URL du Worker, puis redéploie le site.
 7. Déploie les règles Firestore mises à jour avec `firebase deploy --only firestore:rules`.
 
-Le réglage de masquage de la recherche est enregistré dans Firestore et appliqué aux résultats de recherche. Les serveurs, les rôles et les messages programmés restent enregistrés localement dans le navigateur; ils ne sont pas synchronisés entre appareils ou membres.
+Le réglage de masquage de la recherche est enregistré dans Firestore et appliqué aux résultats de recherche. Les serveurs et les rôles sont synchronisés via le Worker et D1; les messages programmés restent enregistrés localement dans le navigateur.
 
 ## Ajouter ou remplacer les images des badges
 
@@ -83,20 +83,21 @@ En local, remplace le fichier dans `public/badges/`, puis actualise l’applicat
 
 Les appels utilisent LiveKit Cloud. Configure `LIVEKIT_URL`, `LIVEKIT_API_KEY` et `LIVEKIT_API_SECRET` comme secrets Cloudflare Worker, puis déploie le Worker et configure `VITE_API_BASE_URL` comme décrit dans la section du backend gratuit. Ne mets jamais les clés API dans le client ou dans le dépôt.
 
-Chaque salon vocal affiche un code aléatoire : les autres membres doivent saisir le même code dans leur salon puis rejoindre. Seuls les comptes Firebase authentifiés peuvent obtenir un jeton. L’accès au salon repose sur la confidentialité du code; les salons/permissions NovaCord ne sont pas encore synchronisés entre comptes. La caméra et le partage d’écran demandent l’autorisation du navigateur. Les sons intégrés et les fichiers audio personnalisés (5 Mo maximum) sont diffusés pendant l’appel; les fichiers personnalisés restent dans le navigateur qui les a ajoutés.
+Chaque salon vocal affiche un code aléatoire : les autres membres doivent saisir le même code dans leur salon puis rejoindre. Seuls les comptes Firebase authentifiés peuvent obtenir un jeton. L’accès vocal repose sur la confidentialité du code; les salons vocaux ne sont pas reliés aux serveurs NovaCord ni à leurs permissions. La caméra et le partage d’écran demandent l’autorisation du navigateur. Les sons intégrés et les fichiers audio personnalisés (5 Mo maximum) sont diffusés pendant l’appel; les fichiers personnalisés restent dans le navigateur qui les a ajoutés.
 
 ## Paramètres de serveur
 
-Les paramètres sont stockés dans D1 et les actions de gestion/modération sont autorisées par le Worker à partir du jeton Firebase, de l’appartenance au serveur et des permissions du membre. Les rubriques couvrent le profil/tag, boosts Nitro, émojis texte, autocollants par URL HTTPS, sons intégrés, rôles, membres, invitations, vérification d’adresse e-mail, journal et bannissements. Les uploads d’images et de sons ne sont pas partagés : aucun bucket R2 n’est configuré; les fichiers audio ajoutés pendant un appel restent locaux. Les salons et messages texte restent eux aussi locaux et leurs permissions ne sont pas encore appliquées au chat.
+Les paramètres, membres et messages des salons textuels sont synchronisés entre les membres via D1. Les membres voient les profils publics et les avatars; les actions de lecture et d’envoi sont vérifiées par le Worker à partir du jeton Firebase, de l’appartenance au serveur et des permissions du salon. Les rubriques de gestion couvrent le profil/tag, boosts Nitro, émojis texte, autocollants par URL HTTPS, sons intégrés, rôles, membres, invitations, vérification d’adresse e-mail, journal et bannissements. Les images et fichiers envoyés dans les salons textuels utilisent le bucket R2 privé `novacord`, avec une limite de 10 Mo par fichier; le Worker vérifie l’appartenance et les permissions avant chaque téléversement ou téléchargement. Les fichiers audio ajoutés pendant un appel restent locaux.
 
-Après avoir déployé le Worker, applique la nouvelle migration D1 puis redéploie :
+Pour activer les messages partagés et les pièces jointes, le bucket `novacord` doit être créé dans Cloudflare R2 et rester privé. Puis applique la migration D1, déploie le Worker et les règles Firestore, et redéploie le site :
 
 ```powershell
 npm run worker:db:migrate
 npm run worker:deploy
+firebase deploy --only firestore:rules
 ```
 
-Le site doit aussi avoir `VITE_API_BASE_URL` configurée vers ce Worker. À la première connexion après la mise à jour, les serveurs locaux existants sont transférés vers le compte qui les possédait dans ce navigateur; les autres membres les rejoignent avec un code créé dans **Paramètres du serveur → Invitations**.
+Le site doit aussi avoir `VITE_API_BASE_URL` configurée vers ce Worker. À la première connexion après la mise à jour, les serveurs locaux existants sont transférés vers le compte qui les possédait dans ce navigateur; les autres membres les rejoignent avec un code créé dans **Paramètres du serveur → Invitations**. La limite de pièces jointes est de 10 Mo par fichier, y compris pour les offres Nitro.
 
 ---
 
