@@ -266,16 +266,19 @@ function firestoreFields(fields: Record<string, unknown>): Record<string, unknow
 
 async function getFirestoreDocument(
   env: Env,
-  idToken: string,
+  accessToken: string,
   path: string,
 ): Promise<FirestoreDocument | null> {
   const encodedPath = path.split('/').map(encodeURIComponent).join('/')
   const result = await fetch(
     `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/${encodedPath}`,
-    { headers: { Authorization: `Bearer ${idToken}` } },
+    { headers: { Authorization: `Bearer ${accessToken}` } },
   )
   if (result.status === 404) return null
-  if (!result.ok) throw new HttpError(502, 'Impossible de vérifier les données Firestore de l’appel.')
+  if (!result.ok) {
+    console.error('Firestore call authorization lookup failed.', result.status)
+    throw new HttpError(502, 'Impossible de vérifier les données Firestore de l’appel.')
+  }
   const document: unknown = await result.json()
   return isRecord(document) ? document as FirestoreDocument : null
 }
@@ -545,7 +548,8 @@ async function createDirectCallVoiceToken(request: Request, env: Env): Promise<R
   const data = await readJson(request)
   const callId = typeof data.callId === 'string' ? data.callId.trim() : ''
   if (!callId || callId.length > 258) throw new HttpError(400, 'Identifiant d’appel invalide.')
-  const callDocument = await getFirestoreDocument(env, user.idToken, `directCalls/${callId}`)
+  const firestoreAccessToken = await getAdminAccessToken(env)
+  const callDocument = await getFirestoreDocument(env, firestoreAccessToken, `directCalls/${callId}`)
   const call = callDocument?.fields ? firestoreFields(callDocument.fields) : null
   const memberUids = Array.isArray(call?.memberUids)
     && call.memberUids.every((memberUid): memberUid is string => typeof memberUid === 'string')
@@ -574,10 +578,10 @@ async function createDirectCallVoiceToken(request: Request, env: Env): Promise<R
 
   const [firstUid, secondUid] = memberUids
   const relationshipDocs = await Promise.all([
-    getFirestoreDocument(env, user.idToken, `users/${firstUid}/friends/${secondUid}`),
-    getFirestoreDocument(env, user.idToken, `users/${secondUid}/friends/${firstUid}`),
-    getFirestoreDocument(env, user.idToken, `users/${firstUid}/blocked/${secondUid}`),
-    getFirestoreDocument(env, user.idToken, `users/${secondUid}/blocked/${firstUid}`),
+    getFirestoreDocument(env, firestoreAccessToken, `users/${firstUid}/friends/${secondUid}`),
+    getFirestoreDocument(env, firestoreAccessToken, `users/${secondUid}/friends/${firstUid}`),
+    getFirestoreDocument(env, firestoreAccessToken, `users/${firstUid}/blocked/${secondUid}`),
+    getFirestoreDocument(env, firestoreAccessToken, `users/${secondUid}/blocked/${firstUid}`),
   ])
   if (!relationshipDocs[0] || !relationshipDocs[1] || relationshipDocs[2] || relationshipDocs[3]) {
     throw new HttpError(403, 'Les appels sont réservés aux amis qui ne se sont pas bloqués.')
