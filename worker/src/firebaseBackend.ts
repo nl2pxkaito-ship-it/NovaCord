@@ -794,6 +794,16 @@ function parseRoleIds(serialized: string): string[] {
   }
 }
 
+export function toPublicCommunityMember(member: CommunityMemberRow) {
+  return {
+    uid: member.firebase_uid,
+    displayName: member.display_name,
+    username: member.username,
+    roleIds: parseRoleIds(member.role_ids_json),
+    joinedAt: member.joined_at,
+  }
+}
+
 async function logCommunityAction(
   env: Env,
   communityId: string,
@@ -979,15 +989,9 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
   if (action === 'list-members') {
     await requireCommunityPermission(env, user, community, 'viewChannels')
     const members = await env.DB.prepare(
-      'SELECT firebase_uid AS uid, display_name AS displayName, username, role_ids_json AS roleIdsJson, joined_at AS joinedAt FROM community_members WHERE community_id = ? ORDER BY joined_at ASC',
-    ).bind(communityId).all<CommunityMemberRow & { uid: string; roleIdsJson: string; joinedAt: string }>()
-    return response({ members: members.results.map((member) => ({
-      uid: member.uid,
-      displayName: member.display_name,
-      username: member.username,
-      roleIds: parseRoleIds(member.roleIdsJson),
-      joinedAt: member.joinedAt,
-    })) })
+      'SELECT firebase_uid, display_name, username, role_ids_json, joined_at FROM community_members WHERE community_id = ? ORDER BY joined_at ASC',
+    ).bind(communityId).all<CommunityMemberRow>()
+    return response({ members: members.results.map(toPublicCommunityMember) })
   }
   if (action === 'list-invites') {
     await requireCommunityPermission(env, user, community, 'manageServer')
