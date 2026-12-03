@@ -1,6 +1,7 @@
 import Stripe from 'stripe'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { hasFreeNitroEntitlement } from './ownerNitro'
+import { handleFirebaseBackend, handleScheduledFirebaseBackend } from './firebaseBackend'
 
 type NitroPlan = 'perqui' | 'deluxe' | 'kaitoune'
 
@@ -13,6 +14,10 @@ interface Env {
   STRIPE_PRICE_NITRO_PERQUI: string
   STRIPE_PRICE_NITRO_DELUXE: string
   STRIPE_PRICE_NITRO_KAITOUNE: string
+  GOOGLE_SERVICE_ACCOUNT_JSON: string
+  LIVEKIT_URL: string
+  LIVEKIT_API_KEY: string
+  LIVEKIT_API_SECRET: string
 }
 
 interface SubscriptionRow {
@@ -285,6 +290,15 @@ export default {
     }
 
     try {
+      const firebaseResponse = await handleFirebaseBackend(request, env)
+      if (firebaseResponse) {
+        const mergedHeaders = new Headers(headers)
+        firebaseResponse.headers.forEach((value, key) => mergedHeaders.set(key, value))
+        return new Response(firebaseResponse.body, {
+          status: firebaseResponse.status,
+          headers: mergedHeaders,
+        })
+      }
       if (url.pathname === '/api/nitro/status') return await getStatus(request, env)
       if (url.pathname === '/api/nitro/checkout') return await createCheckout(request, env)
       if (url.pathname === '/api/nitro/portal') return await createPortal(request, env)
@@ -299,5 +313,8 @@ export default {
         status,
       )
     }
+  },
+  async scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext): Promise<void> {
+    context.waitUntil(handleScheduledFirebaseBackend(env))
   },
 } satisfies ExportedHandler<Env>

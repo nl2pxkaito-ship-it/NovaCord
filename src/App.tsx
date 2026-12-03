@@ -4,14 +4,17 @@ import {
   Bell, ChevronDown, Headphones, Hash, Inbox, Menu, Users,
   Mic, Plus, Search, Settings, Sparkles, Video, Volume2, X, Zap, Send,
   CalendarDays, Pin, MessageCircle, Upload, UserRound, LogOut, Shield, Ban,
-  Copy, Trash2, Flag,
+  Copy, Trash2, Flag, PhoneCall,
+  ZoomIn,
 } from 'lucide-react'
 import AuthView from './AuthView'
 import EmailVerificationView from './EmailVerificationView'
 import { AccountSettingsExtras, AccountStatusSection } from './AccountSettingsExtras'
 import {
   fetchFirebaseAccountStatus,
+  fetchFirebaseStaffAccountDetails,
   observeFirebaseAuth,
+  recordFirebaseLoginIp,
   signOutFirebase,
   submitFirebaseModerationAction,
   type FirebaseAccountStatus,
@@ -30,6 +33,10 @@ import {
   sendFirebaseDirectMessage,
   sendFirebaseFriendRequest,
   subscribeFirebaseDirectMessages,
+  createFirebaseDirectCall,
+  subscribeFirebaseDirectCall,
+  subscribeFirebaseIncomingCalls,
+  updateFirebaseDirectCallStatus,
   subscribeFirebaseBlockedUsers,
   subscribeFirebaseFriendRequests,
   subscribeFirebaseFriends,
@@ -37,8 +44,10 @@ import {
   subscribeFirebaseProfileFrames,
   unblockFirebaseUser,
   updateFirebasePublicProfile,
+  updateFirebasePublicProfileSearchVisibility,
   updateFirebaseUsername,
   type DirectMessage,
+  type FirebaseDirectCall,
   type FirebaseProfileAppearance,
   type FirebaseProfileFrame,
   type FirebasePublicProfile,
@@ -48,14 +57,36 @@ import {
   type FriendContact,
   type FriendRequest,
   type UserReportReason,
+  type NicknameStyle,
 } from './socialMessaging'
-import { fetchNitroSubscription, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
+import { fetchNitroSubscription, hasNitroFeature, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
 import type { LocalAccount } from './localAuth'
 import './App.css'
 
 type View = 'friends' | 'dm' | 'home' | 'settings' | 'serverSettings' | 'voice'
 type CommunityTemplate = 'custom' | 'gaming' | 'friends' | 'study' | 'school'
 type ProfileAppearance = FirebaseProfileAppearance & { avatar: string; bannerImage: string; bannerColor: string; gamingCardColor: string }
+
+const textZoomLevels = [100, 110, 120, 130, 140, 150]
+
+function readTextZoom(key: string): number {
+  const saved = localStorage.getItem(key)
+  if (saved === null) return 100
+  const zoom = Number(saved)
+  if (!textZoomLevels.some((level) => level === zoom)) {
+    console.error('Le niveau de zoom enregistré est invalide.')
+    return 100
+  }
+  return zoom
+}
+
+function nicknameTextStyle(style: NicknameStyle, color?: string): CSSProperties {
+  return {
+    ...(color ? { color } : {}),
+    ...(style === 'bold' || style === 'bold-italic' ? { fontWeight: 850 } : {}),
+    ...(style === 'italic' || style === 'bold-italic' ? { fontStyle: 'italic' } : {}),
+  }
+}
 
 function ProfileAvatar({
   image,
@@ -105,6 +136,7 @@ function ProfileAvatar({
   if (onClick) {
     return <button type="button" className={classes} style={style} onClick={onClick} aria-label={label}>{content}</button>
   }
+
   return <span className={classes} style={style}>{content}</span>
 }
 type Channel = { id: string; name: string; type: 'text' | 'voice' }
@@ -114,13 +146,12 @@ type Community = { id: string; name: string; color: string; channels: Channel[];
 type ChatMessage = { id: string; text: string; author: string; time: string; attachment?: { name: string; type: string; size: number; url: string } }
 type ScheduledMessage = { id: string; channelId: string; text: string; sendAt: number }
 type Friend = FriendContact
-type BannedMember = Friend & { reason: string; bannedAt: string }
-type ModerationAction = { id: string; action: 'warning' | 'ban' | 'unban'; memberId: string; memberName: string; handle: string; reason: string; createdAt: string }
 type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible'
 const OWNER_FIREBASE_UID = '60Px00unZucT52b2DDAONEsqNj32'
 const OWNER_PUBLIC_ID = '125561944236878744'
 
 const VoiceRoomView = lazy(() => import('./VoiceRoomView').then(({ VoiceRoomView }) => ({ default: VoiceRoomView })))
+const DirectCallView = lazy(() => import('./DirectCallView').then(({ DirectCallView }) => ({ default: DirectCallView })))
 
 const presenceOptions: { id: PresenceStatus; label: string; description: string }[] = [
   { id: 'online', label: 'En ligne', description: 'Disponible pour discuter' },
@@ -279,40 +310,6 @@ function readPresenceStatus(key: string): PresenceStatus {
   return 'online'
 }
 
-function readStoredRecords<T>(key: string, isRecord: (value: unknown) => value is T): T[] {
-  const saved = localStorage.getItem(key)
-  if (!saved) return []
-  try {
-    const parsed: unknown = JSON.parse(saved)
-    if (!Array.isArray(parsed)) throw new Error(`La valeur « ${key} » n’est pas une liste.`)
-    return parsed.filter(isRecord)
-  } catch (error) {
-    console.error(`Impossible de lire « ${key} ».`, error)
-    return []
-  }
-}
-
-function isBannedMember(value: unknown): value is BannedMember {
-  return isRecord(value)
-    && typeof value.id === 'string'
-    && typeof value.name === 'string'
-    && typeof value.handle === 'string'
-    && typeof value.color === 'string'
-    && typeof value.reason === 'string'
-    && typeof value.bannedAt === 'string'
-}
-
-function isModerationAction(value: unknown): value is ModerationAction {
-  return isRecord(value)
-    && typeof value.id === 'string'
-    && (value.action === 'warning' || value.action === 'ban' || value.action === 'unban')
-    && typeof value.memberId === 'string'
-    && typeof value.memberName === 'string'
-    && typeof value.handle === 'string'
-    && typeof value.reason === 'string'
-    && typeof value.createdAt === 'string'
-}
-
 function userStorageKey(userId: string, key: string): string {
   return `aura-user:${userId}:${key}`
 }
@@ -405,6 +402,7 @@ function readProfileAppearance(key: string): ProfileAppearance {
     bannerImage: '',
     bannerColor: '#cbb3bf',
     nameColor: '#202127',
+    nameStyle: 'normal',
     themeColor: '#d6cdd1',
     textColor: '#29272b',
     gamingCardColor: '#4e3772',
@@ -429,6 +427,9 @@ function readProfileAppearance(key: string): ProfileAppearance {
       bannerImage: typeof parsed.bannerImage === 'string' ? parsed.bannerImage : defaults.bannerImage,
       bannerColor: typeof parsed.bannerColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.bannerColor) ? parsed.bannerColor : defaults.bannerColor,
       nameColor: typeof parsed.nameColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.nameColor) ? parsed.nameColor : defaults.nameColor,
+      nameStyle: parsed.nameStyle === 'bold' || parsed.nameStyle === 'italic' || parsed.nameStyle === 'bold-italic'
+        ? parsed.nameStyle
+        : defaults.nameStyle,
       themeColor: typeof parsed.themeColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.themeColor) ? parsed.themeColor : defaults.themeColor,
       textColor: typeof parsed.textColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.textColor) ? parsed.textColor : defaults.textColor,
       gamingCardColor: typeof parsed.gamingCardColor === 'string' ? parsed.gamingCardColor : defaults.gamingCardColor,
@@ -541,9 +542,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [directMessages, setDirectMessages] = useState<DirectMessage[]>([])
   const [dmDraft, setDmDraft] = useState('')
   const [dmError, setDmError] = useState('')
-  const [bannedMembers, setBannedMembers] = useState<BannedMember[]>(() => readStoredRecords(userStorageKey(authUser.id, 'banned-members'), isBannedMember))
-  const [moderationLog, setModerationLog] = useState<ModerationAction[]>(() => readStoredRecords(userStorageKey(authUser.id, 'moderation-log'), isModerationAction))
   const [isStaffPanelOpen, setIsStaffPanelOpen] = useState(false)
+  const [directCall, setDirectCall] = useState<FirebaseDirectCall | null>(null)
+  const [incomingCalls, setIncomingCalls] = useState<FirebaseDirectCall[]>([])
+  const [directCallError, setDirectCallError] = useState('')
+  const [isStartingDirectCall, setIsStartingDirectCall] = useState(false)
+  const [hasAcknowledgedIpNotice, setHasAcknowledgedIpNotice] = useState(false)
+  const [isRecordingLoginIp, setIsRecordingLoginIp] = useState(false)
   const [activeCommunityId, setActiveCommunityId] = useState('')
   const [activeChannelId, setActiveChannelId] = useState('')
   const [messages, setMessages] = useState<Record<string, ChatMessage[]>>({})
@@ -600,6 +605,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [showBadges, setShowBadges] = useState(false)
   const [profile, setProfile] = useState(() => readAccountProfile(userStorageKey(authUser.id, 'profile'), authUser))
   const [profileAppearance, setProfileAppearance] = useState<ProfileAppearance>(() => readProfileAppearance(userStorageKey(authUser.id, 'appearance')))
+  const [textZoom, setTextZoom] = useState(() => readTextZoom(userStorageKey(authUser.id, 'text-zoom')))
+  const [hideFromSearch, setHideFromSearch] = useState(false)
   const displayFriends = useMemo(() => friends.map((friend) => ({
     ...friend,
     name: friendProfiles[friend.id]?.name ?? friend.name,
@@ -690,6 +697,22 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     }
   }
 
+  const updateProfileSearchVisibility = async (hide: boolean) => {
+    await updateFirebasePublicProfileSearchVisibility(firebaseUid, hide)
+    setHideFromSearch(hide)
+  }
+
+  const updateTextZoom = (zoom: number) => {
+    setTextZoom(zoom)
+    try {
+      localStorage.setItem(userStorageKey(authUser.id, 'text-zoom'), String(zoom))
+      setStorageError('')
+    } catch (error) {
+      console.error('Impossible d’enregistrer le niveau de zoom.', error)
+      setStorageError('Impossible d’enregistrer le niveau de zoom dans ce navigateur.')
+    }
+  }
+
   const activeCommunity = communities.find((community) => community.id === activeCommunityId)
   const activeChannel = activeCommunity?.channels.find((channel) => channel.id === activeChannelId)
   const textChannels = activeCommunity?.channels.filter((channel) => channel.type === 'text') ?? []
@@ -708,6 +731,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const dmFriendBadges = new Set<BadgeId>(activeDmFriend ? badgeAssignments[activeDmFriend.id] ?? [] : [])
   if (activeDmFriend?.id === OWNER_FIREBASE_UID) dmFriendBadges.add('owner')
   const hasStaffAccess = isOwner || currentBadges.has('moderator')
+  const incomingCall = incomingCalls.find((call) => call.callerUid !== activeDmFriend?.id)
   const earnedBadges = new Set<BadgeId>(currentBadges)
   if (isOwner) earnedBadges.add('owner')
   if (Date.parse(profileCreatedAt) + 365 * 24 * 60 * 60 * 1000 <= currentTime) earnedBadges.add('tenure')
@@ -715,7 +739,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   if (sentMessagesCount >= 50) earnedBadges.add('reactive')
   earnedBadges.add('eco')
   if (nitroPlan) earnedBadges.add('nitro')
-  if (nitroPlan === 'perqui' || nitroPlan === 'deluxe') earnedBadges.add('exclusive')
+  if (hasNitroFeature(nitroPlan, 'exclusiveBadge')) earnedBadges.add('exclusive')
   if (nitroPlan && boostedServerIds.length > 0) earnedBadges.add('booster')
 
   useEffect(() => {
@@ -738,6 +762,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       unsubscribeRequests()
     }
   }, [firebaseUid])
+
+  useEffect(() => subscribeFirebaseIncomingCalls(firebaseUid, setIncomingCalls, (error) => {
+    console.error('Impossible de synchroniser les appels entrants.', error)
+    setDirectCallError(error.message)
+  }), [firebaseUid])
 
   useEffect(() => {
     let active = true
@@ -762,6 +791,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [friends, friendRequests])
 
   useEffect(() => subscribeFirebasePublicProfile(firebaseUid, (publicProfile) => {
+    setHideFromSearch(publicProfile.hideFromSearch)
     setProfile((current) => current.handle === publicProfile.handle
       ? current
       : { ...current, handle: publicProfile.handle })
@@ -769,6 +799,22 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     console.error('Impossible de synchroniser ton nom d’utilisateur.', error)
     setSocialError(error.message)
   }), [firebaseUid])
+
+  useEffect(() => {
+    if (
+      nitroSubscriptionLoading
+      || hasNitroFeature(nitroPlan, 'hideFromSearch')
+      || !hideFromSearch
+    ) return
+    let active = true
+    void updateFirebasePublicProfileSearchVisibility(firebaseUid, false).then(() => {
+      if (active) setHideFromSearch(false)
+    }, (error: unknown) => {
+      console.error('Impossible de réactiver la visibilité publique après Nitro.', error)
+      if (active) setSocialError(error instanceof Error ? error.message : 'Impossible de réactiver la visibilité publique.')
+    })
+    return () => { active = false }
+  }, [firebaseUid, hideFromSearch, nitroPlan, nitroSubscriptionLoading])
 
   useEffect(() => subscribeFirebaseBadgeAssignments(setBadgeAssignments, (error) => {
     console.error('Impossible de synchroniser les badges.', error)
@@ -787,6 +833,32 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       setDmError(error.message)
     })
   }, [activeDmFriend, firebaseUid, view])
+
+  useEffect(() => {
+    if (view !== 'dm' || !activeDmFriend) return
+    return subscribeFirebaseDirectCall(firebaseUid, activeDmFriend.id, setDirectCall, (error) => {
+      console.error('Impossible de synchroniser cet appel privé.', error)
+      setDirectCallError(error.message)
+    })
+  }, [activeDmFriend, firebaseUid, view])
+
+  useEffect(() => {
+    if (!directCall || directCall.status !== 'ringing') return
+    const expiresIn = Math.max(0, directCall.createdAtMillis + 3 * 60 * 1000 + 1000 - Date.now())
+    const timer = window.setTimeout(() => {
+      setDirectCall((current) => current?.id === directCall.id && current.status === 'ringing'
+        ? { ...current, status: 'cancelled' }
+        : current)
+    }, expiresIn)
+    return () => window.clearTimeout(timer)
+  }, [directCall])
+
+  useEffect(() => {
+    const timers = incomingCalls.map((call) => window.setTimeout(() => {
+      setIncomingCalls((current) => current.filter((candidate) => candidate.id !== call.id))
+    }, Math.max(0, call.createdAtMillis + 3 * 60 * 1000 + 1000 - Date.now())))
+    return () => timers.forEach((timer) => window.clearTimeout(timer))
+  }, [incomingCalls])
 
   useEffect(() => {
     if (!showCommunityMenu) return
@@ -904,11 +976,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   useEffect(() => {
     if (profile.name.trim().length < 2) return
     const avatar = profileAppearance.avatar
-    if (
-      avatar.length > 500_000
-      && avatar.startsWith('data:image/')
-      && !/^data:image\/gif/i.test(avatar)
-    ) return
+    if (avatar.length > 500_000) {
+      if (avatar.startsWith('data:image/') && !/^data:image\/gif/i.test(avatar)) return
+      setSocialError(/^data:image\/gif/i.test(avatar)
+        ? 'Le GIF d’avatar est trop volumineux pour être partagé. Réimporte un GIF de moins de 210 Ko pour conserver l’animation.'
+        : 'L’avatar est trop volumineux pour être partagé. Choisis une image plus petite.')
+      return
+    }
     const timer = window.setTimeout(() => {
       void updateFirebasePublicProfile(firebaseUid, {
         name: profile.name,
@@ -921,6 +995,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         banner: profileAppearance.bannerImage,
         bannerColor: profileAppearance.bannerColor,
         nameColor: profileAppearance.nameColor,
+        nameStyle: profileAppearance.nameStyle,
         themeColor: profileAppearance.themeColor,
         textColor: profileAppearance.textColor,
       }).then(() => {
@@ -943,19 +1018,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     profileAppearance.bannerImage,
     profileAppearance.bannerColor,
     profileAppearance.nameColor,
+    profileAppearance.nameStyle,
     profileAppearance.themeColor,
     profileAppearance.textColor,
   ])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(userStorageKey(authUser.id, 'banned-members'), JSON.stringify(bannedMembers))
-      localStorage.setItem(userStorageKey(authUser.id, 'moderation-log'), JSON.stringify(moderationLog))
-    } catch (error) {
-      console.error('Impossible d’enregistrer le journal de modération local.', error)
-      setStorageError('Impossible d’enregistrer les actions de modération dans ce navigateur.')
-    }
-  }, [authUser.id, bannedMembers, moderationLog])
 
   useEffect(() => {
     const remaining = Date.parse(profileCreatedAt) + 365 * 24 * 60 * 60 * 1000 - currentTime
@@ -965,7 +1031,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [profileCreatedAt, currentTime])
 
   useEffect(() => {
-    if (!scheduledMessages.length) return
+    if (!hasNitroFeature(nitroPlan, 'scheduledMessages') || !scheduledMessages.length) return
     const nextSendAt = Math.min(...scheduledMessages.map((message) => message.sendAt))
     const delay = Math.max(0, Math.min(nextSendAt - Date.now(), 24 * 60 * 60 * 1000))
     const timer = window.setTimeout(() => {
@@ -988,7 +1054,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       setScheduledMessages((current) => current.filter((message) => message.sendAt > now))
     }, delay)
     return () => window.clearTimeout(timer)
-  }, [scheduledMessages, profile.name])
+  }, [nitroPlan, scheduledMessages, profile.name])
 
   const visibleFriends = useMemo(() => (
     displayFriends.filter((friend) =>
@@ -1156,9 +1222,53 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setDirectMessages([])
     setDmDraft('')
     setDmError('')
+    setDirectCall(null)
+    setDirectCallError('')
     setFriendProfileOpenUid(showProfile ? friend.id : '')
     setView('dm')
     setMobileSidebarOpen(false)
+  }
+
+  const startDirectCall = async () => {
+    if (!activeDmFriend || blockedUserIds.includes(activeDmFriend.id)
+      || !friends.some((friend) => friend.id === activeDmFriend.id) || isStartingDirectCall) return
+    setDirectCallError('')
+    setIsStartingDirectCall(true)
+    try {
+      await createFirebaseDirectCall(firebaseUid, activeDmFriend.id, profile.name)
+    } catch (error) {
+      console.error('Impossible de lancer l’appel privé.', error)
+      setDirectCallError(error instanceof Error ? error.message : 'Impossible de lancer cet appel.')
+    } finally {
+      setIsStartingDirectCall(false)
+    }
+  }
+
+  const updateDirectCall = async (
+    call: FirebaseDirectCall,
+    status: Extract<FirebaseDirectCall['status'], 'accepted' | 'declined' | 'cancelled' | 'ended'>,
+  ) => {
+    setDirectCallError('')
+    try {
+      await updateFirebaseDirectCallStatus(call.callerUid, call.calleeUid, status)
+    } catch (error) {
+      console.error('Impossible de mettre à jour l’appel privé.', error)
+      setDirectCallError(error instanceof Error ? error.message : 'Impossible de mettre à jour cet appel.')
+    }
+  }
+
+  const acknowledgeIpNotice = async () => {
+    setIsRecordingLoginIp(true)
+    setSocialError('')
+    try {
+      await recordFirebaseLoginIp()
+      setHasAcknowledgedIpNotice(true)
+    } catch (error) {
+      console.error('Impossible d’enregistrer la dernière IP de connexion.', error)
+      setSocialError(error instanceof Error ? error.message : 'Impossible d’enregistrer les informations de connexion.')
+    } finally {
+      setIsRecordingLoginIp(false)
+    }
   }
 
   const openFriendProfile = (friend: Friend) => openDirectMessage(friend, true)
@@ -1184,35 +1294,6 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       setDmError(error instanceof Error ? error.message : 'Impossible d’envoyer ce message.')
       return false
     }
-  }
-
-  const recordModerationAction = (action: ModerationAction['action'], member: Friend, reason: string) => {
-    setModerationLog((current) => [{
-      id: crypto.randomUUID(),
-      action,
-      memberId: member.id,
-      memberName: member.name,
-      handle: member.handle,
-      reason,
-      createdAt: new Date().toISOString(),
-    }, ...current])
-  }
-
-  const warnMember = (member: Friend, reason: string) => {
-    recordModerationAction('warning', member, reason)
-  }
-
-  const banMember = (member: Friend, reason: string) => {
-    setBannedMembers((current) => current.some((banned) => banned.id === member.id)
-      ? current
-      : [{ ...member, reason, bannedAt: new Date().toISOString() }, ...current])
-    setFriends((current) => current.filter((friend) => friend.id !== member.id))
-    recordModerationAction('ban', member, reason)
-  }
-
-  const unbanMember = (member: BannedMember) => {
-    setBannedMembers((current) => current.filter((banned) => banned.id !== member.id))
-    recordModerationAction('unban', member, 'Bannissement retiré par le staff.')
   }
 
   const sendMessage = () => {
@@ -1255,7 +1336,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const scheduleMessage = (now: number) => {
     const text = draft.trim()
     const sendAt = new Date(scheduleAt).getTime()
-    if (!nitroPlan || !activeChannel || activeChannel.type !== 'text') return
+    if (!hasNitroFeature(nitroPlan, 'scheduledMessages') || !activeChannel || activeChannel.type !== 'text') return
     if (!text) {
       setScheduleNotice('Écris un message avant de le programmer.')
       return
@@ -1299,7 +1380,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }
 
   return (
-    <main className={`app${nitroPlan ? ' nitro-animated-nickname' : ''}${nitroPlan === 'perqui' ? ' perqui-custom-cursor' : ''}`}>
+    <main className={`app text-zoom-${textZoom}${hasNitroFeature(nitroPlan, 'animatedNickname') ? ' nitro-animated-nickname' : ''}${hasNitroFeature(nitroPlan, 'customCursor') ? ' perqui-custom-cursor' : ''}`}>
       <nav className="community-rail" aria-label="Communautés">
         <button className={`brand-mark ${view === 'friends' || view === 'dm' ? 'active' : ''}`} aria-label="Accueil" title="Amis" onClick={() => { setView('friends'); setMobileSidebarOpen(false) }}>
           <span className="brand-glyph">N</span>
@@ -1380,7 +1461,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     label={`Voir le profil de ${friend.name}`}
                   />
                   <button className="friend-sidebar-user" type="button" onClick={() => openDirectMessage(friend)}>
-                    <b style={{ color: friendProfiles[friend.id]?.nameColor }}>{friend.name}</b>
+                    <b style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor)}>{friend.name}</b>
                     <small>@{friend.handle}</small>
                   </button>
                   <button className="friend-sidebar-message" type="button" aria-label={`Envoyer un message à ${friend.name}`} onClick={() => openDirectMessage(friend)}>
@@ -1439,7 +1520,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               backgroundColor="#7765c8"
               presence={presenceStatus}
             />
-            <div className="user-meta"><strong style={{ color: profileAppearance.nameColor }}>{profile.name}</strong><small>{activePresence.label}</small></div>
+            <div className="user-meta"><strong style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor)}>{profile.name}</strong><small>{activePresence.label}</small></div>
           </button>
           <button title="Micro" className={isMuted ? 'toggled' : ''} onClick={() => setIsMuted(!isMuted)}><Mic size={15} /></button>
           <button title="Casque" className={isDeafened ? 'toggled' : ''} onClick={() => setIsDeafened(!isDeafened)}><Headphones size={15} /></button>
@@ -1464,7 +1545,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 presence={presenceStatus}
               />
               <div className="profile-status-bubble">{presenceDescription}</div>
-              <h2 style={{ color: profileAppearance.nameColor }}>{profile.name}</h2>
+              <h2 style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor)}>{profile.name}</h2>
               <span className="profile-handle">@{profile.handle}</span>
               <div className="profile-public-id">
                 <span>ID utilisateur</span>
@@ -1533,7 +1614,24 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       {mobileSidebarOpen && <button className="mobile-sidebar-scrim" aria-label="Fermer les salons" onClick={() => setMobileSidebarOpen(false)} />}
 
       <section className="workspace">
+        {!hasAcknowledgedIpNotice && (
+          <div className="ip-disclosure-banner" role="status">
+            <span>NovaCord conserve ta dernière adresse IP de connexion pendant 30 jours. Elle est visible uniquement par le staff autorisé.</span>
+            <button type="button" disabled={isRecordingLoginIp} onClick={() => void acknowledgeIpNotice()}>
+              {isRecordingLoginIp ? 'Enregistrement…' : 'Continuer'}
+            </button>
+          </div>
+        )}
         {socialError && <p className="social-error" role="alert">{socialError}</p>}
+        {incomingCall && (
+          <div className="direct-call-toast" role="status">
+            <span>Appel entrant de {incomingCall.callerName}.</span>
+            <button type="button" onClick={() => {
+              const caller = friends.find((friend) => friend.id === incomingCall.callerUid)
+              if (caller) openDirectMessage(caller)
+            }}>Ouvrir le DM</button>
+          </div>
+        )}
         {view === 'friends' ? (
           <FriendsView
             friends={visibleFriends}
@@ -1565,6 +1663,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             draft={dmDraft}
             error={dmError}
             isProfileOpen={friendProfileOpenUid === activeDmFriend.id}
+            directCall={directCall}
+            directCallError={directCallError}
+            isStartingDirectCall={isStartingDirectCall}
             onOpenProfile={() => setFriendProfileOpenUid(activeDmFriend.id)}
             onCloseProfile={() => setFriendProfileOpenUid('')}
             onDraftChange={setDmDraft}
@@ -1572,6 +1673,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onRemoveFriend={() => removeFriendFromProfile(activeDmFriend.id)}
             onToggleBlock={() => toggleBlockedUser(activeDmFriend.id)}
             onReport={(reason, details) => submitUserReport(activeDmFriend.id, reason, details)}
+            onStartCall={() => void startDirectCall()}
+            onCallStatus={(status) => {
+              if (directCall) void updateDirectCall(directCall, status)
+            }}
           />
         ) : view === 'settings' ? (
           <SettingsView
@@ -1581,10 +1686,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             authUser={authUser}
             appearance={profileAppearance}
             onAppearanceChange={setProfileAppearance}
+            textZoom={textZoom}
+            onTextZoomChange={updateTextZoom}
             communities={communities}
             friends={displayFriends}
             friendsCount={friends.length}
             nitroPlan={nitroPlan}
+            hideFromSearch={hideFromSearch}
+            onUpdateProfileSearchVisibility={updateProfileSearchVisibility}
             nitroIsFree={nitroIsFree}
             nitroHasStripeCustomer={nitroHasStripeCustomer}
             nitroSubscriptionLoading={nitroSubscriptionLoading}
@@ -1701,7 +1810,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                       onChange={(event) => {
                         const file = event.target.files?.[0]
                         if (!file) return
-                        const limit = nitroPlan === 'perqui' || nitroPlan === 'deluxe' ? 100 * 1024 * 1024 : 8 * 1024 * 1024
+                        const limit = hasNitroFeature(nitroPlan, 'advancedFileSharing') ? 100 * 1024 * 1024 : 8 * 1024 * 1024
                         if (file.size > limit) {
                           setFileError(`La limite pour ce fichier est de ${formatFileSize(limit)} avec l’offre actuelle.`)
                           setSelectedFile(null)
@@ -1718,7 +1827,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                       onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
                       placeholder={`Écrire à #${activeChannel.name}`}
                     />
-                    <button className="schedule-toggle" title={nitroPlan ? 'Programmer un message' : 'Messages programmés : offre Nitro requise'} disabled={!nitroPlan} onClick={() => setIsScheduleOpen((open) => !open)}><CalendarDays size={15} /></button>
+                    <button className="schedule-toggle" title={hasNitroFeature(nitroPlan, 'scheduledMessages') ? 'Programmer un message' : 'Messages programmés : offre Nitro requise'} disabled={!hasNitroFeature(nitroPlan, 'scheduledMessages')} onClick={() => setIsScheduleOpen((open) => !open)}><CalendarDays size={15} /></button>
                     <button className="send" title="Envoyer" onClick={sendMessage}><Send size={16} /></button>
                   </div>
                   {selectedFile && <div className="composer-file-chip">{selectedFile.name} <button aria-label="Retirer le fichier" onClick={() => setSelectedFile(null)}><X size={12} /></button></div>}
@@ -1858,13 +1967,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       )}
       {isStaffPanelOpen && hasStaffAccess && (
         <StaffPanel
-          members={friends}
-          bannedMembers={bannedMembers}
-          moderationLog={moderationLog}
+          members={displayFriends}
           onClose={() => setIsStaffPanelOpen(false)}
-          onWarn={warnMember}
-          onBan={banMember}
-          onUnban={unbanMember}
         />
       )}
     </main>
@@ -1958,7 +2062,7 @@ function FriendsView({
                     label={`Voir le profil de ${friend.name}`}
                   />
                   <div className="friend-card-identity">
-                    <strong style={{ color: friendProfiles[friend.id]?.nameColor }}>{friend.name}</strong>
+                    <strong style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor)}>{friend.name}</strong>
                     <small>@{friend.handle}</small>
                   </div>
                   <button className="accept-friend-button" onClick={() => onMessage(friend)}><MessageCircle size={13} /> Message</button>
@@ -1985,6 +2089,9 @@ function DirectMessageView({
   draft,
   error,
   isProfileOpen,
+  directCall,
+  directCallError,
+  isStartingDirectCall,
   onOpenProfile,
   onCloseProfile,
   onDraftChange,
@@ -1992,6 +2099,8 @@ function DirectMessageView({
   onRemoveFriend,
   onToggleBlock,
   onReport,
+  onStartCall,
+  onCallStatus,
 }: {
   friend: Friend
   profile: FirebasePublicProfile | null
@@ -2004,6 +2113,9 @@ function DirectMessageView({
   draft: string
   error: string
   isProfileOpen: boolean
+  directCall: FirebaseDirectCall | null
+  directCallError: string
+  isStartingDirectCall: boolean
   onOpenProfile: () => void
   onCloseProfile: () => void
   onDraftChange: (value: string) => void
@@ -2011,6 +2123,8 @@ function DirectMessageView({
   onRemoveFriend: () => Promise<void>
   onToggleBlock: () => Promise<void>
   onReport: (reason: UserReportReason, details: string) => Promise<void>
+  onStartCall: () => void
+  onCallStatus: (status: Extract<FirebaseDirectCall['status'], 'accepted' | 'declined' | 'cancelled' | 'ended'>) => void
 }) {
   const messageListRef = useRef<HTMLDivElement>(null)
   const cooldownTimer = useRef<number | null>(null)
@@ -2026,6 +2140,10 @@ function DirectMessageView({
   const friendHandle = profile?.handle ?? friend.handle
   const friendAvatar = profile?.avatar ?? ''
   const friendAppearance = profile
+  const activeCall = directCall && (directCall.status === 'ringing' || directCall.status === 'accepted')
+    ? directCall
+    : null
+  const callIsIncoming = activeCall?.status === 'ringing' && activeCall.calleeUid === currentUserId
 
   useEffect(() => {
     messageListRef.current?.scrollTo({ top: messageListRef.current.scrollHeight })
@@ -2093,8 +2211,45 @@ function DirectMessageView({
           <span className="heading-divider" />
           <small>@{friendHandle}</small>
         </div>
+        <div className="top-actions">
+          <button
+            type="button"
+            className="dm-call-button"
+            title={activeCall ? 'Un appel est déjà en cours' : `Appeler ${friendName}`}
+            aria-label={`Appeler ${friendName}`}
+            disabled={!hasFriendship || isBlocked || Boolean(activeCall) || isStartingDirectCall}
+            onClick={onStartCall}
+          ><PhoneCall size={17} /></button>
+        </div>
       </header>
       <div className="dm-conversation">
+        {activeCall?.status === 'accepted' && (
+          <Suspense fallback={<div className="direct-call">Connexion à l’appel vocal…</div>}>
+            <DirectCallView
+              key={activeCall.id}
+              callId={activeCall.id}
+              friendName={friendName}
+              onLeave={() => onCallStatus('ended')}
+            />
+          </Suspense>
+        )}
+        {activeCall?.status === 'ringing' && (
+          <section className="direct-call-prompt" aria-live="polite">
+            <span>{callIsIncoming ? `${activeCall.callerName} t’appelle.` : `Appel en cours vers ${friendName}…`}</span>
+            <div>
+              {callIsIncoming ? (
+                <>
+                  <button type="button" onClick={() => onCallStatus('accepted')}>Répondre</button>
+                  <button type="button" className="direct-call-end" onClick={() => onCallStatus('declined')}>Refuser</button>
+                </>
+              ) : (
+                <button type="button" className="direct-call-end" onClick={() => onCallStatus('cancelled')}>Annuler</button>
+              )}
+            </div>
+          </section>
+        )}
+        {isStartingDirectCall && <p className="dm-call-notice" role="status">Lancement de l’appel…</p>}
+        {directCallError && <p className="dm-error" role="alert">{directCallError}</p>}
         <div className="dm-messages" ref={messageListRef} aria-live="polite">
           <div className="dm-welcome">
             <button
@@ -2155,7 +2310,10 @@ function DirectMessageView({
               )}
               <div className="message-body">
                 <div className="message-meta">
-                  <strong style={{ color: isFriendMessage ? friendAppearance?.nameColor : currentAppearance.nameColor }}>
+                  <strong style={nicknameTextStyle(
+                    isFriendMessage ? friendAppearance?.nameStyle ?? 'normal' : currentAppearance.nameStyle,
+                    isFriendMessage ? friendAppearance?.nameColor : currentAppearance.nameColor,
+                  )}>
                     {isFriendMessage ? friendName : message.author}
                   </strong>
                   <time>{message.time}</time>
@@ -2208,7 +2366,7 @@ function DirectMessageView({
               borderColor={friendAppearance?.themeColor ?? '#24252c'}
             />
             <div className="dm-profile-details">
-              <h2 style={{ color: friendAppearance?.nameColor }}>{friendName}</h2>
+              <h2 style={nicknameTextStyle(friendAppearance?.nameStyle ?? 'normal', friendAppearance?.nameColor)}>{friendName}</h2>
               <span>@{friendHandle}</span>
               <p style={{ color: friendAppearance?.textColor }}>{profile?.about || 'Cet utilisateur n’a pas encore ajouté de bio.'}</p>
               <div><small>Identifiant public</small><code>{profile?.publicId || 'Indisponible'}</code></div>
@@ -2267,100 +2425,88 @@ function DirectMessageView({
 
 function StaffPanel({
   members,
-  bannedMembers,
-  moderationLog,
   onClose,
-  onWarn,
-  onBan,
-  onUnban,
 }: {
   members: Friend[]
-  bannedMembers: BannedMember[]
-  moderationLog: ModerationAction[]
   onClose: () => void
-  onWarn: (member: Friend, reason: string) => void
-  onBan: (member: Friend, reason: string) => void
-  onUnban: (member: BannedMember) => void
 }) {
   const [selectedMemberId, setSelectedMemberId] = useState(members[0]?.id ?? '')
-  const [reason, setReason] = useState('')
-  const [notice, setNotice] = useState('')
-  const [firebaseTargetUid, setFirebaseTargetUid] = useState('')
   const [firebaseReason, setFirebaseReason] = useState('')
-  const [firebaseStatus, setFirebaseStatus] = useState<FirebaseAccountStatus | null>(null)
   const [firebaseNotice, setFirebaseNotice] = useState('')
-  const [firebaseLoading, setFirebaseLoading] = useState(false)
+  const [accountResult, setAccountResult] = useState<{
+    uid: string
+    status: FirebaseAccountStatus
+    details: Awaited<ReturnType<typeof fetchFirebaseStaffAccountDetails>>
+  } | null>(null)
+  const [accountError, setAccountError] = useState<{ uid: string; message: string } | null>(null)
+  const [isApplyingFirebaseAction, setIsApplyingFirebaseAction] = useState(false)
   const selectedMember = members.find((member) => member.id === selectedMemberId)
+    ?? members[0]
+  const selectedMemberUid = selectedMember?.id ?? ''
+  const currentAccount = accountResult?.uid === selectedMemberUid ? accountResult : null
+  const currentAccountError = accountError?.uid === selectedMemberUid ? accountError.message : ''
+  const firebaseLoading = Boolean(selectedMemberUid && !currentAccount && !currentAccountError)
+    || isApplyingFirebaseAction
+  const firebaseStatus = currentAccount?.status ?? null
+  const accountDetails = currentAccount?.details ?? null
 
-  const loadFirebaseAccount = async () => {
-    const targetUid = firebaseTargetUid.trim()
-    if (!targetUid) {
-      setFirebaseNotice('Saisis l’UID Firebase du compte à vérifier.')
-      return
-    }
-    setFirebaseLoading(true)
-    try {
-      setFirebaseStatus(await fetchFirebaseAccountStatus(targetUid))
-      setFirebaseNotice('')
-    } catch (error) {
-      setFirebaseStatus(null)
-      setFirebaseNotice(error instanceof Error ? error.message : 'Impossible de charger ce compte Firebase.')
-    } finally {
-      setFirebaseLoading(false)
-    }
-  }
+  useEffect(() => {
+    if (!selectedMemberUid) return
+    let active = true
+    void Promise.all([
+      fetchFirebaseAccountStatus(selectedMemberUid),
+      fetchFirebaseStaffAccountDetails(selectedMemberUid),
+    ]).then(([status, details]) => {
+      if (!active) return
+      setAccountResult({ uid: selectedMemberUid, status, details })
+    }).catch((error: unknown) => {
+      if (!active) return
+      console.error('Impossible de charger les informations staff du membre sélectionné.', error)
+      setAccountError({
+        uid: selectedMemberUid,
+        message: error instanceof Error ? error.message : 'Impossible de charger ce compte.',
+      })
+    })
+    return () => { active = false }
+  }, [selectedMemberUid])
 
   const submitFirebaseAction = async (action: 'warning' | 'suspend' | 'expire-warning', infractionId?: string) => {
-    const targetUid = firebaseTargetUid.trim()
-    const trimmedReason = firebaseReason.trim()
-    if (!targetUid) {
-      setFirebaseNotice('Saisis l’UID Firebase du compte à modérer.')
+    if (!selectedMember) {
+      setFirebaseNotice('Sélectionne un membre dans la liste.')
       return
     }
+    if (!currentAccount) {
+      setFirebaseNotice('Les informations réelles du compte n’ont pas pu être chargées.')
+      return
+    }
+    const trimmedReason = firebaseReason.trim()
     if (action !== 'expire-warning' && !trimmedReason) {
       setFirebaseNotice('Indique le motif de cette sanction.')
       return
     }
-    setFirebaseLoading(true)
+    setIsApplyingFirebaseAction(true)
+    setFirebaseNotice('')
     try {
       const result = await submitFirebaseModerationAction({
-        targetUid,
+        targetUid: selectedMemberUid,
         action,
         reason: trimmedReason,
         infractionId,
       })
-      setFirebaseStatus(await fetchFirebaseAccountStatus(targetUid))
+      const status = await fetchFirebaseAccountStatus(selectedMemberUid)
+      setAccountResult((current) => current?.uid === selectedMemberUid
+        ? { ...current, status }
+        : current)
       setFirebaseNotice(result.permanentlySuspended
         ? 'Compte suspendu définitivement et désactivé dans Firebase Auth.'
         : 'Sanction enregistrée côté serveur.')
       if (action !== 'expire-warning') setFirebaseReason('')
     } catch (error) {
+      console.error('La sanction Firebase a échoué.', error)
       setFirebaseNotice(error instanceof Error ? error.message : 'La fonction de modération Firebase a échoué.')
     } finally {
-      setFirebaseLoading(false)
+      setIsApplyingFirebaseAction(false)
     }
-  }
-
-  const submitAction = (action: 'warning' | 'ban') => {
-    const trimmedReason = reason.trim()
-    if (!selectedMember) {
-      setNotice('Sélectionne un membre présent dans ta liste locale.')
-      return
-    }
-    if (!trimmedReason) {
-      setNotice('Indique un motif avant de continuer.')
-      return
-    }
-    if (action === 'warning') {
-      onWarn(selectedMember, trimmedReason)
-      setNotice(`Avertissement enregistré pour @${selectedMember.handle}. Aucun DM réel n’a été envoyé.`)
-    } else {
-      const nextMember = members.find((member) => member.id !== selectedMember.id)
-      onBan(selectedMember, trimmedReason)
-      setSelectedMemberId(nextMember?.id ?? '')
-      setNotice(`@${selectedMember.handle} a été banni de cette simulation locale.`)
-    }
-    setReason('')
   }
 
   return (
@@ -2372,88 +2518,67 @@ function StaffPanel({
         </header>
         <div className="staff-panel-content">
           <div className="staff-privacy-notice">
-            Les adresses IP et e-mails privés ne sont ni collectés ni affichés. Les actions locales restent des simulations ; les sanctions réelles exigent les fonctions Firebase déployées et un rôle staff autorisé.
+            Les e-mails viennent de Firebase Auth. La dernière IP de connexion est conservée 30 jours, puis supprimée automatiquement. Ces données et les sanctions ne sont accessibles qu’au staff autorisé.
           </div>
           <div className="staff-panel-grid">
             <section className="staff-moderation-section">
-              <section className="staff-cloud-moderation">
-                <h3>Sanctions de compte Firebase</h3>
-                <p className="staff-section-note">Saisis l’UID Firebase du compte. Quatre avertissements actifs ou une suspension entraînent un blocage définitif.</p>
-                <label>UID Firebase du compte<input value={firebaseTargetUid} maxLength={128} onChange={(event) => setFirebaseTargetUid(event.target.value)} placeholder="UID trouvé dans Firebase Authentication" /></label>
-                <button disabled={firebaseLoading || !firebaseTargetUid.trim()} onClick={() => void loadFirebaseAccount()}>{firebaseLoading ? 'Chargement…' : 'Charger le statut'}</button>
-                {firebaseStatus && (
-                  <div className="staff-cloud-status">
-                    <strong>Statut : {firebaseStatus.level} · {firebaseStatus.activeWarnings} avertissement(s) actif(s)</strong>
-                    {firebaseStatus.infractions.filter((infraction) => infraction.active && infraction.type === 'warning').map((infraction) => (
-                      <div className="staff-cloud-infraction" key={infraction.id}>
-                        <span><b>Avertissement</b><small>{infraction.reason}</small></span>
-                        <button disabled={firebaseLoading || firebaseStatus.permanentlySuspended} onClick={() => void submitFirebaseAction('expire-warning', infraction.id)}>Expirer</button>
-                      </div>
-                    ))}
-                    {firebaseStatus.permanentlySuspended && <p className="staff-permanent-ban-note">Ce compte est suspendu définitivement. Aucune action locale ne peut annuler cette suspension.</p>}
-                  </div>
-                )}
-                <label>Motif de sanction<textarea value={firebaseReason} onChange={(event) => setFirebaseReason(event.target.value)} maxLength={500} placeholder="Décris la règle concernée…" /></label>
-                <div className="staff-action-buttons">
-                  <button disabled={firebaseLoading || !firebaseReason.trim() || !firebaseTargetUid.trim()} onClick={() => void submitFirebaseAction('warning')}>Avertir le compte</button>
-                  <button className="staff-ban-button" disabled={firebaseLoading || !firebaseReason.trim() || !firebaseTargetUid.trim()} onClick={() => void submitFirebaseAction('suspend')}>Suspendre définitivement</button>
-                </div>
-                {firebaseNotice && <p className="staff-notice" role="status">{firebaseNotice}</p>}
-              </section>
-              <h3>Membres locaux <span>{members.length}</span></h3>
-              <p className="staff-section-note">Contacts enregistrés dans cette simulation ; sélectionne un profil par pseudo et ID.</p>
+              <h3>Membres <span>{members.length}</span></h3>
+              <p className="staff-section-note">Sélectionne un contact réel pour consulter ses informations et son statut de compte.</p>
               {members.length ? (
                 <div className="staff-member-list">
                   {members.map((member) => (
-                    <button key={member.id} className={selectedMemberId === member.id ? 'selected' : ''} aria-pressed={selectedMemberId === member.id} onClick={() => { setSelectedMemberId(member.id); setNotice('') }}>
+                    <button key={member.id} className={selectedMemberUid === member.id ? 'selected' : ''} aria-pressed={selectedMemberUid === member.id} onClick={() => {
+                      setSelectedMemberId(member.id)
+                      setFirebaseReason('')
+                      setFirebaseNotice('')
+                    }}>
                       <span className="staff-member-avatar" style={{ backgroundColor: member.color }}>{member.name.slice(0, 2).toUpperCase()}</span>
                       <span><strong>{member.name}</strong><small>@{member.handle}</small></span>
                     </button>
                   ))}
                 </div>
-              ) : <p className="staff-empty-state">Aucun contact local à modérer.</p>}
-
+              ) : <p className="staff-empty-state">Aucun ami disponible.</p>}
               {selectedMember && (
                 <div className="staff-member-details">
-                  <p>Identifiant du profil <code>{selectedMember.id}</code></p>
-                  <label htmlFor="staff-reason">Motif de modération</label>
-                  <textarea id="staff-reason" value={reason} onChange={(event) => setReason(event.target.value)} maxLength={300} placeholder="Décris calmement la règle concernée…" />
-                  <div className="staff-bot-preview">
-                    <strong><MessageCircle size={14} /> NovaCord Staff Bot · aperçu simulé</strong>
-                    <p>Bonjour {selectedMember.name}, ceci est un rappel des règles. Motif : {reason.trim() || 'à préciser'}.</p>
-                  </div>
-                  <div className="staff-action-buttons">
-                    <button disabled={!reason.trim()} onClick={() => submitAction('warning')}><MessageCircle size={14} /> Avertir (simulation)</button>
-                    <button className="staff-ban-button" disabled={!reason.trim()} onClick={() => submitAction('ban')}><Ban size={14} /> Bannir localement</button>
-                  </div>
-                  <p className="staff-action-disclaimer">Le bot est un aperçu uniquement : aucun message privé n’est envoyé sans backend.</p>
+                  <p>UID Firebase <code>{selectedMember.id}</code></p>
+                  <dl className="staff-private-details">
+                    <div><dt>Adresse e-mail</dt><dd>{accountDetails?.email || 'Indisponible'}</dd></div>
+                    <div><dt>Dernière adresse IP</dt><dd>{accountDetails?.lastIp ?? 'Aucune IP enregistrée'}</dd></div>
+                    <div><dt>IP enregistrée</dt><dd>{accountDetails?.ipUpdatedAt
+                      ? new Date(accountDetails.ipUpdatedAt).toLocaleString('fr-FR')
+                      : '—'}</dd></div>
+                  </dl>
+                  {firebaseLoading && <p className="staff-section-note">Chargement des données du compte…</p>}
+                  {currentAccountError && <p className="staff-notice" role="alert">{currentAccountError}</p>}
                 </div>
               )}
-              {notice && <p className="staff-notice" role="status">{notice}</p>}
-
-              <div className="staff-banned-list">
-                <h3>Bannissements locaux <span>{bannedMembers.length}</span></h3>
-                {!bannedMembers.length && <p className="staff-empty-state">Aucun profil banni.</p>}
-                {bannedMembers.map((member) => (
-                  <div className="staff-ban-row" key={member.id}>
-                    <span><strong>{member.name} · @{member.handle}</strong><small>{member.reason}</small></span>
-                    <button onClick={() => onUnban(member)}>Débannir</button>
-                  </div>
-                ))}
-              </div>
             </section>
 
-            <section className="staff-history-section">
-              <h3>Historique des actions</h3>
-              {!moderationLog.length && <p className="staff-empty-state">Aucune action enregistrée.</p>}
-              {moderationLog.map((entry) => (
-                <article className="staff-history-row" key={entry.id}>
-                  <span className={`staff-action-tag ${entry.action}`}>{entry.action === 'warning' ? 'Avertissement' : entry.action === 'ban' ? 'Ban' : 'Unban'}</span>
-                  <strong>{entry.memberName} · @{entry.handle}</strong>
-                  <p>{entry.reason}</p>
-                  <time>{new Date(entry.createdAt).toLocaleString('fr-FR')}</time>
-                </article>
-              ))}
+            <section className="staff-history-section staff-cloud-moderation">
+              <h3>Sanctions Firebase</h3>
+              <p className="staff-section-note">Quatre avertissements actifs ou une suspension entraînent un blocage définitif.</p>
+              {firebaseStatus && (
+                <div className="staff-cloud-status">
+                  <strong>Statut : {firebaseStatus.level} · {firebaseStatus.activeWarnings} avertissement(s) actif(s)</strong>
+                  {firebaseStatus.infractions.filter((infraction) => infraction.active && infraction.type === 'warning').map((infraction) => (
+                    <div className="staff-cloud-infraction" key={infraction.id}>
+                      <span><b>Avertissement</b><small>{infraction.reason}</small></span>
+                      <button disabled={firebaseLoading || !currentAccount || firebaseStatus.permanentlySuspended} onClick={() => void submitFirebaseAction('expire-warning', infraction.id)}>Expirer</button>
+                    </div>
+                  ))}
+                  {firebaseStatus.permanentlySuspended && <p className="staff-permanent-ban-note">Ce compte est suspendu définitivement.</p>}
+                </div>
+              )}
+              {selectedMember && (
+                <>
+                  <label>Motif de sanction<textarea value={firebaseReason} onChange={(event) => setFirebaseReason(event.target.value)} maxLength={500} placeholder="Décris la règle concernée…" /></label>
+                  <div className="staff-action-buttons">
+                    <button disabled={firebaseLoading || !currentAccount || !firebaseReason.trim()} onClick={() => void submitFirebaseAction('warning')}>Avertir le compte</button>
+                    <button className="staff-ban-button" disabled={firebaseLoading || !currentAccount || !firebaseReason.trim()} onClick={() => void submitFirebaseAction('suspend')}>Suspendre définitivement</button>
+                  </div>
+                </>
+              )}
+              {firebaseNotice && <p className="staff-notice" role="alert">{firebaseNotice}</p>}
             </section>
           </div>
         </div>
@@ -2497,6 +2622,7 @@ function ServerSettingsView({
   const [roleColor, setRoleColor] = useState('#9b86ff')
   const [roleIcon, setRoleIcon] = useState('')
   const selectedRole = community.roles.find((role) => role.id === selectedRoleId)
+  const hasPremiumRoles = hasNitroFeature(nitroPlan, 'premiumRoles')
 
   const addRole = () => {
     const name = roleName.trim()
@@ -2504,8 +2630,8 @@ function ServerSettingsView({
     const role: Role = {
       id: crypto.randomUUID(),
       name,
-      color: nitroPlan ? roleColor : '#9b86ff',
-      ...(nitroPlan && roleIcon.trim() ? { icon: roleIcon.trim() } : {}),
+      color: hasPremiumRoles ? roleColor : '#9b86ff',
+      ...(hasPremiumRoles && roleIcon.trim() ? { icon: roleIcon.trim() } : {}),
       permissions: ['viewChannels'],
     }
     onUpdate({ ...community, roles: [...community.roles, role] })
@@ -2557,12 +2683,15 @@ function ServerSettingsView({
                 <div className="roles-list">
                   {community.roles.map((role) => (
                     <button key={role.id} className={selectedRoleId === role.id ? 'selected' : ''} aria-pressed={selectedRoleId === role.id} onClick={() => setSelectedRoleId(role.id)}>
-                    {role.icon ? <em>{role.icon}</em> : <i style={{ backgroundColor: role.color }} />}{role.name}<span>{role.permissions.length}</span>
+                    {hasPremiumRoles && role.icon
+                      ? <em>{role.icon}</em>
+                      : <i style={{ backgroundColor: hasPremiumRoles ? role.color : '#9b86ff' }} />}
+                    {role.name}<span>{role.permissions.length}</span>
                     </button>
                   ))}
                   <form onSubmit={(event) => { event.preventDefault(); addRole() }}>
                     <input value={roleName} maxLength={32} onChange={(event) => setRoleName(event.target.value)} placeholder="Nom du nouveau rôle" aria-label="Nom du nouveau rôle" />
-                  {nitroPlan && <>
+                  {hasPremiumRoles && <>
                     <input className="role-color-input" type="color" value={roleColor} aria-label="Couleur premium du rôle" onChange={(event) => setRoleColor(event.target.value)} />
                     <input className="role-icon-input" value={roleIcon} maxLength={4} onChange={(event) => setRoleIcon(event.target.value)} placeholder="Icône" aria-label="Icône du rôle" />
                   </>}
@@ -2572,10 +2701,10 @@ function ServerSettingsView({
 
                 {selectedRole ? (
                   <div className="permissions-editor">
-                    <div className="role-name-row"><div><i style={{ backgroundColor: selectedRole.color }} /><strong>{selectedRole.name}</strong></div>
+                    <div className="role-name-row"><div><i style={{ backgroundColor: hasPremiumRoles ? selectedRole.color : '#9b86ff' }} /><strong>{selectedRole.name}</strong></div>
                       {selectedRole.name !== '@everyone' && <button className="role-delete" onClick={() => removeRole(selectedRole.id)} title="Supprimer le rôle"><X size={15} /></button>}
                     </div>
-                    {nitroPlan ? (
+                    {hasPremiumRoles ? (
                       <div className="role-premium-controls">
                         <label>Couleur <input type="color" value={selectedRole.color} onChange={(event) => updateSelectedRole({ ...selectedRole, color: event.target.value })} /></label>
                         <label>Icône <input value={selectedRole.icon ?? ''} maxLength={4} placeholder="★" onChange={(event) => updateSelectedRole({ ...selectedRole, icon: event.target.value || undefined })} /></label>
@@ -2621,10 +2750,14 @@ function SettingsView({
   authUser,
   appearance,
   onAppearanceChange,
+  textZoom,
+  onTextZoomChange,
   communities,
   friends,
   friendsCount,
   nitroPlan,
+  hideFromSearch,
+  onUpdateProfileSearchVisibility,
   nitroIsFree,
   nitroHasStripeCustomer,
   nitroSubscriptionLoading,
@@ -2654,10 +2787,14 @@ function SettingsView({
   authUser: LocalAccount
   appearance: ProfileAppearance
   onAppearanceChange: Dispatch<SetStateAction<ProfileAppearance>>
+  textZoom: number
+  onTextZoomChange: (zoom: number) => void
   communities: Community[]
   friends: Friend[]
   friendsCount: number
   nitroPlan: NitroPlan | null
+  hideFromSearch: boolean
+  onUpdateProfileSearchVisibility: (hide: boolean) => Promise<void>
   nitroIsFree: boolean
   nitroHasStripeCustomer: boolean
   nitroSubscriptionLoading: boolean
@@ -2696,25 +2833,17 @@ function SettingsView({
   const [usernameError, setUsernameError] = useState('')
   const [showProfileEditor, setShowProfileEditor] = useState(false)
   const [activeAccountSection, setActiveAccountSection] = useState('account-info')
-  const [settingsCategory, setSettingsCategory] = useState<'account' | 'privacy' | 'messaging' | 'notifications'>('account')
+  const [settingsCategory, setSettingsCategory] = useState<'account' | 'display' | 'privacy' | 'messaging' | 'notifications'>('account')
   const [adminTargetId, setAdminTargetId] = useState(publicId)
   const [adminBadgeId, setAdminBadgeId] = useState<BadgeId>('verified')
   const [adminNotice, setAdminNotice] = useState('')
-  const hideFromSearchKey = userStorageKey(profileId, 'hide-profile-from-search')
-  const [hideFromSearch, setHideFromSearch] = useState(() => localStorage.getItem(hideFromSearchKey) === 'true')
+  const [hideFromSearchSaving, setHideFromSearchSaving] = useState(false)
+  const [hideFromSearchError, setHideFromSearchError] = useState('')
 
   useEffect(() => subscribeFirebaseProfileFrames(setProfileFrames, (error) => {
     console.error('Impossible de synchroniser les cadres du profil.', error)
     setProfileFrameError(error.message)
   }), [])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(hideFromSearchKey, String(hideFromSearch))
-    } catch (error) {
-      console.error('Impossible d’enregistrer le réglage de recherche publique.', error)
-    }
-  }, [hideFromSearch, hideFromSearchKey])
 
   const activateProfileFrame = (image: string) => {
     if (appearance.avatar.length + appearance.bannerImage.length + image.length > 850_000) {
@@ -2858,6 +2987,18 @@ function SettingsView({
     : { backgroundColor: appearance.bannerColor }
   const hasNitro = nitroPlan !== null
 
+  const saveSearchVisibility = async (hide: boolean) => {
+    setHideFromSearchSaving(true)
+    setHideFromSearchError('')
+    try {
+      await onUpdateProfileSearchVisibility(hide)
+    } catch (error) {
+      setHideFromSearchError(error instanceof Error ? error.message : 'Impossible de modifier la visibilité publique.')
+    } finally {
+      setHideFromSearchSaving(false)
+    }
+  }
+
   const assignBadge = async () => {
     const targetId = adminTargetId.trim()
     if (!/^\d{18}$/.test(targetId)) {
@@ -2898,6 +3039,7 @@ function SettingsView({
               <button className={`account-settings-subitem ${activeAccountSection === 'account-status' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-status')}>Statut du compte</button>
               <button className={`account-settings-subitem ${activeAccountSection === 'account-family' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-family')}>Centre familial</button>
             </>}
+            <button className={settingsCategory === 'display' ? 'selected' : ''} onClick={() => setSettingsCategory('display')}><ZoomIn size={15} />Affichage</button>
             <button className={settingsCategory === 'privacy' ? 'selected' : ''} onClick={() => setSettingsCategory('privacy')}><Shield size={15} />Données et confidentialité</button>
             <button className={settingsCategory === 'messaging' ? 'selected' : ''} onClick={() => setSettingsCategory('messaging')}><MessageCircle size={15} />Permissions de messagerie</button>
             <button className={settingsCategory === 'notifications' ? 'selected' : ''} onClick={() => setSettingsCategory('notifications')}><Bell size={15} />Notifications</button>
@@ -2908,9 +3050,33 @@ function SettingsView({
           </nav>
         </aside>
         <main className="account-settings-main">
-          <header className="account-settings-topbar"><span>{settingsCategory === 'account' ? 'Compte' : settingsCategory === 'privacy' ? 'Données et confidentialité' : settingsCategory === 'messaging' ? 'Permissions de messagerie' : 'Notifications'}</span><button aria-label="Fermer les paramètres" onClick={onClose}><X size={17} /></button></header>
+          <header className="account-settings-topbar"><span>{settingsCategory === 'account' ? 'Compte' : settingsCategory === 'display' ? 'Affichage' : settingsCategory === 'privacy' ? 'Données et confidentialité' : settingsCategory === 'messaging' ? 'Permissions de messagerie' : 'Notifications'}</span><button aria-label="Fermer les paramètres" onClick={onClose}><X size={17} /></button></header>
           <div className="account-settings-scroll">
-            {settingsCategory === 'account' ? (
+            {settingsCategory === 'display' ? (
+              <section className="account-settings-content">
+                <section className="account-settings-section">
+                  <h1>Affichage</h1>
+                  <div className="account-settings-group text-zoom-setting">
+                    <div className="text-zoom-heading">
+                      <span><strong>Zoom de l’interface et du texte</strong><small>Agrandis les textes et les commandes de NovaCord. Ce réglage est enregistré pour ce compte sur cet appareil.</small></span>
+                      <output htmlFor="text-zoom-slider">{textZoom} %</output>
+                    </div>
+                    <input
+                      id="text-zoom-slider"
+                      aria-label="Zoom de l’interface et du texte"
+                      type="range"
+                      min="100"
+                      max="150"
+                      step="10"
+                      value={textZoom}
+                      onChange={(event) => onTextZoomChange(Number(event.target.value))}
+                    />
+                    <div className="text-zoom-range-labels"><span>100 %</span><span>150 %</span></div>
+                    <p className="text-zoom-sample">Aperçu du texte agrandi</p>
+                  </div>
+                </section>
+              </section>
+            ) : settingsCategory === 'account' ? (
             <section className="account-settings-content">
               <section className="account-settings-section" id="account-info">
                 <h1>Infos du compte</h1>
@@ -3016,9 +3182,15 @@ function SettingsView({
                 </section>
                 <section className="public-search-setting">
                   <label>
-                    <span><strong>Ne pas apparaître dans les résultats publics</strong><small>Option Nitro. La recherche publique n’est pas encore connectée dans cette version locale.</small></span>
-                    <input type="checkbox" checked={hideFromSearch} disabled={!nitroPlan} onChange={(event) => setHideFromSearch(event.target.checked)} />
+                    <span><strong>Ne pas apparaître dans les résultats publics</strong><small>Disponible avec Nitro. Les amis pourront toujours voir ton profil.</small></span>
+                    <input
+                      type="checkbox"
+                      checked={hideFromSearch}
+                      disabled={!hasNitroFeature(nitroPlan, 'hideFromSearch') || hideFromSearchSaving}
+                      onChange={(event) => void saveSearchVisibility(event.target.checked)}
+                    />
                   </label>
+                  {hideFromSearchError && <p className="settings-load-error" role="alert">{hideFromSearchError}</p>}
                 </section>
                 <section className="server-boost-section">
                   <h3>Booster un serveur</h3>
@@ -3104,7 +3276,7 @@ function SettingsView({
               <small>Cadre</small>
             </button>
           </div>
-          <small className="banner-gif-note">Les GIF d’avatar et les cadres GIF animés sont pris en charge.</small>
+          <small className="banner-gif-note">Les GIF d’avatar jusqu’à 210 Ko et les cadres GIF animés sont pris en charge.</small>
           <div className="profile-frame-library" aria-label="Galerie des cadres NovaCord">
             {profileFrames.map((frame) => (
               <div className="profile-frame-library-item" key={frame.id}>
@@ -3159,7 +3331,24 @@ function SettingsView({
         </section>
         <section>
           <h3>Style du pseudonyme <b className="new-pill">NOUVEAU</b></h3>
-          <div className="nickname-preview" style={{ color: appearance.nameColor }}>{profile.name || 'Votre pseudo'}</div>
+          <div className="nickname-preview" style={nicknameTextStyle(appearance.nameStyle, appearance.nameColor)}>{profile.name || 'Votre pseudo'}</div>
+          <label className="nickname-style-control">Style typographique
+            <select
+              aria-label="Style typographique du pseudonyme"
+              value={appearance.nameStyle}
+              onChange={(event) => {
+                const style = event.target.value
+                if (style === 'normal' || style === 'bold' || style === 'italic' || style === 'bold-italic') {
+                  onAppearanceChange((current) => ({ ...current, nameStyle: style }))
+                }
+              }}
+            >
+              <option value="normal">Classique</option>
+              <option value="bold">Gras</option>
+              <option value="italic">Italique</option>
+              <option value="bold-italic">Gras italique</option>
+            </select>
+          </label>
           <div className="nickname-colors">
             {['#202127', '#8e7bff', '#ff8cb4', '#f5bc57'].map((color) => (
               <button key={color} aria-label={`Couleur du pseudo ${color}`} aria-pressed={appearance.nameColor === color} style={{ backgroundColor: color }} onClick={() => onAppearanceChange((current) => ({ ...current, nameColor: color }))} />
@@ -3200,13 +3389,13 @@ function SettingsView({
             ].map((theme) => (
               <button
                 key={theme.name}
-                disabled={!nitroPlan}
+                disabled={!hasNitroFeature(nitroPlan, 'themes')}
                 style={{ background: `linear-gradient(135deg,${theme.bannerColor},#252631)` }}
                 onClick={() => onAppearanceChange((current) => ({ ...current, bannerColor: theme.bannerColor, nameColor: theme.nameColor }))}
               >{theme.name}</button>
             ))}
           </div>
-          {!nitroPlan && <small className="premium-lock-note">Un abonnement Nitro actif est requis.</small>}
+          {!hasNitroFeature(nitroPlan, 'themes') && <small className="premium-lock-note">Un abonnement Nitro actif est requis.</small>}
           {nitroPlan === 'deluxe' && (
             <label className="gaming-card-color-control">Couleur de la Gaming Card
               <input type="color" value={appearance.gamingCardColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, gamingCardColor: event.target.value }))} />
@@ -3268,7 +3457,7 @@ function SettingsView({
               presence={presenceStatus}
             />
             <div className="full-profile-status">{presenceStatus === 'online' ? profile.status || 'Disponible pour discuter' : presenceOptions.find((option) => option.id === presenceStatus)?.label}</div>
-            <div className="full-profile-name" style={{ color: appearance.nameColor }}>{profile.name || 'Votre pseudo'}</div>
+            <div className="full-profile-name" style={nicknameTextStyle(appearance.nameStyle, appearance.nameColor)}>{profile.name || 'Votre pseudo'}</div>
             <div className="full-profile-meta" style={{ color: appearance.textColor }}><span>@{profile.handle || 'utilisateur'}</span><i>·</i>
               <label className="server-tag-select"><select aria-label="Tag du serveur" value={profile.serverTag} onChange={(event) => onProfileChange({ ...profile, serverTag: event.target.value })}><option value="">Ajouter un tag…</option>{communities.map((community) => <option key={community.id} value={community.id}>{community.name}</option>)}</select></label>
             </div>
@@ -3278,7 +3467,7 @@ function SettingsView({
             </div>
             <section className={`gaming-card gaming-card-${nitroPlan ?? 'locked'}`} style={nitroPlan === 'deluxe' ? { background: `linear-gradient(110deg,${appearance.gamingCardColor},#222331)` } : undefined}>
               <div><small>GAMING CARD</small><strong>{profile.name || 'Votre pseudo'}</strong></div>
-              <span>NIVEAU {profile.level}</span>
+              <span>NIVEAU {hasNitroFeature(nitroPlan, 'accountLevel') ? profile.level : '—'}</span>
               <p>{nitroPlan === 'perqui' ? 'Carte animée' : nitroPlan === 'deluxe' ? 'Personnalisation avancée' : nitroPlan === 'kaitoune' ? 'Carte standard' : 'Débloque une Gaming Card avec Nitro'}</p>
             </section>
             <div className="profile-actions-row"><span>{friendsCount} ami{friendsCount === 1 ? '' : 's'}</span><span>{communities.length} serveur{communities.length === 1 ? '' : 's'}</span></div>
@@ -3313,7 +3502,7 @@ function SettingsView({
             {usernameError && <small className="username-save-error" role="alert">{usernameError}</small>}
           </label>
           <label><span>Statut personnalisé</span><input value={profile.status} maxLength={60} onChange={(event) => onProfileChange({ ...profile, status: event.target.value })} placeholder="Disponible pour discuter" /></label>
-          <label><span>Niveau de compte personnalisé {nitroPlan ? '' : '(Nitro requis)'}</span><input type="number" min={1} max={100} disabled={!nitroPlan} value={profile.level} onChange={(event) => {
+          <label><span>Niveau de compte personnalisé {hasNitroFeature(nitroPlan, 'accountLevel') ? '' : '(Nitro requis)'}</span><input type="number" min={1} max={100} disabled={!hasNitroFeature(nitroPlan, 'accountLevel')} value={profile.level} onChange={(event) => {
             const level = Number(event.target.value)
             if (Number.isInteger(level) && level >= 1 && level <= 100) onProfileChange({ ...profile, level })
           }} /></label>

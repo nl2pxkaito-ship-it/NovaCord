@@ -1,4 +1,5 @@
 import {
+  Timestamp,
   addDoc,
   collection,
   deleteDoc,
@@ -51,8 +52,25 @@ export type DirectMessage = {
   time: string
 }
 
+export type FirebaseDirectCall = {
+  id: string
+  callerUid: string
+  calleeUid: string
+  callerName: string
+  roomName: string
+  status: 'ringing' | 'accepted' | 'declined' | 'cancelled' | 'ended'
+  createdAtMillis: number
+}
+type DirectCallStatus = FirebaseDirectCall['status']
+
+function isDirectCallStatus(value: unknown): value is DirectCallStatus {
+  return value === 'ringing' || value === 'accepted' || value === 'declined'
+    || value === 'cancelled' || value === 'ended'
+}
+
 export type AvatarFrame = 'none' | 'violet' | 'gold'
 export type ProfileEffect = 'none' | 'glow' | 'pulse' | 'orbit'
+export type NicknameStyle = 'normal' | 'bold' | 'italic' | 'bold-italic'
 
 export type FirebaseProfileAppearance = {
   avatarOverlay: string
@@ -60,6 +78,7 @@ export type FirebaseProfileAppearance = {
   avatarEffect: ProfileEffect
   effectColor: string
   nameColor: string
+  nameStyle: NicknameStyle
   themeColor: string
   textColor: string
 }
@@ -69,6 +88,7 @@ export type FirebasePublicProfile = FirebaseProfileAppearance & {
   name: string
   handle: string
   publicId: string
+  hideFromSearch: boolean
   avatar: string
   about: string
   banner: string
@@ -131,6 +151,116 @@ export function directConversationId(firstUid: string, secondUid: string): strin
   return [firstUid, secondUid].sort().join('__')
 }
 
+function mapDirectCall(id: string, value: DocumentData): FirebaseDirectCall {
+  if (
+    typeof value.callerUid !== 'string'
+    || typeof value.calleeUid !== 'string'
+    || typeof value.callerName !== 'string'
+    || typeof value.roomName !== 'string'
+    || !isDirectCallStatus(value.status)
+  ) {
+    throw new Error('Un appel privé enregistré dans Firestore est invalide.')
+  }
+  const createdAtMillis = value.createdAt instanceof Timestamp
+    ? value.createdAt.toMillis()
+    : Date.now()
+  const isExpiredInvite = value.status === 'ringing'
+    && createdAtMillis <= Date.now() - 3 * 60 * 1000
+  return {
+    id,
+    callerUid: value.callerUid,
+    calleeUid: value.calleeUid,
+    callerName: value.callerName,
+    roomName: value.roomName,
+    status: isExpiredInvite ? 'cancelled' : value.status,
+    createdAtMillis,
+  }
+}
+
+export async function createFirebaseDirectCall(
+  callerUid: string,
+  calleeUid: string,
+  callerName: string,
+): Promise<FirebaseDirectCall> {
+  if (!callerUid || !calleeUid || callerUid === calleeUid) {
+    throw new Error('Sélectionne un ami valide pour lancer un appel.')
+  }
+  const id = directConversationId(callerUid, calleeUid)
+  const call: FirebaseDirectCall = {
+    id,
+    callerUid,
+    calleeUid,
+    callerName: callerName.trim().slice(0, 48) || 'Membre NovaCord',
+    roomName: crypto.randomUUID().replaceAll('-', ''),
+    status: 'ringing',
+    createdAtMillis: Date.now(),
+  }
+  const callRef = doc(getFirebaseFirestore(), 'directCalls', id)
+  await runTransaction(getFirebaseFirestore(), async (transaction) => {
+    const snapshot = await transaction.get(callRef)
+    if (snapshot.exists()) {
+      const current = snapshot.data()
+      const staleRingingCall = current.status === 'ringing'
+        && current.createdAt instanceof Timestamp
+        && current.createdAt.toMillis() <= Date.now() - 3 * 60 * 1000
+      if (current.status === 'ringing' && !staleRingingCall || current.status === 'accepted') {
+        throw new Error('Un appel avec cette personne est déjà en cours.')
+      }
+    }
+    transaction.set(callRef, {
+      callerUid,
+      calleeUid,
+      callerName: call.callerName,
+      roomName: call.roomName,
+      memberUids: [callerUid, calleeUid].sort(),
+      status: call.status,
+      createdAt: serverTimestamp(),
+    })
+  })
+  return call
+}
+
+export function subscribeFirebaseDirectCall(
+  callerUid: string,
+  calleeUid: string,
+  onCall: (call: FirebaseDirectCall | null) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  const callRef = doc(getFirebaseFirestore(), 'directCalls', directConversationId(callerUid, calleeUid))
+  return onSnapshot(callRef, (snapshot) => {
+    try {
+      onCall(snapshot.exists() ? mapDirectCall(snapshot.id, snapshot.data()) : null)
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error('Impossible de lire cet appel privé.'))
+    }
+  }, onError)
+}
+
+export function subscribeFirebaseIncomingCalls(
+  uid: string,
+  onCalls: (calls: FirebaseDirectCall[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  const callsQuery = query(collection(getFirebaseFirestore(), 'directCalls'), where('calleeUid', '==', uid))
+  return onSnapshot(callsQuery, (snapshot) => {
+    try {
+      onCalls(snapshot.docs
+        .map((callDocument) => mapDirectCall(callDocument.id, callDocument.data()))
+        .filter((call) => call.status === 'ringing'))
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error('Impossible de lire les appels entrants.'))
+    }
+  }, onError)
+}
+
+export async function updateFirebaseDirectCallStatus(
+  callerUid: string,
+  calleeUid: string,
+  status: Extract<FirebaseDirectCall['status'], 'accepted' | 'declined' | 'cancelled' | 'ended'>,
+): Promise<void> {
+  await updateDoc(doc(getFirebaseFirestore(), 'directCalls', directConversationId(callerUid, calleeUid)), { status })
+}
+
 export async function ensureFirebasePublicProfile(uid: string, account: LocalAccount): Promise<void> {
   const db = getFirebaseFirestore()
   const profileRef = doc(db, 'users', uid)
@@ -155,16 +285,23 @@ export async function ensureFirebasePublicProfile(uid: string, account: LocalAcc
       if (!initialProfile.exists() || storedProfile?.username !== username) {
         throw new Error('Le profil a changé pendant la vérification. Reconnecte-toi puis réessaie.')
       }
+      const profileUpdates: Record<string, string | boolean> = {}
+      if (typeof storedProfile?.hideFromSearch !== 'boolean') {
+        profileUpdates.hideFromSearch = false
+      }
       if (
         !takenByAnotherProfile
         && (!usernameReservation.exists() || usernameReservation.data().uid === uid)
       ) {
         if (storedProfile?.usernameLower !== usernameLower) {
-          transaction.update(profileRef, { usernameLower })
+          profileUpdates.usernameLower = usernameLower
         }
         if (!usernameReservation.exists()) {
           transaction.set(usernameRef, { uid, createdAt: serverTimestamp() })
         }
+      }
+      if (Object.keys(profileUpdates).length > 0) {
+        transaction.update(profileRef, profileUpdates)
       }
       return
     }
@@ -182,6 +319,7 @@ export async function ensureFirebasePublicProfile(uid: string, account: LocalAcc
       nickname: account.nickname,
       publicId: account.publicId ?? '',
       createdAt: account.createdAt,
+      hideFromSearch: false,
     })
     if (!usernameReservation.exists()) {
       transaction.set(usernameRef, { uid, createdAt: serverTimestamp() })
@@ -300,6 +438,9 @@ export async function updateFirebasePublicProfile(
     .every((color) => /^#[\da-f]{6}$/i.test(color))) {
     throw new Error('Une couleur du profil est invalide.')
   }
+  if (!['normal', 'bold', 'italic', 'bold-italic'].includes(profile.nameStyle)) {
+    throw new Error('Le style de pseudonyme est invalide.')
+  }
   if (!['none', 'violet', 'gold'].includes(profile.avatarFrame)) throw new Error('Le cadre du profil est invalide.')
   if (!['none', 'glow', 'pulse', 'orbit'].includes(profile.avatarEffect)) throw new Error('L’effet du profil est invalide.')
 
@@ -314,9 +455,17 @@ export async function updateFirebasePublicProfile(
     avatarEffect: profile.avatarEffect,
     effectColor: profile.effectColor,
     nameColor: profile.nameColor,
+    nameStyle: profile.nameStyle,
     themeColor: profile.themeColor,
     textColor: profile.textColor,
   })
+}
+
+export async function updateFirebasePublicProfileSearchVisibility(
+  uid: string,
+  hideFromSearch: boolean,
+): Promise<void> {
+  await updateDoc(doc(getFirebaseFirestore(), 'users', uid), { hideFromSearch })
 }
 
 export function subscribeFirebasePublicProfile(
@@ -335,6 +484,7 @@ export function subscribeFirebasePublicProfile(
       typeof data.nickname !== 'string'
       || typeof data.username !== 'string'
       || typeof data.publicId !== 'string'
+      || (data.hideFromSearch !== undefined && typeof data.hideFromSearch !== 'boolean')
       || (data.avatar !== undefined && typeof data.avatar !== 'string')
       || (data.about !== undefined && typeof data.about !== 'string')
       || (data.banner !== undefined && typeof data.banner !== 'string')
@@ -346,6 +496,8 @@ export function subscribeFirebasePublicProfile(
         && (typeof data.avatarFrame !== 'string' || !['none', 'violet', 'gold'].includes(data.avatarFrame)))
       || (data.avatarEffect !== undefined
         && (typeof data.avatarEffect !== 'string' || !['none', 'glow', 'pulse', 'orbit'].includes(data.avatarEffect)))
+      || (data.nameStyle !== undefined
+        && (typeof data.nameStyle !== 'string' || !['normal', 'bold', 'italic', 'bold-italic'].includes(data.nameStyle)))
       || [data.effectColor, data.nameColor, data.themeColor, data.textColor]
         .some((color) => color !== undefined && (typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color)))
     ) {
@@ -357,6 +509,7 @@ export function subscribeFirebasePublicProfile(
       name: data.nickname,
       handle: data.username,
       publicId: data.publicId,
+      hideFromSearch: data.hideFromSearch === true,
       avatar: typeof data.avatar === 'string' ? data.avatar : '',
       about: typeof data.about === 'string' ? data.about : '',
       banner: typeof data.banner === 'string' ? data.banner : '',
@@ -368,6 +521,9 @@ export function subscribeFirebasePublicProfile(
         : 'none',
       effectColor: typeof data.effectColor === 'string' ? data.effectColor : '#8e7bff',
       nameColor: typeof data.nameColor === 'string' ? data.nameColor : '#202127',
+      nameStyle: data.nameStyle === 'bold' || data.nameStyle === 'italic' || data.nameStyle === 'bold-italic'
+        ? data.nameStyle
+        : 'normal',
       themeColor: typeof data.themeColor === 'string' ? data.themeColor : '#d6cdd1',
       textColor: typeof data.textColor === 'string' ? data.textColor : '#29272b',
     })
@@ -442,16 +598,18 @@ export async function searchFirebaseUsers(searchInput: string, currentUid: strin
   const db = getFirebaseFirestore()
   const users = collection(db, 'users')
   const snapshots = /^\d{18}$/.test(searchTerm)
-    ? [await getDocs(query(users, where('publicId', '==', searchTerm), limit(8)))]
+    ? [await getDocs(query(users, where('publicId', '==', searchTerm), limit(50)))]
     : [await getDocs(query(
         users,
         where('usernameLower', '>=', searchTerm),
         where('usernameLower', '<=', `${searchTerm}\uf8ff`),
-        limit(8),
+        limit(50),
       ))]
 
   const matches = snapshots.flatMap((snapshot) => snapshot.docs)
     .filter((user) => user.id !== currentUid)
+    .filter((user) => user.data().hideFromSearch !== true)
+    .slice(0, 8)
     .map((user) => {
       const profile = user.data()
       if (

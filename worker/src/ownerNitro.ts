@@ -1,4 +1,4 @@
-const rootOwnerUid = '60Px00unZucT52b2DDAONEsqNj32'
+export const rootOwnerUid = '60Px00unZucT52b2DDAONEsqNj32'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

@@ -12,16 +12,8 @@ import {
   type Unsubscribe,
   type User,
 } from 'firebase/auth'
-import { getFunctions, httpsCallable } from 'firebase/functions'
 import {
-  Timestamp,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
   getFirestore,
-  orderBy,
-  query,
   type Firestore,
 } from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
@@ -43,6 +35,7 @@ export type FirebaseAccountStatus = {
   infractions: AccountInfraction[]
 }
 export type LiveKitVoiceCredentials = { serverUrl: string; token: string }
+export type FirebaseStaffAccountDetails = { email: string; lastIp: string | null; ipUpdatedAt: string | null }
 
 export type FirebaseAuthSnapshot =
   | { status: 'signed-out' }
@@ -75,118 +68,103 @@ const hasFirebaseConfig = Object.values(firebaseConfig).every((value) => typeof 
 const firebaseAuth: Auth | null = hasFirebaseConfig && typeof window !== 'undefined'
   ? getAuth(getApps().length ? getApp() : initializeApp(firebaseConfig))
   : null
+const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '')
 
-function requireFirebaseFunctions() {
-  if (!firebaseAuth) {
-    throw new Error('Firebase Auth n’est pas configuré. Vérifie les variables VITE_FIREBASE_* dans .env.local.')
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isAccountStatusLevel(value: unknown): value is AccountStatusLevel {
+  return value === 'good'
+    || value === 'limited'
+    || value === 'very-limited'
+    || value === 'at-risk'
+    || value === 'suspended'
+}
+
+async function requestFirebaseBackend(path: string, input: unknown): Promise<unknown> {
+  if (!apiBaseUrl) {
+    throw new Error('Le backend gratuit n’est pas configuré. Ajoute VITE_API_BASE_URL dans les variables du site.')
   }
-  return getFunctions(firebaseAuth.app)
+  const token = await getFirebaseIdToken()
+  const response = await fetch(`${apiBaseUrl}${path}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(input),
+  })
+  const result: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = isRecord(result) && typeof result.error === 'string'
+      ? result.error
+      : `Le backend a répondu avec le code ${response.status}.`
+    throw new Error(message)
+  }
+  if (!isRecord(result)) throw new Error('La réponse du backend est invalide.')
+  return result
 }
 
 export async function fetchFirebaseAccountStatus(targetUid?: string): Promise<FirebaseAccountStatus> {
-  const caller = requireFirebaseAuth().currentUser
-  if (!caller) throw new Error('Connecte-toi pour consulter le statut de ton compte.')
-  if (!targetUid || targetUid === caller.uid) {
-    const db = getFirebaseFirestore()
-    const accountRef = doc(db, 'accountStatuses', caller.uid)
-    const [accountSnapshot, infractionsSnapshot] = await Promise.all([
-      getDoc(accountRef),
-      getDocs(query(collection(accountRef, 'infractions'), orderBy('createdAt', 'desc'))),
-    ])
-    const account = accountSnapshot.data()
-    const activeWarnings = typeof account?.activeWarnings === 'number' && Number.isFinite(account.activeWarnings)
-      ? Math.max(0, account.activeWarnings)
-      : 0
-    const permanentlySuspended = account?.permanentlySuspended === true
-    const level: AccountStatusLevel = permanentlySuspended || activeWarnings >= 4
-      ? 'suspended'
-      : activeWarnings === 3
-        ? 'at-risk'
-        : activeWarnings === 2
-          ? 'very-limited'
-          : activeWarnings === 1
-            ? 'limited'
-            : 'good'
-    return {
-      level,
-      activeWarnings,
-      permanentlySuspended,
-      infractions: infractionsSnapshot.docs.map((infractionDocument) => {
-        const infraction = infractionDocument.data()
-        return {
-          id: infractionDocument.id,
-          type: infraction.type === 'suspension' ? 'suspension' : 'warning',
-          reason: typeof infraction.reason === 'string' ? infraction.reason : '',
-          active: infraction.active === true,
-          createdAt: infraction.createdAt instanceof Timestamp ? infraction.createdAt.toDate().toISOString() : '',
-          expiredAt: infraction.expiredAt instanceof Timestamp ? infraction.expiredAt.toDate().toISOString() : '',
-        }
-      }),
-    }
+  const result = await requestFirebaseBackend('/api/backend/account-status', targetUid ? { targetUid } : {})
+  if (
+    !isRecord(result)
+    || !isAccountStatusLevel(result.level)
+    || typeof result.activeWarnings !== 'number'
+    || typeof result.permanentlySuspended !== 'boolean'
+    || !Array.isArray(result.infractions)
+  ) {
+    throw new Error('La réponse du statut du compte est invalide.')
   }
-
-  const getStatus = httpsCallable<{ targetUid?: string }, FirebaseAccountStatus>(requireFirebaseFunctions(), 'getAccountStatus')
-  const result = await getStatus(targetUid ? { targetUid } : {})
-  return result.data
+  const infractions: AccountInfraction[] = []
+  for (const entry of result.infractions) {
+    if (
+      !isRecord(entry)
+      || typeof entry.id !== 'string'
+      || (entry.type !== 'warning' && entry.type !== 'suspension')
+      || typeof entry.reason !== 'string'
+      || typeof entry.active !== 'boolean'
+      || typeof entry.createdAt !== 'string'
+      || typeof entry.expiredAt !== 'string'
+    ) {
+      throw new Error('La réponse du statut du compte est invalide.')
+    }
+    infractions.push({
+      id: entry.id,
+      type: entry.type,
+      reason: entry.reason,
+      active: entry.active,
+      createdAt: entry.createdAt,
+      expiredAt: entry.expiredAt,
+    })
+  }
+  return {
+    level: result.level,
+    activeWarnings: result.activeWarnings,
+    permanentlySuspended: result.permanentlySuspended,
+    infractions,
+  }
 }
 
 export function formatFirebaseAccountStatusError(error: unknown): string {
-  const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
-    ? error.code
-    : ''
   const message = error instanceof Error
     ? error.message
     : typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
       ? error.message
       : ''
 
-  switch (code) {
-    case 'functions/internal':
-    case 'internal':
-      return 'La fonction de statut a échoué côté serveur (functions/internal). Vérifie que Firestore est créé dans le même projet Firebase que l’application et que le projet Firebase utilise le forfait Blaze, puis consulte les journaux Firebase Functions.'
-    case 'functions/not-found':
-      return 'La fonction getAccountStatus est introuvable. Les Cloud Functions exigent le forfait Blaze : active-le dans Firebase, puis déploie les fonctions dans le bon projet.'
-    case 'functions/unauthenticated':
-      return 'Ta session Firebase a expiré. Déconnecte-toi puis reconnecte-toi.'
-    case 'functions/permission-denied':
-      return 'Firebase a refusé l’accès au statut de ce compte.'
-    default: {
-      if (/^internal(?:\s*\[0\])?$/i.test(message.trim())) {
-        return 'La fonction de statut a échoué côté serveur. Vérifie que Firestore est créé dans le même projet Firebase que l’application, puis consulte les journaux Firebase Functions.'
-      }
-      if (message) return code && !message.includes(code) ? `${message} (${code})` : message
-      return code ? `Le statut du compte est indisponible (${code}).` : 'Le statut du compte est indisponible.'
-    }
-  }
+  return message || 'Le statut du compte est indisponible.'
 }
 
 export function formatLiveKitVoiceError(error: unknown): string {
-  const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
-    ? error.code
-    : ''
   const message = error instanceof Error
     ? error.message
     : typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
       ? error.message
       : ''
 
-  if (
-    code === 'functions/internal'
-    || code === 'internal'
-    || /^internal(?:\s*\[0\])?$/i.test(message.trim())
-  ) {
-    return 'Le service vocal a échoué côté serveur. Les Cloud Functions exigent le forfait Blaze. Vérifie aussi LIVEKIT_URL, LIVEKIT_API_KEY et LIVEKIT_API_SECRET dans le projet Firebase, puis consulte les journaux de createVoiceToken.'
-  }
-
-  switch (code) {
-    case 'functions/not-found':
-      return 'La fonction createVoiceToken est introuvable. Active le forfait Blaze, configure les paramètres LiveKit, puis déploie les fonctions Firebase.'
-    case 'functions/unauthenticated':
-      return 'Ta session Firebase a expiré. Déconnecte-toi puis reconnecte-toi avant de rejoindre le vocal.'
-    default:
-      if (message) return code && !message.includes(code) ? `${message} (${code})` : message
-      return code ? `Impossible de rejoindre le vocal (${code}).` : 'Impossible de rejoindre ce salon vocal.'
-  }
+  return message || 'Impossible de rejoindre le vocal.'
 }
 
 export async function submitFirebaseModerationAction(input: {
@@ -195,21 +173,58 @@ export async function submitFirebaseModerationAction(input: {
   reason: string
   infractionId?: string
 }): Promise<{ level: AccountStatusLevel; permanentlySuspended: boolean }> {
-  const moderate = httpsCallable<typeof input, { level: AccountStatusLevel; permanentlySuspended: boolean }>(
-    requireFirebaseFunctions(),
-    'moderateAccount',
-  )
-  const result = await moderate(input)
-  return result.data
+  const result = await requestFirebaseBackend('/api/backend/moderate-account', input)
+  if (
+    !isRecord(result)
+    || !isAccountStatusLevel(result.level)
+    || typeof result.permanentlySuspended !== 'boolean'
+  ) {
+    throw new Error('La réponse de modération est invalide.')
+  }
+  return {
+    level: result.level,
+    permanentlySuspended: result.permanentlySuspended,
+  }
+}
+
+export async function fetchFirebaseStaffAccountDetails(targetUid: string): Promise<FirebaseStaffAccountDetails> {
+  const result = await requestFirebaseBackend('/api/backend/staff-account-details', { targetUid })
+  if (
+    !isRecord(result)
+    || typeof result.email !== 'string'
+    || !(result.lastIp === null || typeof result.lastIp === 'string')
+    || !(result.ipUpdatedAt === null || typeof result.ipUpdatedAt === 'string')
+  ) {
+    throw new Error('La réponse des informations staff est invalide.')
+  }
+  return {
+    email: result.email,
+    lastIp: result.lastIp,
+    ipUpdatedAt: result.ipUpdatedAt,
+  }
+}
+
+export async function recordFirebaseLoginIp(): Promise<void> {
+  const result = await requestFirebaseBackend('/api/backend/record-login-ip', {})
+  if (!isRecord(result) || result.recorded !== true) {
+    throw new Error('Le backend n’a pas confirmé l’enregistrement de l’adresse IP.')
+  }
 }
 
 export async function fetchLiveKitVoiceCredentials(roomName: string, displayName: string): Promise<LiveKitVoiceCredentials> {
-  const createVoiceToken = httpsCallable<
-    { roomName: string; displayName: string },
-    LiveKitVoiceCredentials
-  >(requireFirebaseFunctions(), 'createVoiceToken')
-  const result = await createVoiceToken({ roomName, displayName })
-  return result.data
+  const result = await requestFirebaseBackend('/api/backend/voice-token', { roomName, displayName })
+  if (!isRecord(result) || typeof result.serverUrl !== 'string' || typeof result.token !== 'string') {
+    throw new Error('Le backend a renvoyé un jeton vocal invalide.')
+  }
+  return { serverUrl: result.serverUrl, token: result.token }
+}
+
+export async function fetchDirectCallVoiceCredentials(callId: string): Promise<LiveKitVoiceCredentials> {
+  const result = await requestFirebaseBackend('/api/backend/direct-call-voice-token', { callId })
+  if (!isRecord(result) || typeof result.serverUrl !== 'string' || typeof result.token !== 'string') {
+    throw new Error('Le backend a renvoyé un jeton d’appel invalide.')
+  }
+  return { serverUrl: result.serverUrl, token: result.token }
 }
 
 export async function getFirebaseIdToken(): Promise<string> {

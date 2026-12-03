@@ -15,6 +15,11 @@ const firestoreMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('firebase/firestore', () => ({
+  Timestamp: class MockTimestamp {
+    toMillis() {
+      return Date.now()
+    }
+  },
   addDoc: vi.fn(),
   collection: firestoreMocks.collection,
   doc: firestoreMocks.doc,
@@ -85,6 +90,51 @@ describe('direct-message rate limit', () => {
         sentAt: 'server-timestamp',
       }),
     )
+  })
+})
+
+describe('Firebase private calls', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    firestoreMocks.serverTimestamp.mockReturnValue('server-timestamp')
+    firestoreMocks.runTransaction.mockImplementation(async (_db, operation) => operation({
+      get: firestoreMocks.transactionGet,
+      set: firestoreMocks.transactionSet,
+      delete: firestoreMocks.transactionDelete,
+    }))
+  })
+
+  it('creates a ringing call with a unique room and both participants', async () => {
+    firestoreMocks.transactionGet.mockResolvedValue({ exists: () => false })
+    const { createFirebaseDirectCall } = await import('./socialMessaging')
+
+    const call = await createFirebaseDirectCall('caller-uid', 'callee-uid', 'Caller')
+
+    expect(call.status).toBe('ringing')
+    expect(call.roomName).toMatch(/^[a-f0-9]{32}$/)
+    expect(firestoreMocks.transactionSet).toHaveBeenCalledWith(
+      expect.objectContaining({ parts: expect.arrayContaining(['directCalls', 'callee-uid__caller-uid']) }),
+      expect.objectContaining({
+        callerUid: 'caller-uid',
+        calleeUid: 'callee-uid',
+        callerName: 'Caller',
+        memberUids: ['callee-uid', 'caller-uid'],
+        status: 'ringing',
+        createdAt: 'server-timestamp',
+      }),
+    )
+  })
+
+  it('rejects another call while a call is ringing', async () => {
+    firestoreMocks.transactionGet.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ status: 'ringing' }),
+    })
+    const { createFirebaseDirectCall } = await import('./socialMessaging')
+
+    await expect(createFirebaseDirectCall('caller-uid', 'callee-uid', 'Caller'))
+      .rejects.toThrow('déjà en cours')
+    expect(firestoreMocks.transactionSet).not.toHaveBeenCalled()
   })
 })
 
@@ -160,7 +210,10 @@ describe('profile avatar upload limits', () => {
     vi.clearAllMocks()
   })
 
-  const profileWithAvatar = (avatar: string) => ({
+  const profileWithAvatar = (
+    avatar: string,
+    nameStyle: 'normal' | 'bold' | 'italic' | 'bold-italic' = 'normal',
+  ) => ({
     name: 'Nova',
     avatar,
     about: '',
@@ -171,6 +224,7 @@ describe('profile avatar upload limits', () => {
     avatarEffect: 'none' as const,
     effectColor: '#8e7bff',
     nameColor: '#202127',
+    nameStyle,
     themeColor: '#d6cdd1',
     textColor: '#29272b',
   })
@@ -178,10 +232,13 @@ describe('profile avatar upload limits', () => {
   it('accepts a normal avatar up to the Firestore profile limit', async () => {
     const { updateFirebasePublicProfile } = await import('./socialMessaging')
 
-    await expect(updateFirebasePublicProfile('uid', profileWithAvatar('a'.repeat(400_000))))
+    await expect(updateFirebasePublicProfile('uid', profileWithAvatar('a'.repeat(400_000), 'bold-italic')))
       .resolves.toBeUndefined()
 
-    expect(firestoreMocks.updateDoc).toHaveBeenCalled()
+    expect(firestoreMocks.updateDoc).toHaveBeenCalledWith(
+      expect.objectContaining({ parts: expect.arrayContaining(['users', 'uid']) }),
+      expect.objectContaining({ nameStyle: 'bold-italic' }),
+    )
   })
 
   it('rejects avatars above the profile limit', async () => {
@@ -190,5 +247,37 @@ describe('profile avatar upload limits', () => {
     await expect(updateFirebasePublicProfile('uid', profileWithAvatar('a'.repeat(500_001))))
       .rejects.toThrow('avatar est trop volumineux')
     expect(firestoreMocks.updateDoc).not.toHaveBeenCalled()
+  })
+})
+
+describe('Nitro public profile visibility', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('updates the shared public-search visibility setting', async () => {
+    const { updateFirebasePublicProfileSearchVisibility } = await import('./socialMessaging')
+
+    await updateFirebasePublicProfileSearchVisibility('uid', true)
+
+    expect(firestoreMocks.updateDoc).toHaveBeenCalledWith(
+      expect.objectContaining({ parts: expect.arrayContaining(['users', 'uid']) }),
+      { hideFromSearch: true },
+    )
+  })
+
+  it('omits hidden profiles from public user search results', async () => {
+    firestoreMocks.getDocs.mockResolvedValue({
+      docs: [
+        { id: 'visible', data: () => ({ nickname: 'Visible', username: 'Visible', publicId: '111111111111111111' }) },
+        { id: 'hidden', data: () => ({ nickname: 'Hidden', username: 'Hidden', publicId: '222222222222222222', hideFromSearch: true }) },
+        { id: 'current', data: () => ({ nickname: 'Current', username: 'Current', publicId: '333333333333333333' }) },
+      ],
+    })
+    const { searchFirebaseUsers } = await import('./socialMessaging')
+
+    await expect(searchFirebaseUsers('no', 'current')).resolves.toEqual([
+      { id: 'visible', name: 'Visible', handle: 'Visible', publicId: '111111111111111111' },
+    ])
   })
 })

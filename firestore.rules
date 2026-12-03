@@ -85,7 +85,7 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.auth.uid == uid
         && request.resource.data.keys().hasOnly([
-          'username', 'usernameLower', 'nickname', 'publicId', 'createdAt'
+          'username', 'usernameLower', 'nickname', 'publicId', 'createdAt', 'hideFromSearch'
         ])
         && request.resource.data.username is string
         && request.resource.data.username.size() >= 3
@@ -99,13 +99,15 @@ service cloud.firestore {
         && request.resource.data.nickname.size() >= 2
         && request.resource.data.nickname.size() <= 32
         && request.resource.data.publicId is string
-        && request.resource.data.createdAt is string;
+        && request.resource.data.createdAt is string
+        && (!('hideFromSearch' in request.resource.data)
+          || request.resource.data.hideFromSearch is bool);
       allow update: if signedIn()
         && request.auth.uid == uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'nickname', 'username', 'usernameLower', 'avatar', 'about', 'banner', 'bannerColor',
           'avatarOverlay', 'avatarFrame', 'avatarEffect', 'effectColor',
-          'nameColor', 'themeColor', 'textColor'
+          'nameColor', 'nameStyle', 'themeColor', 'textColor', 'hideFromSearch'
         ])
         && request.resource.data.nickname is string
         && request.resource.data.nickname.size() >= 2
@@ -121,6 +123,10 @@ service cloud.firestore {
             && getAfter(
               /databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)
             ).data.uid == uid))
+        && (!('hideFromSearch' in request.resource.data)
+          || request.resource.data.hideFromSearch is bool)
+        && (!('nameStyle' in request.resource.data)
+          || request.resource.data.nameStyle in ['normal', 'bold', 'italic', 'bold-italic'])
         && (!('avatar' in request.resource.data)
           || (request.resource.data.avatar is string
             && request.resource.data.avatar.size() <= 500000))
@@ -330,6 +336,94 @@ service cloud.firestore {
           ).data.lastMessageAt == request.time;
         allow update, delete: if false;
       }
+    }
+
+    match /directCalls/{callId} {
+      function areCallMembers() {
+        return signedIn() && request.auth.uid in resource.data.memberUids;
+      }
+
+      allow get: if !exists(
+        /databases/$(database)/documents/directCalls/$(callId)
+      ) || areCallMembers();
+      allow list: if signedIn() && resource.data.calleeUid == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'callerUid', 'calleeUid', 'callerName', 'roomName', 'memberUids', 'status', 'createdAt'
+        ])
+        && request.resource.data.callerUid == request.auth.uid
+        && request.resource.data.calleeUid is string
+        && request.resource.data.calleeUid != request.auth.uid
+        && callId == (
+          request.resource.data.callerUid < request.resource.data.calleeUid
+            ? request.resource.data.callerUid + '__' + request.resource.data.calleeUid
+            : request.resource.data.calleeUid + '__' + request.resource.data.callerUid
+        )
+        && request.resource.data.memberUids is list
+        && request.resource.data.memberUids.size() == 2
+        && request.resource.data.memberUids.hasAll([
+          request.resource.data.callerUid, request.resource.data.calleeUid
+        ])
+        && request.resource.data.callerName is string
+        && request.resource.data.callerName.size() >= 1
+        && request.resource.data.callerName.size() <= 48
+        && request.resource.data.callerName == get(
+          /databases/$(database)/documents/users/$(request.resource.data.callerUid)
+        ).data.nickname
+        && request.resource.data.roomName.matches('^[A-Za-z0-9_-]{16,64}$')
+        && request.resource.data.status == 'ringing'
+        && request.resource.data.createdAt == request.time
+        && hasCurrentFriendship(
+          request.resource.data.callerUid,
+          request.resource.data.calleeUid
+        );
+      allow update: if areCallMembers()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'callerUid', 'calleeUid', 'callerName', 'roomName', 'memberUids', 'status', 'createdAt'
+        ])
+        && request.resource.data.callerUid == resource.data.callerUid
+        && request.resource.data.calleeUid == resource.data.calleeUid
+        && request.resource.data.memberUids == resource.data.memberUids
+        && hasCurrentFriendship(resource.data.callerUid, resource.data.calleeUid)
+        && (
+          (resource.data.status == 'ringing'
+            && request.resource.data.status in ['accepted', 'declined', 'cancelled']
+            && ((request.auth.uid == resource.data.calleeUid
+                && request.resource.data.status in ['accepted', 'declined'])
+              || (request.auth.uid == resource.data.callerUid
+                && request.resource.data.status == 'cancelled')))
+          || (resource.data.status == 'accepted'
+            && request.resource.data.status == 'ended')
+          || (resource.data.status in ['declined', 'cancelled', 'ended']
+            && request.auth.uid == resource.data.callerUid
+            && request.resource.data.status == 'ringing'
+            && request.resource.data.roomName.matches('^[A-Za-z0-9_-]{16,64}$')
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.callerName is string
+            && request.resource.data.callerName.size() >= 1
+            && request.resource.data.callerName.size() <= 48
+            && request.resource.data.callerName == get(
+              /databases/$(database)/documents/users/$(request.resource.data.callerUid)
+            ).data.nickname)
+          || (resource.data.status == 'ringing'
+            && resource.data.createdAt <= request.time - duration.value(3, 'm')
+            && request.auth.uid == resource.data.callerUid
+            && request.resource.data.status == 'ringing'
+            && request.resource.data.roomName.matches('^[A-Za-z0-9_-]{16,64}$')
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.callerName is string
+            && request.resource.data.callerName.size() >= 1
+            && request.resource.data.callerName.size() <= 48
+            && request.resource.data.callerName == get(
+              /databases/$(database)/documents/users/$(request.resource.data.callerUid)
+            ).data.nickname)
+        );
+      allow delete: if areCallMembers()
+        && resource.data.status in ['declined', 'cancelled', 'ended'];
+    }
+
+    match /staffPrivateAccounts/{uid} {
+      allow read, write: if false;
     }
 
     match /badgeAssignments/{uid} {

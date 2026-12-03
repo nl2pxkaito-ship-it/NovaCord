@@ -119,7 +119,7 @@ export default function AuthView({ onAuthenticated, onVerificationRequired, init
           </button>
         </form>
         <p className="auth-local-notice">
-          La connexion est gérée par Firebase. La vérification de l’adresse e-mail est nécessaire avant d’accéder au compte. Le profil et les préférences de l’application restent enregistrés dans ce navigateur.
+          La connexion est gérée par Firebase. La vérification de l’adresse e-mail est nécessaire avant d’accéder au compte. La dernière adresse IP de connexion est conservée 30 jours et visible uniquement par le staff autorisé. Le profil et les préférences de l’application restent enregistrés dans ce navigateur.
         </p>
       </section>
     </main>

@@ -1,12 +1,40 @@
 import { getFirebaseIdToken } from './firebaseAuth'
 
 export type NitroPlan = 'perqui' | 'deluxe' | 'kaitoune'
+export type NitroFeature =
+  | 'themes'
+  | 'animatedNickname'
+  | 'exclusiveBadge'
+  | 'customCursor'
+  | 'scheduledMessages'
+  | 'premiumRoles'
+  | 'advancedFileSharing'
+  | 'gamingCard'
+  | 'accountLevel'
+  | 'hideFromSearch'
 export type NitroSubscriptionStatus = {
   plan: NitroPlan | null
   active: boolean
   free: boolean
   hasStripeCustomer: boolean
   currentPeriodEnd: number | null
+}
+
+const plansByFeature: Record<NitroFeature, readonly NitroPlan[]> = {
+  themes: ['perqui', 'deluxe', 'kaitoune'],
+  animatedNickname: ['perqui', 'deluxe', 'kaitoune'],
+  exclusiveBadge: ['perqui', 'deluxe'],
+  customCursor: ['perqui'],
+  scheduledMessages: ['perqui', 'deluxe', 'kaitoune'],
+  premiumRoles: ['perqui', 'deluxe', 'kaitoune'],
+  advancedFileSharing: ['perqui', 'deluxe'],
+  gamingCard: ['perqui', 'deluxe', 'kaitoune'],
+  accountLevel: ['perqui', 'deluxe', 'kaitoune'],
+  hideFromSearch: ['perqui', 'deluxe', 'kaitoune'],
+}
+
+export function hasNitroFeature(plan: NitroPlan | null, feature: NitroFeature): boolean {
+  return plan !== null && plansByFeature[feature].includes(plan)
 }
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '')

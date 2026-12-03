@@ -79,3 +79,25 @@ describe('Nitro billing API client', () => {
     await expect(startNitroCheckout('kaitoune')).rejects.toThrow('URL de paiement valide')
   })
 })
+
+describe('Nitro plan features', () => {
+  it('grants each feature only to the plans that advertise it', async () => {
+    const { hasNitroFeature } = await import('./nitroBilling')
+
+    expect(hasNitroFeature('perqui', 'customCursor')).toBe(true)
+    expect(hasNitroFeature('deluxe', 'customCursor')).toBe(false)
+    expect(hasNitroFeature('kaitoune', 'customCursor')).toBe(false)
+    expect(hasNitroFeature('perqui', 'advancedFileSharing')).toBe(true)
+    expect(hasNitroFeature('deluxe', 'advancedFileSharing')).toBe(true)
+    expect(hasNitroFeature('kaitoune', 'advancedFileSharing')).toBe(false)
+    expect(hasNitroFeature('deluxe', 'exclusiveBadge')).toBe(true)
+    expect(hasNitroFeature('kaitoune', 'exclusiveBadge')).toBe(false)
+    expect(hasNitroFeature('kaitoune', 'themes')).toBe(true)
+    expect(hasNitroFeature('kaitoune', 'scheduledMessages')).toBe(true)
+    expect(hasNitroFeature('kaitoune', 'premiumRoles')).toBe(true)
+    expect(hasNitroFeature('kaitoune', 'accountLevel')).toBe(true)
+    expect(hasNitroFeature('kaitoune', 'hideFromSearch')).toBe(true)
+    expect(hasNitroFeature('kaitoune', 'gamingCard')).toBe(true)
+    expect(hasNitroFeature(null, 'gamingCard')).toBe(false)
+  })
+})

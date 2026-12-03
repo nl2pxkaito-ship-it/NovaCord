@@ -73,8 +73,10 @@ describe('Firebase email verification', () => {
     vi.stubEnv('VITE_FIREBASE_AUTH_DOMAIN', 'test.firebaseapp.com')
     vi.stubEnv('VITE_FIREBASE_PROJECT_ID', 'test-project')
     vi.stubEnv('VITE_FIREBASE_APP_ID', 'test-app')
+    vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com')
     vi.stubGlobal('window', {})
     vi.stubGlobal('localStorage', createLocalStorage())
+    vi.stubGlobal('fetch', vi.fn())
     firebaseMocks.auth.currentUser = null
     firebaseMocks.getAuth.mockReturnValue(firebaseMocks.auth)
     firebaseMocks.createUser.mockReset()
@@ -170,13 +172,20 @@ describe('Firebase email verification', () => {
     const { formatFirebaseAccountStatusError } = await import('./firebaseAuth')
 
     expect(formatFirebaseAccountStatusError({ code: 'functions/internal', message: 'internal' }))
-      .toContain('Firestore est créé dans le même projet Firebase')
+      .toBe('internal')
     expect(formatFirebaseAccountStatusError({ code: 'functions/not-found', message: 'not found' }))
-      .toContain('déploie les fonctions')
+      .toBe('not found')
   })
 
-  it('loads the signed-in user account status directly from Firestore', async () => {
-    firebaseMocks.auth.currentUser = { uid: 'firebase-user-id' }
+  it('loads the account status through the authenticated free Worker API', async () => {
+    firebaseMocks.auth.currentUser = { uid: 'firebase-user-id', getIdToken: vi.fn().mockResolvedValue('firebase-id-token') }
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      level: 'very-limited',
+      activeWarnings: 2,
+      permanentlySuspended: false,
+      infractions: [],
+    })))
+    vi.stubGlobal('fetch', fetchMock)
 
     const { fetchFirebaseAccountStatus } = await import('./firebaseAuth')
 
@@ -186,18 +195,60 @@ describe('Firebase email verification', () => {
       permanentlySuspended: false,
       infractions: [],
     })
-    expect(firestoreMocks.getDoc).toHaveBeenCalledOnce()
-    expect(firestoreMocks.getDocs).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.example.com/api/backend/account-status',
+      expect.objectContaining({
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer firebase-id-token',
+          'Content-Type': 'application/json',
+        },
+        body: '{}',
+      }),
+    )
   })
 
-  it('explains how to configure LiveKit after an internal callable error', async () => {
+  it('surfaces Worker errors and rejects malformed status responses', async () => {
+    firebaseMocks.auth.currentUser = { uid: 'firebase-user-id', getIdToken: vi.fn().mockResolvedValue('firebase-id-token') }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'Permission refusée.' }), { status: 403 })))
+    const { fetchFirebaseAccountStatus } = await import('./firebaseAuth')
+
+    await expect(fetchFirebaseAccountStatus()).rejects.toThrow('Permission refusée.')
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ activeWarnings: 0 }))))
+    await expect(fetchFirebaseAccountStatus()).rejects.toThrow('réponse du statut du compte est invalide')
+  })
+
+  it('requests LiveKit credentials from the authenticated Worker endpoint', async () => {
+    firebaseMocks.auth.currentUser = { uid: 'firebase-user-id', getIdToken: vi.fn().mockResolvedValue('firebase-id-token') }
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      serverUrl: 'wss://livekit.example.com',
+      token: 'signed-livekit-token',
+    })))
+    vi.stubGlobal('fetch', fetchMock)
+    const { fetchLiveKitVoiceCredentials } = await import('./firebaseAuth')
+
+    await expect(fetchLiveKitVoiceCredentials('room-name_12345678', 'Member')).resolves.toEqual({
+      serverUrl: 'wss://livekit.example.com',
+      token: 'signed-livekit-token',
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.example.com/api/backend/voice-token',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ roomName: 'room-name_12345678', displayName: 'Member' }),
+      }),
+    )
+  })
+
+  it('surfaces Worker errors for LiveKit setup', async () => {
     const { formatLiveKitVoiceError } = await import('./firebaseAuth')
 
     expect(formatLiveKitVoiceError({ code: 'functions/internal', message: 'internal [0]' }))
-      .toContain('LIVEKIT_API_KEY et LIVEKIT_API_SECRET')
+      .toBe('internal [0]')
     expect(formatLiveKitVoiceError({ message: 'internal [0]' }))
-      .toContain('LIVEKIT_API_KEY et LIVEKIT_API_SECRET')
+      .toBe('internal [0]')
     expect(formatLiveKitVoiceError({ code: 'functions/not-found', message: 'not found' }))
-      .toContain('createVoiceToken est introuvable')
+      .toBe('not found')
   })
 })

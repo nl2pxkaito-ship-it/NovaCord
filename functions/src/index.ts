@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
+import { isIP } from 'node:net'
 import { getAuth } from 'firebase-admin/auth'
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore'
 import { initializeApp } from 'firebase-admin/app'
 import { defineSecret, defineString } from 'firebase-functions/params'
 import { error as logError } from 'firebase-functions/logger'
 import { HttpsError, onCall } from 'firebase-functions/v2/https'
-import { AccessToken } from 'livekit-server-sdk'
+import { onSchedule } from 'firebase-functions/v2/scheduler'
+import { AccessToken, TrackSource } from 'livekit-server-sdk'
 import { getAccountStatusLevel } from './accountStatus.js'
 
 initializeApp()
@@ -107,6 +109,57 @@ export const getAccountStatus = onCall(async (request) => {
   }
 })
 
+export const recordLoginIp = onCall(async (request) => {
+  const uid = requireAuthenticatedUid(request)
+  const ip = request.rawRequest.ip
+  if (typeof ip !== 'string' || isIP(ip) === 0) {
+    throw new HttpsError('unavailable', 'L’adresse IP de cette connexion ne peut pas être déterminée.')
+  }
+
+  await db.collection('staffPrivateAccounts').doc(uid).set({
+    lastIp: ip,
+    ipUpdatedAt: FieldValue.serverTimestamp(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 30 * 24 * 60 * 60 * 1000),
+  })
+  return { recorded: true }
+})
+
+export const getStaffAccountDetails = onCall(async (request) => {
+  requireStaff(request)
+  const targetUid = typeof request.data?.targetUid === 'string' ? request.data.targetUid.trim() : ''
+  if (!targetUid || targetUid.length > 128) {
+    throw new HttpsError('invalid-argument', 'Identifiant Firebase cible invalide.')
+  }
+
+  let user
+  try {
+    user = await getAuth().getUser(targetUid)
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'auth/user-not-found') {
+      throw new HttpsError('not-found', 'Aucun compte Firebase ne correspond à cet identifiant.')
+    }
+    logError('getStaffAccountDetails could not load the Firebase Auth account.', { error })
+    throw new HttpsError('internal', 'Impossible de charger les informations privées du compte.')
+  }
+
+  const privateRef = db.collection('staffPrivateAccounts').doc(targetUid)
+  const privateSnapshot = await privateRef.get()
+  const privateData = privateSnapshot.data()
+  const expiresAt = privateData?.expiresAt
+  if (!(expiresAt instanceof Timestamp) || expiresAt.toMillis() <= Date.now()) {
+    if (privateSnapshot.exists) await privateRef.delete()
+    return { email: user.email ?? '', lastIp: null, ipUpdatedAt: null }
+  }
+
+  return {
+    email: user.email ?? '',
+    lastIp: typeof privateData?.lastIp === 'string' ? privateData.lastIp : null,
+    ipUpdatedAt: privateData?.ipUpdatedAt instanceof Timestamp
+      ? privateData.ipUpdatedAt.toDate().toISOString()
+      : null,
+  }
+})
+
 export const createVoiceToken = onCall(
   { secrets: [liveKitApiKey, liveKitApiSecret] },
   async (request) => {
@@ -159,6 +212,119 @@ export const createVoiceToken = onCall(
     })
 
     return { serverUrl: url, token: await token.toJwt() }
+  },
+)
+
+export const createDirectCallVoiceToken = onCall(
+  { secrets: [liveKitApiKey, liveKitApiSecret] },
+  async (request) => {
+    const uid = requireAuthenticatedUid(request)
+    const callId = typeof request.data?.callId === 'string' ? request.data.callId.trim() : ''
+    if (!callId || callId.length > 258) {
+      throw new HttpsError('invalid-argument', 'Identifiant d’appel invalide.')
+    }
+
+    const callSnapshot = await db.collection('directCalls').doc(callId).get()
+    const call = callSnapshot.data()
+    if (
+      !callSnapshot.exists
+      || call?.status !== 'accepted'
+      || !Array.isArray(call.memberUids)
+      || call.memberUids.length !== 2
+      || call.memberUids.some((memberUid: unknown) => typeof memberUid !== 'string')
+      || call.memberUids[0] === call.memberUids[1]
+      || !call.memberUids.includes(uid)
+      || callId !== [...call.memberUids].sort().join('__')
+      || ![call.callerUid, call.calleeUid].every((memberUid) => call.memberUids.includes(memberUid))
+      || typeof call.roomName !== 'string'
+      || !/^[A-Za-z0-9_-]{16,64}$/.test(call.roomName)
+      || !(call.createdAt instanceof Timestamp)
+      || call.createdAt.toMillis() < Date.now() - 15 * 60 * 1000
+    ) {
+      throw new HttpsError('permission-denied', 'Cet appel n’est pas actif ou ne t’est pas destiné.')
+    }
+
+    const [firstUid, secondUid] = call.memberUids
+    const friendshipPaths = [
+      `users/${firstUid}/friends/${secondUid}`,
+      `users/${secondUid}/friends/${firstUid}`,
+    ]
+    const blockedPaths = [
+      `users/${firstUid}/blocked/${secondUid}`,
+      `users/${secondUid}/blocked/${firstUid}`,
+    ]
+    const relationshipSnapshots = await Promise.all([
+      ...friendshipPaths.map((path) => db.doc(path).get()),
+      ...blockedPaths.map((path) => db.doc(path).get()),
+    ])
+    if (!relationshipSnapshots[0].exists || !relationshipSnapshots[1].exists
+      || relationshipSnapshots[2].exists || relationshipSnapshots[3].exists) {
+      throw new HttpsError('permission-denied', 'Les appels sont réservés aux amis qui ne se sont pas bloqués.')
+    }
+
+    let url: string
+    let apiKey: string
+    let apiSecret: string
+    try {
+      url = liveKitUrl.value().trim()
+      apiKey = liveKitApiKey.value().trim()
+      apiSecret = liveKitApiSecret.value().trim()
+    } catch (error) {
+      logError('LiveKit configuration is unavailable for a direct call.', { error })
+      throw new HttpsError(
+        'failed-precondition',
+        'Le service vocal n’est pas configuré. Renseigne LIVEKIT_URL et les secrets LIVEKIT_API_KEY et LIVEKIT_API_SECRET.',
+      )
+    }
+    if (!/^wss:\/\/[^\s]+$/i.test(url) || !apiKey || !apiSecret) {
+      throw new HttpsError('failed-precondition', 'La configuration LiveKit est invalide ou incomplète.')
+    }
+
+    const token = new AccessToken(apiKey, apiSecret, {
+      identity: randomUUID(),
+      name: uid === call.callerUid && typeof call.callerName === 'string'
+        ? call.callerName.slice(0, 48)
+        : 'Membre NovaCord',
+      ttl: '2h',
+    })
+    token.addGrant({
+      roomJoin: true,
+      room: call.roomName,
+      canPublish: true,
+      canPublishSources: [TrackSource.MICROPHONE],
+      canSubscribe: true,
+      canPublishData: false,
+    })
+    return { serverUrl: url, token: await token.toJwt() }
+  },
+)
+
+export const purgeExpiredPrivateData = onSchedule(
+  { schedule: 'every 1 hours', timeZone: 'Etc/UTC' },
+  async () => {
+    let expiredAccounts
+    do {
+      expiredAccounts = await db.collection('staffPrivateAccounts')
+        .where('expiresAt', '<=', Timestamp.now())
+        .limit(500)
+        .get()
+      if (expiredAccounts.empty) break
+      const batch = db.batch()
+      expiredAccounts.docs.forEach((document) => batch.delete(document.ref))
+      await batch.commit()
+    } while (expiredAccounts.size === 500)
+
+    let expiredCalls
+    do {
+      expiredCalls = await db.collection('directCalls')
+        .where('createdAt', '<=', Timestamp.fromMillis(Date.now() - 24 * 60 * 60 * 1000))
+        .limit(500)
+        .get()
+      if (expiredCalls.empty) break
+      const batch = db.batch()
+      expiredCalls.docs.forEach((document) => batch.delete(document.ref))
+      await batch.commit()
+    } while (expiredCalls.size === 500)
   },
 )
 
