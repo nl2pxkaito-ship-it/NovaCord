@@ -110,6 +110,7 @@ function VoiceMediaTile({ tile }: { tile: MediaTile }) {
 export function VoiceRoomView({
   channel,
   profileName,
+  availableSounds,
   muted,
   onJoin,
   onLeave,
@@ -117,11 +118,15 @@ export function VoiceRoomView({
 }: {
   channel: VoiceChannel
   profileName: string
+  availableSounds?: string[]
   muted: boolean
   onJoin: () => void
   onLeave: () => void
   onToggleMute: () => void
 }) {
+  const visibleSoundEffects = availableSounds === undefined
+    ? soundEffects
+    : soundEffects.filter((sound) => availableSounds.includes(sound.id))
   const [roomCode, setRoomCode] = useState(() => readRoomCode(channel.id))
   const [isConnecting, setIsConnecting] = useState(false)
   const [isConnected, setIsConnected] = useState(false)
@@ -516,7 +521,7 @@ export function VoiceRoomView({
               <section className="voice-soundboard">
                 <header><strong>Soundboard</strong><button title="Fermer le soundboard" onClick={() => setSoundboardOpen(false)}><X size={15} /></button></header>
                 <div className="voice-sound-grid">
-                  {soundEffects.map((sound) => (
+                  {visibleSoundEffects.map((sound) => (
                     <button key={sound.id} onClick={() => void playSoundEffect(sound)}>{sound.label}</button>
                   ))}
                   {soundClips.map((clip) => (

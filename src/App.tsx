@@ -12,11 +12,28 @@ import EmailVerificationView from './EmailVerificationView'
 import { AccountSettingsExtras, AccountStatusSection } from './AccountSettingsExtras'
 import {
   fetchFirebaseAccountStatus,
+  banFirebaseCommunityMember,
+  createFirebaseCommunity,
+  createFirebaseCommunityInvite,
+  deleteFirebaseCommunity,
+  fetchFirebaseCommunities,
+  fetchFirebaseCommunityAuditLogs,
+  fetchFirebaseCommunityBans,
+  fetchFirebaseCommunityBoostStatus,
+  fetchFirebaseCommunityInvites,
+  fetchFirebaseCommunityMembers,
+  joinFirebaseCommunity,
   fetchFirebaseStaffAccountDetails,
+  kickFirebaseCommunityMember,
   observeFirebaseAuth,
   recordFirebaseLoginIp,
+  revokeFirebaseCommunityInvite,
+  setFirebaseCommunityBoost,
   signOutFirebase,
   submitFirebaseModerationAction,
+  unbanFirebaseCommunityMember,
+  updateFirebaseCommunity,
+  updateFirebaseCommunityMemberRoles,
   type FirebaseAccountStatus,
   type FirebaseAuthSnapshot,
 } from './firebaseAuth'
@@ -61,6 +78,16 @@ import {
 } from './socialMessaging'
 import { fetchNitroSubscription, hasNitroFeature, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
 import type { LocalAccount } from './localAuth'
+import type {
+  Community as SharedCommunity,
+  CommunityAuditLog,
+  CommunityBan,
+  CommunityChannel,
+  CommunityInvite,
+  CommunityMember,
+  CommunityPermission,
+  CommunityRole,
+} from './serverCommunities'
 import './App.css'
 
 type View = 'friends' | 'dm' | 'home' | 'settings' | 'serverSettings' | 'voice'
@@ -139,10 +166,10 @@ function ProfileAvatar({
 
   return <span className={classes} style={style}>{content}</span>
 }
-type Channel = { id: string; name: string; type: 'text' | 'voice' }
-type Permission = 'viewChannels' | 'sendMessages' | 'createChannels' | 'manageRoles' | 'joinVoice' | 'manageServer'
-type Role = { id: string; name: string; color: string; icon?: string; permissions: Permission[] }
-type Community = { id: string; name: string; color: string; channels: Channel[]; roles: Role[] }
+type Channel = CommunityChannel
+type Permission = CommunityPermission
+type Role = CommunityRole
+type Community = SharedCommunity
 type ChatMessage = { id: string; text: string; author: string; time: string; attachment?: { name: string; type: string; size: number; url: string } }
 type ScheduledMessage = { id: string; channelId: string; text: string; sendAt: number }
 type Friend = FriendContact
@@ -532,6 +559,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [showCommunityMenu, setShowCommunityMenu] = useState(false)
   const communityTitleRef = useRef<HTMLDivElement>(null)
   const [communities, setCommunities] = useState<Community[]>(() => readCommunities(userStorageKey(authUser.id, 'communities')))
+  const [communitiesLoaded, setCommunitiesLoaded] = useState(false)
+  const [communitySyncError, setCommunitySyncError] = useState('')
+  const communitySaveTimers = useRef(new Map<string, number>())
+  const communitySaveQueues = useRef(new Map<string, Promise<void>>())
   const [friends, setFriends] = useState<Friend[]>([])
   const [friendProfiles, setFriendProfiles] = useState<Record<string, FirebasePublicProfile>>({})
   const [blockedUserIds, setBlockedUserIds] = useState<string[]>([])
@@ -604,6 +635,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [presenceMenuPosition, setPresenceMenuPosition] = useState<{ left: number; top: number } | null>(null)
   const [showBadges, setShowBadges] = useState(false)
   const [profile, setProfile] = useState(() => readAccountProfile(userStorageKey(authUser.id, 'profile'), authUser))
+  const communityMemberProfile = useRef({ displayName: profile.name, username: profile.handle })
   const [profileAppearance, setProfileAppearance] = useState<ProfileAppearance>(() => readProfileAppearance(userStorageKey(authUser.id, 'appearance')))
   const [textZoom, setTextZoom] = useState(() => readTextZoom(userStorageKey(authUser.id, 'text-zoom')))
   const [hideFromSearch, setHideFromSearch] = useState(false)
@@ -714,6 +746,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }
 
   const activeCommunity = communities.find((community) => community.id === activeCommunityId)
+  const communityIdsKey = communities.map((community) => community.id).join('|')
   const activeChannel = activeCommunity?.channels.find((channel) => channel.id === activeChannelId)
   const textChannels = activeCommunity?.channels.filter((channel) => channel.type === 'text') ?? []
   const voiceChannels = activeCommunity?.channels.filter((channel) => channel.type === 'voice') ?? []
@@ -930,6 +963,66 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [authUser.id, communities])
 
   useEffect(() => {
+    communityMemberProfile.current = { displayName: profile.name, username: profile.handle }
+  }, [profile.name, profile.handle])
+
+  useEffect(() => {
+    let active = true
+    const communitiesKey = userStorageKey(authUser.id, 'communities')
+    const migrationKey = userStorageKey(authUser.id, 'communities-shared-migrated')
+    const cachedCommunities = readCommunities(communitiesKey)
+    void (async () => {
+      try {
+        let sharedCommunities = await fetchFirebaseCommunities()
+        if (cachedCommunities.length > 0 && localStorage.getItem(migrationKey) !== '1') {
+          const sharedIds = new Set(sharedCommunities.map((community) => community.id))
+          for (const community of cachedCommunities) {
+            if (sharedIds.has(community.id)) continue
+            try {
+              await createFirebaseCommunity(community, communityMemberProfile.current)
+              sharedIds.add(community.id)
+            } catch (error) {
+              const refreshed = await fetchFirebaseCommunities()
+              if (!refreshed.some((item) => item.id === community.id)) throw error
+              sharedIds.add(community.id)
+            }
+          }
+          sharedCommunities = await fetchFirebaseCommunities()
+        }
+        try {
+          localStorage.setItem(migrationKey, '1')
+        } catch (error) {
+          console.error('Impossible de mémoriser la migration des serveurs locaux.', error)
+        }
+        if (!active) return
+        setCommunities(sharedCommunities)
+        setCommunitySyncError('')
+      } catch (error) {
+        console.error('Impossible de synchroniser les serveurs partagés.', error)
+        if (active) setCommunitySyncError(error instanceof Error ? error.message : 'La synchronisation des serveurs a échoué.')
+      } finally {
+        if (active) setCommunitiesLoaded(true)
+      }
+    })()
+    return () => { active = false }
+  }, [authUser.id])
+
+  useEffect(() => {
+    if (!communitiesLoaded) return
+    let active = true
+    const communityIds = communityIdsKey ? communityIdsKey.split('|') : []
+    void Promise.all(communityIds.map((communityId) => fetchFirebaseCommunityBoostStatus(communityId)))
+      .then((statuses) => {
+        if (active) setBoostedServerIds(communityIds.filter((_, index) => statuses[index]?.boosted))
+      })
+      .catch((error: unknown) => {
+        console.error('Impossible de synchroniser les boosts des serveurs.', error)
+        if (active) setCommunitySyncError(error instanceof Error ? error.message : 'Impossible de charger les boosts des serveurs.')
+      })
+    return () => { active = false }
+  }, [communitiesLoaded, communityIdsKey])
+
+  useEffect(() => {
     try {
       localStorage.setItem(userStorageKey(authUser.id, 'boosted-servers'), JSON.stringify(boostedServerIds))
     } catch (error) {
@@ -1069,9 +1162,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     )
   }, [activeMessages, search])
 
-  const createCommunity = () => {
+  const createCommunity = async () => {
     const name = communityName.trim()
     if (!name) return
+    if (!communitiesLoaded) {
+      setCommunitySyncError('Attends la fin du chargement des serveurs avant d’en créer un.')
+      return
+    }
     const channelPresets: Record<CommunityTemplate, Pick<Channel, 'name' | 'type'>[]> = {
       custom: [{ name: 'général', type: 'text' }, { name: 'Vocal', type: 'voice' }],
       gaming: [{ name: 'général', type: 'text' }, { name: 'recherche-de-joueurs', type: 'text' }, { name: 'Vocal 1', type: 'voice' }, { name: 'Vocal 2', type: 'voice' }],
@@ -1089,24 +1186,30 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         { id: crypto.randomUUID(), name: '@everyone', color: '#aeb2bf', permissions: ['viewChannels', 'sendMessages', 'joinVoice'] },
       ],
     }
-    setCommunities((current) => [...current, community])
-    setActiveCommunityId(community.id)
-    setActiveChannelId(community.channels[0].id)
-    setCommunityName('')
-    setDialog(null)
-    setCommunityStep('choose')
-    setView('home')
+    try {
+      const savedCommunity = await createFirebaseCommunity(community, {
+        displayName: profile.name,
+        username: profile.handle,
+      })
+      setCommunities((current) => [...current, savedCommunity])
+      setActiveCommunityId(savedCommunity.id)
+      setActiveChannelId(savedCommunity.channels[0]?.id ?? '')
+      setCommunityName('')
+      setDialog(null)
+      setCommunityStep('choose')
+      setView('home')
+      setCommunitySyncError('')
+    } catch (error) {
+      console.error('Impossible de créer le serveur partagé.', error)
+      setCommunitySyncError(error instanceof Error ? error.message : 'Impossible de créer le serveur.')
+    }
   }
 
   const createChannel = () => {
     const name = channelName.trim()
     if (!name || !activeCommunity) return
     const channel: Channel = { id: crypto.randomUUID(), name, type: newChannelType }
-    setCommunities((current) => current.map((community) => (
-      community.id === activeCommunity.id
-        ? { ...community, channels: [...community.channels, channel] }
-        : community
-    )))
+    updateCommunity({ ...activeCommunity, channels: [...activeCommunity.channels, channel] })
     setChannelName('')
     setDialog(null)
     setActiveChannelId(channel.id)
@@ -1115,6 +1218,38 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   const updateCommunity = (updated: Community) => {
     setCommunities((current) => current.map((community) => community.id === updated.id ? updated : community))
+    if (!communitiesLoaded) return
+    const previousTimer = communitySaveTimers.current.get(updated.id)
+    if (previousTimer !== undefined) window.clearTimeout(previousTimer)
+    const timer = window.setTimeout(() => {
+      const previousSave = communitySaveQueues.current.get(updated.id) ?? Promise.resolve()
+      const save = previousSave.catch(() => undefined).then(async () => {
+        await updateFirebaseCommunity(updated)
+        setCommunitySyncError('')
+      }).catch((error: unknown) => {
+        console.error('Impossible d’enregistrer les paramètres du serveur.', error)
+        setCommunitySyncError(error instanceof Error ? error.message : 'Impossible d’enregistrer les paramètres du serveur.')
+      })
+      communitySaveQueues.current.set(updated.id, save)
+      void save.finally(() => {
+        if (communitySaveQueues.current.get(updated.id) === save) communitySaveQueues.current.delete(updated.id)
+      })
+      communitySaveTimers.current.delete(updated.id)
+    }, 400)
+    communitySaveTimers.current.set(updated.id, timer)
+  }
+
+  const updateCommunityBoost = async (communityId: string, boosted: boolean) => {
+    try {
+      const status = await setFirebaseCommunityBoost(communityId, boosted)
+      setBoostedServerIds((current) => status.boosted
+        ? [...new Set([...current, communityId])]
+        : current.filter((id) => id !== communityId))
+      setCommunitySyncError('')
+    } catch (error) {
+      console.error('Impossible de modifier le boost du serveur.', error)
+      setCommunitySyncError(error instanceof Error ? error.message : 'Impossible de modifier le boost du serveur.')
+    }
   }
 
   const updateProfile = (updated: Profile) => {
@@ -1370,13 +1505,46 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setMobileSidebarOpen(false)
   }
 
-  const deleteActiveCommunity = () => {
+  const deleteActiveCommunity = async () => {
     if (!activeCommunity || !window.confirm(`Supprimer le serveur « ${activeCommunity.name} » ?`)) return
+    const pendingTimer = communitySaveTimers.current.get(activeCommunity.id)
+    if (pendingTimer !== undefined) window.clearTimeout(pendingTimer)
+    communitySaveTimers.current.delete(activeCommunity.id)
+    await communitySaveQueues.current.get(activeCommunity.id)?.catch(() => undefined)
+    try {
+      await deleteFirebaseCommunity(activeCommunity.id)
+    } catch (error) {
+      console.error('Impossible de supprimer le serveur partagé.', error)
+      setCommunitySyncError(error instanceof Error ? error.message : 'Impossible de supprimer le serveur.')
+      return
+    }
     setCommunities((current) => current.filter((community) => community.id !== activeCommunity.id))
     setActiveCommunityId('')
     setActiveChannelId('')
     setView('home')
     setShowCommunityMenu(false)
+    setCommunitySyncError('')
+  }
+
+  const joinCommunity = async () => {
+    const code = inviteCode.trim().split('/').filter(Boolean).at(-1)?.split('?')[0] ?? ''
+    try {
+      const community = await joinFirebaseCommunity(code, {
+        displayName: profile.name,
+        username: profile.handle,
+      })
+      setCommunities((current) => current.some((item) => item.id === community.id)
+        ? current.map((item) => item.id === community.id ? community : item)
+        : [...current, community])
+      setInviteCode('')
+      setInviteNotice(`Tu as rejoint « ${community.name} ».`)
+      setCommunitySyncError('')
+      selectCommunity(community)
+      setDialog(null)
+    } catch (error) {
+      console.error('Impossible de rejoindre le serveur.', error)
+      setInviteNotice(error instanceof Error ? error.message : 'Impossible de rejoindre ce serveur.')
+    }
   }
 
   return (
@@ -1710,7 +1878,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             earnedBadges={earnedBadges}
             onAssignBadge={grantFirebaseBadge}
             boostedServerIds={boostedServerIds}
-            onBoostedServerIdsChange={setBoostedServerIds}
+            communitySyncError={communitySyncError}
+            onBoostedServerChange={(communityId, boosted) => void updateCommunityBoost(communityId, boosted)}
             blockedUserIds={blockedUserIds}
             onBlockUser={(targetUid) => blockFirebaseUser(firebaseUid, targetUid)}
             onUnblockUser={(targetUid) => unblockFirebaseUser(firebaseUid, targetUid)}
@@ -1721,6 +1890,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           <ServerSettingsView
             key={activeCommunity.id}
             community={activeCommunity}
+            currentUid={firebaseUid}
+            syncError={communitySyncError}
             nitroPlan={nitroPlan}
             showStaffButton={hasStaffAccess}
             onOpenStaff={() => setIsStaffPanelOpen(true)}
@@ -1734,6 +1905,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               key={activeChannel.id}
               channel={activeChannel}
               profileName={profile.name}
+              availableSounds={activeCommunity.soundboard}
               muted={isMuted}
               onJoin={() => setJoinedVoiceChannelId(activeChannel.id)}
               onLeave={() => setJoinedVoiceChannelId('')}
@@ -1910,23 +2082,25 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                   </div>
                 </>
               ) : communityStep === 'name' ? (
-                <form onSubmit={(event) => { event.preventDefault(); createCommunity() }}>
+                <form onSubmit={(event) => { event.preventDefault(); void createCommunity() }}>
                   <button type="button" className="dialog-back" onClick={() => setCommunityStep('choose')}>← Retour</button>
                   <small>CRÉER UN SERVEUR</small>
                   <h2>Personnalise ton serveur</h2>
                   <p>Tu pourras ajouter des salons et configurer les rôles juste après.</p>
                   <label><span>Nom du serveur</span><input autoFocus maxLength={50} value={communityName} onChange={(event) => setCommunityName(event.target.value)} placeholder="Ex. Les créatifs" required /></label>
+                  {communitySyncError && <p className="invite-notice" role="alert">{communitySyncError}</p>}
                   <button className="dialog-submit" type="submit"><Plus size={15} /> Créer le serveur</button>
                 </form>
               ) : (
-                <form onSubmit={(event) => { event.preventDefault(); setInviteNotice('Les invitations entre utilisateurs nécessitent encore un backend partagé. Vos serveurs restent enregistrés dans ce navigateur.') }}>
+                <form onSubmit={(event) => { event.preventDefault(); void joinCommunity() }}>
                   <button type="button" className="dialog-back" onClick={() => setCommunityStep('choose')}>← Retour</button>
                   <small>REJOINDRE UNE COMMUNAUTÉ</small>
                   <h2>Rejoindre un serveur</h2>
                   <p>Colle un lien ou un code d’invitation pour rejoindre une communauté.</p>
                   <label><span>Lien ou code d’invitation</span><input autoFocus value={inviteCode} onChange={(event) => setInviteCode(event.target.value)} placeholder="https://… ou code" required /></label>
                   {inviteNotice && <p className="invite-notice" role="status">{inviteNotice}</p>}
-                  <button className="dialog-submit" type="submit">Rejoindre le serveur</button>
+                  {communitySyncError && <p className="invite-notice" role="alert">{communitySyncError}</p>}
+                  <button className="dialog-submit" type="submit" disabled={!communitiesLoaded}>Rejoindre le serveur</button>
                 </form>
               )}
             </div>
@@ -2599,8 +2773,28 @@ function EmptyWorkspace({ onCreate }: { onCreate: () => void }) {
   )
 }
 
+type ServerSettingsSection =
+  | 'overview' | 'profile' | 'boosts' | 'emojis' | 'stickers' | 'soundboard'
+  | 'roles' | 'members' | 'invites' | 'access' | 'audit' | 'bans'
+
+const serverSettingsGroups: { label: string; sections: { id: ServerSettingsSection; label: string }[] }[] = [
+  { label: 'Serveur', sections: [{ id: 'overview', label: 'Vue d’ensemble' }, { id: 'profile', label: 'Profil et tag' }, { id: 'boosts', label: 'Boosts' }] },
+  { label: 'Expressions', sections: [{ id: 'emojis', label: 'Émojis' }, { id: 'stickers', label: 'Autocollants' }, { id: 'soundboard', label: 'Soundboard' }] },
+  { label: 'Membres', sections: [{ id: 'roles', label: 'Rôles' }, { id: 'members', label: 'Membres' }, { id: 'invites', label: 'Invitations' }, { id: 'access', label: 'Accès' }] },
+  { label: 'Modération', sections: [{ id: 'audit', label: 'Journal du serveur' }, { id: 'bans', label: 'Bannissements' }] },
+]
+
+const builtInCommunitySounds = [
+  { id: 'ping', label: 'Ping' },
+  { id: 'boop', label: 'Boop' },
+  { id: 'alert', label: 'Alerte' },
+  { id: 'win', label: 'Victoire' },
+]
+
 function ServerSettingsView({
   community,
+  currentUid,
+  syncError,
   nitroPlan,
   showStaffButton,
   onOpenStaff,
@@ -2609,6 +2803,8 @@ function ServerSettingsView({
   onCreateChannel,
 }: {
   community: Community
+  currentUid: string
+  syncError: string
   nitroPlan: NitroPlan | null
   showStaffButton: boolean
   onOpenStaff: () => void
@@ -2616,17 +2812,91 @@ function ServerSettingsView({
   onDelete: () => void
   onCreateChannel: (type: 'text' | 'voice') => void
 }) {
-  const [selectedSection, setSelectedSection] = useState<'overview' | 'roles'>('roles')
+  const [selectedSection, setSelectedSection] = useState<ServerSettingsSection>('overview')
   const [selectedRoleId, setSelectedRoleId] = useState(community.roles[0]?.id ?? '')
   const [roleName, setRoleName] = useState('')
   const [roleColor, setRoleColor] = useState('#9b86ff')
   const [roleIcon, setRoleIcon] = useState('')
+  const [members, setMembers] = useState<CommunityMember[]>([])
+  const [invites, setInvites] = useState<CommunityInvite[]>([])
+  const [bans, setBans] = useState<CommunityBan[]>([])
+  const [auditLogs, setAuditLogs] = useState<CommunityAuditLog[]>([])
+  const [boosted, setBoosted] = useState(false)
+  const [boostCount, setBoostCount] = useState(0)
+  const [dataLoading, setDataLoading] = useState(true)
+  const [actionLoading, setActionLoading] = useState(false)
+  const [settingsError, setSettingsError] = useState(syncError)
+  const [emojiName, setEmojiName] = useState('')
+  const [emojiValue, setEmojiValue] = useState('')
+  const [stickerName, setStickerName] = useState('')
+  const [stickerUrl, setStickerUrl] = useState('')
   const selectedRole = community.roles.find((role) => role.id === selectedRoleId)
   const hasPremiumRoles = hasNitroFeature(nitroPlan, 'premiumRoles')
+  const isOwner = community.ownerUid === currentUid
+  const currentMember = members.find((member) => member.uid === currentUid)
+  const currentRoleIds = new Set(currentMember?.roleIds ?? [])
+  const currentPermissions = new Set(community.roles
+    .filter((role) => currentRoleIds.has(role.id))
+    .flatMap((role) => role.permissions))
+  const canManageServer = isOwner || currentPermissions.has('manageServer')
+  const canManageRoles = isOwner || currentPermissions.has('manageRoles')
+
+  useEffect(() => {
+    let active = true
+    void (async () => {
+      try {
+        const [loadedMembers, boostStatus] = await Promise.all([
+          fetchFirebaseCommunityMembers(community.id),
+          fetchFirebaseCommunityBoostStatus(community.id),
+        ])
+        if (!active) return
+        setMembers(loadedMembers)
+        setBoosted(boostStatus.boosted)
+        setBoostCount(boostStatus.count)
+        const viewer = loadedMembers.find((member) => member.uid === currentUid)
+        const viewerRoles = new Set(viewer?.roleIds ?? [])
+        const viewerPermissions = new Set(community.roles
+          .filter((role) => viewerRoles.has(role.id))
+          .flatMap((role) => role.permissions))
+        if (community.ownerUid === currentUid || viewerPermissions.has('manageServer')) {
+          const [loadedInvites, loadedBans, loadedLogs] = await Promise.all([
+            fetchFirebaseCommunityInvites(community.id),
+            fetchFirebaseCommunityBans(community.id),
+            fetchFirebaseCommunityAuditLogs(community.id),
+          ])
+          if (!active) return
+          setInvites(loadedInvites)
+          setBans(loadedBans)
+          setAuditLogs(loadedLogs)
+        }
+        setSettingsError('')
+      } catch (error) {
+        console.error('Impossible de charger les paramètres partagés du serveur.', error)
+        if (active) setSettingsError(error instanceof Error ? error.message : 'Impossible de charger les paramètres du serveur.')
+      } finally {
+        if (active) setDataLoading(false)
+      }
+    })()
+    return () => { active = false }
+  }, [community.id, community.ownerUid, currentUid, community.roles])
+
+  const update = (changes: Partial<Community>) => onUpdate({ ...community, ...changes })
+  const runAction = async (action: () => Promise<void>) => {
+    setActionLoading(true)
+    setSettingsError('')
+    try {
+      await action()
+    } catch (error) {
+      console.error('Impossible d’effectuer cette action sur le serveur.', error)
+      setSettingsError(error instanceof Error ? error.message : 'L’action sur le serveur a échoué.')
+    } finally {
+      setActionLoading(false)
+    }
+  }
 
   const addRole = () => {
     const name = roleName.trim()
-    if (!name) return
+    if (!name || !canManageServer) return
     const role: Role = {
       id: crypto.randomUUID(),
       name,
@@ -2634,20 +2904,35 @@ function ServerSettingsView({
       ...(hasPremiumRoles && roleIcon.trim() ? { icon: roleIcon.trim() } : {}),
       permissions: ['viewChannels'],
     }
-    onUpdate({ ...community, roles: [...community.roles, role] })
+    update({ roles: [...community.roles, role] })
     setSelectedRoleId(role.id)
     setRoleName('')
   }
 
   const updateSelectedRole = (updated: Role) => {
-    onUpdate({ ...community, roles: community.roles.map((role) => role.id === updated.id ? updated : role) })
+    if (canManageServer) update({ roles: community.roles.map((role) => role.id === updated.id ? updated : role) })
   }
 
   const removeRole = (roleId: string) => {
+    if (!canManageServer) return
     const remaining = community.roles.filter((role) => role.id !== roleId)
-    onUpdate({ ...community, roles: remaining })
+    update({ roles: remaining })
     setSelectedRoleId(remaining[0]?.id ?? '')
   }
+
+  const createInvite = () => runAction(async () => {
+    const invite = await createFirebaseCommunityInvite(community.id)
+    setInvites((current) => [invite, ...current])
+  })
+
+  const toggleBoost = () => runAction(async () => {
+    const status = await setFirebaseCommunityBoost(community.id, !boosted)
+    setBoosted(status.boosted)
+    setBoostCount(status.count)
+  })
+
+  const pageTitle = serverSettingsGroups.flatMap((group) => group.sections)
+    .find((section) => section.id === selectedSection)?.label ?? community.name
 
   return (
     <div className="server-settings-layout">
@@ -2655,86 +2940,254 @@ function ServerSettingsView({
         <div className="server-settings-sidebar-heading"><Settings size={15} /><span>Paramètres du serveur</span></div>
         <p className="server-settings-nav-label">{community.name}</p>
         <nav aria-label="Paramètres du serveur">
-          <button className={selectedSection === 'overview' ? 'selected' : ''} onClick={() => setSelectedSection('overview')}><Settings size={14} />Vue d’ensemble</button>
-          <button className={selectedSection === 'roles' ? 'selected' : ''} onClick={() => setSelectedSection('roles')}><Users size={14} />Rôles</button>
+          {serverSettingsGroups.map((group) => (
+            <section className="server-settings-nav-group" key={group.label}>
+              <p>{group.label}</p>
+              {group.sections.map((section) => (
+                <button key={section.id} className={selectedSection === section.id ? 'selected' : ''} onClick={() => setSelectedSection(section.id)}>
+                  {section.id === 'overview' ? <Settings size={14} />
+                    : section.id === 'boosts' ? <Zap size={14} />
+                      : section.id === 'roles' || section.id === 'members' ? <Users size={14} />
+                        : section.id === 'bans' ? <Ban size={14} />
+                          : section.id === 'soundboard' ? <Volume2 size={14} />
+                            : section.id === 'invites' ? <Copy size={14} />
+                              : section.id === 'access' || section.id === 'audit' ? <Shield size={14} />
+                                : <Sparkles size={14} />}
+                  {section.label}
+                </button>
+              ))}
+            </section>
+          ))}
         </nav>
       </aside>
       <main className="server-settings-main">
         <header className="server-settings-topbar"><span>{community.name}</span>{showStaffButton && <button className="staff-open-button" onClick={onOpenStaff}><Shield size={15} /> Panel Staff</button>}</header>
         <div className="server-settings-page">
           <header className="server-settings-heading">
-            <div><small>{selectedSection === 'roles' ? 'GESTION DES MEMBRES' : 'PARAMÈTRES GÉNÉRAUX'}</small><h1>{selectedSection === 'roles' ? 'Rôles' : community.name}</h1></div>
-            <button className="danger-button" onClick={onDelete}>Supprimer le serveur</button>
+            <div><small>PARAMÈTRES DU SERVEUR</small><h1>{pageTitle}</h1></div>
+            {isOwner && <button className="danger-button" onClick={onDelete}>Supprimer le serveur</button>}
           </header>
+          {(syncError || settingsError) && <p className="server-settings-error" role="alert">{syncError || settingsError}</p>}
+          {dataLoading && <p className="server-settings-note" role="status">Chargement des données partagées…</p>}
+          {!dataLoading && !canManageServer && ['invites', 'audit', 'bans'].includes(selectedSection)
+            && <p className="server-settings-note">Cette rubrique est réservée aux membres autorisés à gérer le serveur.</p>}
 
-          {selectedSection === 'overview' ? (
+          {selectedSection === 'overview' && (
             <section className="server-settings-card">
-              <div className="server-settings-card-heading"><div><h2>Général</h2><p>Modifiez le nom du serveur et gérez ses salons.</p></div><b>{community.channels.length} salons</b></div>
-              <label className="server-name-field"><span>Nom du serveur</span><input value={community.name} maxLength={50} onChange={(event) => onUpdate({ ...community, name: event.target.value })} /></label>
+              <div className="server-settings-card-heading"><div><h2>Général</h2><p>Informations partagées et salons de ce serveur.</p></div><b>{community.channels.length} salons · {members.length} membres</b></div>
+              <label className="server-name-field"><span>Nom du serveur</span><input disabled={!canManageServer} value={community.name} maxLength={50} onChange={(event) => update({ name: event.target.value })} /></label>
               <div className="server-channel-actions">
-                <button onClick={() => onCreateChannel('text')}><Hash size={15} /> Ajouter un salon textuel</button>
-                <button onClick={() => onCreateChannel('voice')}><Volume2 size={15} /> Ajouter un salon vocal</button>
+                <button disabled={!canManageServer} onClick={() => onCreateChannel('text')}><Hash size={15} /> Ajouter un salon textuel</button>
+                <button disabled={!canManageServer} onClick={() => onCreateChannel('voice')}><Volume2 size={15} /> Ajouter un salon vocal</button>
               </div>
             </section>
-          ) : (
+          )}
+
+          {selectedSection === 'profile' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Profil de la communauté</h2><p>Définis le texte et le tag qui identifient le serveur dans NovaCord.</p></div></div>
+              <label className="server-settings-field"><span>Description</span><textarea disabled={!canManageServer} maxLength={300} value={community.description ?? ''} onChange={(event) => update({ description: event.target.value })} /></label>
+              <label className="server-settings-field"><span>Tag (4 caractères maximum)</span><input disabled={!canManageServer} maxLength={4} value={community.tag ?? ''} onChange={(event) => update({ tag: event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} /></label>
+              <p className="server-settings-note">Le tag est enregistré avec le serveur; chaque membre choisit séparément de l’afficher sur son profil.</p>
+            </section>
+          )}
+
+          {selectedSection === 'boosts' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Avantages de la communauté</h2><p>Les boosts sont partagés et liés à un abonnement Nitro vérifié par le backend.</p></div><b>{boostCount} boost{boostCount === 1 ? '' : 's'}</b></div>
+              <div className="server-boost-levels">
+                {[2, 7, 14].map((threshold, index) => <div key={threshold} className={boostCount >= threshold ? 'active' : ''}><strong>Niveau {index + 1}</strong><span>{threshold} boosts requis</span></div>)}
+              </div>
+              <button className="server-settings-action" disabled={actionLoading || (!nitroPlan && !boosted)} onClick={() => void toggleBoost()}>
+                {boosted ? 'Retirer mon boost' : nitroPlan ? 'Booster ce serveur' : 'Nitro requis pour booster'}
+              </button>
+            </section>
+          )}
+
+          {selectedSection === 'emojis' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Émojis personnalisés</h2><p>Les émojis texte sont partagés avec les membres. Les fichiers d’image ne sont pas activés.</p></div><b>{community.emojis?.length ?? 0} / 50</b></div>
+              {canManageServer && <form className="server-settings-inline-form" onSubmit={(event) => {
+                event.preventDefault()
+                const name = emojiName.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_')
+                if (!name || !emojiValue.trim() || (community.emojis?.length ?? 0) >= 50) return
+                update({ emojis: [...(community.emojis ?? []), { id: crypto.randomUUID(), name, value: emojiValue.trim().slice(0, 8) }] })
+                setEmojiName('')
+                setEmojiValue('')
+              }}>
+                <input aria-label="Nom de l’émoji" placeholder="nom_emoji" maxLength={32} value={emojiName} onChange={(event) => setEmojiName(event.target.value)} />
+                <input aria-label="Caractère émoji" placeholder="🙂" maxLength={8} value={emojiValue} onChange={(event) => setEmojiValue(event.target.value)} />
+                <button disabled={!emojiName.trim() || !emojiValue.trim()}><Plus size={15} /> Ajouter</button>
+              </form>}
+              <div className="server-settings-list">
+                {(community.emojis ?? []).map((emoji) => <article key={emoji.id}><strong>{emoji.value}</strong><span>:{emoji.name}:</span>{canManageServer && <button onClick={() => update({ emojis: community.emojis?.filter((item) => item.id !== emoji.id) })}>Supprimer</button>}</article>)}
+              </div>
+            </section>
+          )}
+
+          {selectedSection === 'stickers' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Autocollants</h2><p>Ajoute des images publiques sécurisées en HTTPS; les fichiers importés ne sont pas stockés.</p></div><b>{community.stickers?.length ?? 0} / 30</b></div>
+              {canManageServer && <form className="server-settings-inline-form" onSubmit={(event) => {
+                event.preventDefault()
+                const name = stickerName.trim()
+                let urlIsSecure = false
+                try { urlIsSecure = new URL(stickerUrl).protocol === 'https:' } catch { urlIsSecure = false }
+                if (!name || !urlIsSecure || (community.stickers?.length ?? 0) >= 30) return
+                update({ stickers: [...(community.stickers ?? []), { id: crypto.randomUUID(), name: name.slice(0, 32), url: stickerUrl }] })
+                setStickerName('')
+                setStickerUrl('')
+              }}>
+                <input aria-label="Nom de l’autocollant" placeholder="Nom" maxLength={32} value={stickerName} onChange={(event) => setStickerName(event.target.value)} />
+                <input aria-label="URL HTTPS de l’image" placeholder="https://…" type="url" value={stickerUrl} onChange={(event) => setStickerUrl(event.target.value)} />
+                <button disabled={!stickerName.trim() || !stickerUrl.trim()}><Plus size={15} /> Ajouter</button>
+              </form>}
+              <div className="server-settings-list">
+                {(community.stickers ?? []).map((sticker) => <article key={sticker.id}><img className="server-sticker-preview" src={sticker.url} alt="" /><span>{sticker.name}</span>{canManageServer && <button onClick={() => update({ stickers: community.stickers?.filter((item) => item.id !== sticker.id) })}>Supprimer</button>}</article>)}
+              </div>
+            </section>
+          )}
+
+          {selectedSection === 'soundboard' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Soundboard du serveur</h2><p>Choisis les sons intégrés que les membres peuvent diffuser dans un salon vocal.</p></div></div>
+              {builtInCommunitySounds.map((sound) => {
+                const enabled = (community.soundboard ?? builtInCommunitySounds.map((item) => item.id)).includes(sound.id)
+                return <label className="permission-option" key={sound.id}><span><b>{sound.label}</b><small>Son intégré NovaCord</small></span><input type="checkbox" disabled={!canManageServer} checked={enabled} onChange={() => update({ soundboard: enabled
+                  ? (community.soundboard ?? builtInCommunitySounds.map((item) => item.id)).filter((id) => id !== sound.id)
+                  : [...(community.soundboard ?? builtInCommunitySounds.map((item) => item.id)), sound.id] })} /></label>
+              })}
+              <p className="server-settings-note">Les clips ajoutés localement dans un appel ne sont pas partagés entre les membres.</p>
+            </section>
+          )}
+
+          {selectedSection === 'roles' && (
             <section className="server-settings-card roles-card">
-              <div className="server-settings-card-heading"><div><h2>Rôles et permissions</h2><p>Choisissez ce que chaque rôle peut faire sur ce serveur.</p></div><b>{community.roles.length} rôles</b></div>
+              <div className="server-settings-card-heading"><div><h2>Rôles et permissions</h2><p>Les permissions sont vérifiées par le backend pour les actions serveur.</p></div><b>{community.roles.length} rôles</b></div>
               <div className="roles-editor">
                 <div className="roles-list">
                   {community.roles.map((role) => (
                     <button key={role.id} className={selectedRoleId === role.id ? 'selected' : ''} aria-pressed={selectedRoleId === role.id} onClick={() => setSelectedRoleId(role.id)}>
-                    {hasPremiumRoles && role.icon
-                      ? <em>{role.icon}</em>
-                      : <i style={{ backgroundColor: hasPremiumRoles ? role.color : '#9b86ff' }} />}
-                    {role.name}<span>{role.permissions.length}</span>
+                      {hasPremiumRoles && role.icon ? <em>{role.icon}</em> : <i style={{ backgroundColor: hasPremiumRoles ? role.color : '#9b86ff' }} />}
+                      {role.name}<span>{role.permissions.length}</span>
                     </button>
                   ))}
-                  <form onSubmit={(event) => { event.preventDefault(); addRole() }}>
+                  {canManageServer && <form onSubmit={(event) => { event.preventDefault(); addRole() }}>
                     <input value={roleName} maxLength={32} onChange={(event) => setRoleName(event.target.value)} placeholder="Nom du nouveau rôle" aria-label="Nom du nouveau rôle" />
-                  {hasPremiumRoles && <>
-                    <input className="role-color-input" type="color" value={roleColor} aria-label="Couleur premium du rôle" onChange={(event) => setRoleColor(event.target.value)} />
-                    <input className="role-icon-input" value={roleIcon} maxLength={4} onChange={(event) => setRoleIcon(event.target.value)} placeholder="Icône" aria-label="Icône du rôle" />
-                  </>}
+                    {hasPremiumRoles && <>
+                      <input className="role-color-input" type="color" value={roleColor} aria-label="Couleur premium du rôle" onChange={(event) => setRoleColor(event.target.value)} />
+                      <input className="role-icon-input" value={roleIcon} maxLength={4} onChange={(event) => setRoleIcon(event.target.value)} placeholder="Icône" aria-label="Icône du rôle" />
+                    </>}
                     <button type="submit" disabled={!roleName.trim()} aria-label="Ajouter le rôle"><Plus size={16} /></button>
-                  </form>
+                  </form>}
                 </div>
-
                 {selectedRole ? (
                   <div className="permissions-editor">
                     <div className="role-name-row"><div><i style={{ backgroundColor: hasPremiumRoles ? selectedRole.color : '#9b86ff' }} /><strong>{selectedRole.name}</strong></div>
-                      {selectedRole.name !== '@everyone' && <button className="role-delete" onClick={() => removeRole(selectedRole.id)} title="Supprimer le rôle"><X size={15} /></button>}
+                      {canManageServer && selectedRole.name !== '@everyone' && <button className="role-delete" onClick={() => removeRole(selectedRole.id)} title="Supprimer le rôle"><X size={15} /></button>}
                     </div>
-                    {hasPremiumRoles ? (
-                      <div className="role-premium-controls">
-                        <label>Couleur <input type="color" value={selectedRole.color} onChange={(event) => updateSelectedRole({ ...selectedRole, color: event.target.value })} /></label>
-                        <label>Icône <input value={selectedRole.icon ?? ''} maxLength={4} placeholder="★" onChange={(event) => updateSelectedRole({ ...selectedRole, icon: event.target.value || undefined })} /></label>
-                      </div>
-                    ) : <p className="premium-role-note">Les couleurs et icônes premium nécessitent une offre Nitro.</p>}
-                    <p>Activez ou désactivez les permissions de ce rôle.</p>
+                    {canManageServer && hasPremiumRoles && <div className="role-premium-controls">
+                      <label>Couleur <input type="color" value={selectedRole.color} onChange={(event) => updateSelectedRole({ ...selectedRole, color: event.target.value })} /></label>
+                      <label>Icône <input value={selectedRole.icon ?? ''} maxLength={4} placeholder="★" onChange={(event) => updateSelectedRole({ ...selectedRole, icon: event.target.value || undefined })} /></label>
+                    </div>}
+                    {!hasPremiumRoles && <p className="premium-role-note">Les couleurs et icônes premium nécessitent une offre Nitro.</p>}
+                    <p>{canManageServer ? 'Active ou désactive les permissions de ce rôle.' : 'Permissions de ce rôle (lecture seule).'}</p>
                     {permissionOptions.map((permission) => {
                       const checked = selectedRole.permissions.includes(permission.key)
-                      return (
-                        <label className="permission-option" key={permission.key}>
-                          <span><b>{permission.label}</b><small>{permission.description}</small></span>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => updateSelectedRole({
-                              ...selectedRole,
-                              permissions: checked
-                                ? selectedRole.permissions.filter((item) => item !== permission.key)
-                                : [...selectedRole.permissions, permission.key],
-                            })}
-                          />
-                        </label>
-                      )
+                      return <label className="permission-option" key={permission.key}>
+                        <span><b>{permission.label}</b><small>{permission.description}</small></span>
+                        <input type="checkbox" disabled={!canManageServer} checked={checked} onChange={() => updateSelectedRole({
+                          ...selectedRole,
+                          permissions: checked ? selectedRole.permissions.filter((item) => item !== permission.key) : [...selectedRole.permissions, permission.key],
+                        })} />
+                      </label>
                     })}
                   </div>
-                ) : <div className="permissions-empty">Créez un rôle pour configurer ses permissions.</div>}
+                ) : <div className="permissions-empty">Aucun rôle à afficher.</div>}
               </div>
             </section>
           )}
-          <p className="local-data-note">Les serveurs et réglages sont enregistrés dans ce navigateur. La synchronisation entre appareils et l’attribution des rôles aux membres demanderont un backend et un système de comptes.</p>
+
+          {selectedSection === 'members' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Membres du serveur</h2><p>Les rôles et actions sont appliqués par le Worker.</p></div><b>{members.length} membres</b></div>
+              <div className="server-settings-list">
+                {members.map((member) => <article className="server-member-row" key={member.uid}>
+                  <div><strong>{member.displayName}</strong><small>@{member.username} · {member.uid === community.ownerUid ? 'Propriétaire' : member.uid.slice(0, 12)}</small></div>
+                  {canManageRoles && member.uid !== community.ownerUid && <div className="server-member-role-list">
+                    {community.roles.map((role) => <label key={role.id}><input type="checkbox" checked={member.roleIds.includes(role.id)} onChange={(event) => {
+                      const roleIds = event.target.checked ? [...member.roleIds, role.id] : member.roleIds.filter((id) => id !== role.id)
+                      void runAction(async () => {
+                        await updateFirebaseCommunityMemberRoles(community.id, member.uid, roleIds)
+                        setMembers((current) => current.map((item) => item.uid === member.uid ? { ...item, roleIds } : item))
+                      })
+                    }} />{role.name}</label>)}
+                  </div>}
+                  {canManageServer && member.uid !== community.ownerUid && <div className="server-member-actions">
+                    <button disabled={actionLoading} onClick={() => void runAction(async () => {
+                      await kickFirebaseCommunityMember(community.id, member.uid)
+                      setMembers((current) => current.filter((item) => item.uid !== member.uid))
+                    })}>Expulser</button>
+                    <button disabled={actionLoading} onClick={() => void runAction(async () => {
+                      await banFirebaseCommunityMember(community.id, member.uid, 'Banni depuis les paramètres du serveur.')
+                      setMembers((current) => current.filter((item) => item.uid !== member.uid))
+                      setBans(await fetchFirebaseCommunityBans(community.id))
+                    })}>Bannir</button>
+                  </div>}
+                </article>)}
+              </div>
+            </section>
+          )}
+
+          {selectedSection === 'invites' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Invitations</h2><p>Les liens expirent après 7 jours et peuvent être révoqués ici.</p></div></div>
+              {canManageServer && <button className="server-settings-action" disabled={actionLoading} onClick={() => void createInvite()}><Plus size={15} /> Créer une invitation</button>}
+              <div className="server-settings-list">
+                {invites.map((invite) => <article key={invite.code}>
+                  <strong>{invite.code}</strong><span>Expire le {new Date(invite.expires_at).toLocaleDateString('fr-FR')}</span><span>{invite.uses} utilisation(s) · {invite.max_uses >= 2_147_483_647 ? 'illimitée' : `max. ${invite.max_uses}`}</span>
+                  <button disabled={actionLoading || invite.revoked === 1} onClick={() => void runAction(async () => {
+                    await navigator.clipboard.writeText(invite.code)
+                  })}><Copy size={13} /> Copier</button>
+                  {canManageServer && invite.revoked !== 1 && <button disabled={actionLoading} onClick={() => void runAction(async () => {
+                    await revokeFirebaseCommunityInvite(community.id, invite.code)
+                    setInvites((current) => current.map((item) => item.code === invite.code ? { ...item, revoked: 1 } : item))
+                  })}>Révoquer</button>}
+                </article>)}
+              </div>
+            </section>
+          )}
+
+          {selectedSection === 'access' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Règles d’accès</h2><p>Les restrictions sont appliquées lors de l’utilisation d’une invitation.</p></div></div>
+              <label className="permission-option"><span><b>Exiger une adresse e-mail vérifiée</b><small>Les nouveaux membres doivent avoir confirmé leur adresse e-mail Firebase.</small></span><input type="checkbox" disabled={!canManageServer} checked={community.access?.requireVerifiedEmail ?? false} onChange={(event) => update({ access: { requireVerifiedEmail: event.target.checked } })} /></label>
+              <p className="server-settings-note">Les invitations restent obligatoires pour rejoindre un serveur NovaCord.</p>
+            </section>
+          )}
+
+          {selectedSection === 'audit' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Journal du serveur</h2><p>Historique partagé des créations, changements de paramètres et actions de modération.</p></div></div>
+              <div className="server-settings-list">
+                {auditLogs.map((entry) => <article key={entry.id}><strong>{entry.action}</strong><span>{entry.details}</span><small>{entry.actorUid.slice(0, 12)} · {new Date(entry.createdAt).toLocaleString('fr-FR')}</small></article>)}
+                {!auditLogs.length && !dataLoading && <p className="server-settings-note">Aucune action enregistrée.</p>}
+              </div>
+            </section>
+          )}
+
+          {selectedSection === 'bans' && (
+            <section className="server-settings-card">
+              <div className="server-settings-card-heading"><div><h2>Membres bannis</h2><p>Les membres bannis ne peuvent plus rejoindre ce serveur.</p></div><b>{bans.length} bannissement(s)</b></div>
+              <div className="server-settings-list">
+                {bans.map((ban) => <article key={ban.uid}><strong>{ban.uid.slice(0, 12)}…</strong><span>{ban.reason}</span><small>{new Date(ban.createdAt).toLocaleString('fr-FR')}</small><button disabled={actionLoading} onClick={() => void runAction(async () => {
+                  await unbanFirebaseCommunityMember(community.id, ban.uid)
+                  setBans((current) => current.filter((item) => item.uid !== ban.uid))
+                })}>Débannir</button></article>)}
+                {!bans.length && !dataLoading && <p className="server-settings-note">Aucun membre banni.</p>}
+              </div>
+            </section>
+          )}
         </div>
       </main>
     </div>
@@ -2774,7 +3227,8 @@ function SettingsView({
   earnedBadges,
   onAssignBadge,
   boostedServerIds,
-  onBoostedServerIdsChange,
+  communitySyncError,
+  onBoostedServerChange,
   blockedUserIds,
   onBlockUser,
   onUnblockUser,
@@ -2811,7 +3265,8 @@ function SettingsView({
   earnedBadges: Set<BadgeId>
   onAssignBadge: (targetPublicId: string, badgeId: BadgeId) => Promise<void>
   boostedServerIds: string[]
-  onBoostedServerIdsChange: Dispatch<SetStateAction<string[]>>
+  communitySyncError: string
+  onBoostedServerChange: (communityId: string, boosted: boolean) => void
   blockedUserIds: string[]
   onBlockUser: (targetUid: string) => Promise<void>
   onUnblockUser: (targetUid: string) => Promise<void>
@@ -3195,12 +3650,13 @@ function SettingsView({
                 <section className="server-boost-section">
                   <h3>Booster un serveur</h3>
                   {!communities.length && <p className="account-settings-note">Crée un serveur pour pouvoir le booster.</p>}
+                  {communitySyncError && <p className="settings-load-error" role="alert">{communitySyncError}</p>}
                   {communities.map((community) => {
                     const isBoosted = boostedServerIds.includes(community.id)
                     return (
                       <div className="account-settings-row account-settings-family" key={community.id}>
-                        <div><strong>{community.name}</strong><p>{isBoosted ? 'Boost actif dans cette simulation.' : 'Un Nitro actif est requis pour booster ce serveur.'}</p></div>
-                        <button disabled={!hasNitro && !isBoosted} onClick={() => onBoostedServerIdsChange((current) => isBoosted ? current.filter((id) => id !== community.id) : [...current, community.id])}>
+                        <div><strong>{community.name}</strong><p>{isBoosted ? 'Ton boost est actif sur ce serveur.' : 'Un Nitro actif est requis pour booster ce serveur.'}</p></div>
+                        <button disabled={!hasNitro && !isBoosted} onClick={() => onBoostedServerChange(community.id, !isBoosted)}>
                           {isBoosted ? 'Retirer le boost' : 'Booster'}
                         </button>
                       </div>
@@ -3459,7 +3915,7 @@ function SettingsView({
             <div className="full-profile-status">{presenceStatus === 'online' ? profile.status || 'Disponible pour discuter' : presenceOptions.find((option) => option.id === presenceStatus)?.label}</div>
             <div className="full-profile-name" style={nicknameTextStyle(appearance.nameStyle, appearance.nameColor)}>{profile.name || 'Votre pseudo'}</div>
             <div className="full-profile-meta" style={{ color: appearance.textColor }}><span>@{profile.handle || 'utilisateur'}</span><i>·</i>
-              <label className="server-tag-select"><select aria-label="Tag du serveur" value={profile.serverTag} onChange={(event) => onProfileChange({ ...profile, serverTag: event.target.value })}><option value="">Ajouter un tag…</option>{communities.map((community) => <option key={community.id} value={community.id}>{community.name}</option>)}</select></label>
+              <label className="server-tag-select"><select aria-label="Tag du serveur" value={profile.serverTag} onChange={(event) => onProfileChange({ ...profile, serverTag: event.target.value })}><option value="">Ajouter un tag…</option>{communities.map((community) => <option key={community.id} value={community.id}>{community.tag ? `[${community.tag}] ${community.name}` : community.name}</option>)}</select></label>
             </div>
             <div className="profile-badge-row">
               <span>✦ Communauté</span><span>♧ {friendsCount} amis</span>

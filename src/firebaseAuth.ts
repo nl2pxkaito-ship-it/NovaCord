@@ -18,6 +18,18 @@ import {
 } from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
 import { ensureFirebasePublicProfile } from './socialMessaging'
+import {
+  isCommunity,
+  isCommunityAuditLog,
+  isCommunityBan,
+  isCommunityInvite,
+  isCommunityMember,
+  type Community,
+  type CommunityAuditLog,
+  type CommunityBan,
+  type CommunityInvite,
+  type CommunityMember,
+} from './serverCommunities'
 
 export type AccountStatusLevel = 'good' | 'limited' | 'very-limited' | 'at-risk' | 'suspended'
 export type AccountInfraction = {
@@ -145,6 +157,145 @@ export async function fetchFirebaseAccountStatus(targetUid?: string): Promise<Fi
     permanentlySuspended: result.permanentlySuspended,
     infractions,
   }
+}
+
+async function requestCommunityAction(action: string, input: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  const result = await requestFirebaseBackend('/api/backend/community', { action, ...input })
+  if (!isRecord(result)) throw new Error('La réponse du serveur est invalide.')
+  return result
+}
+
+function parseCommunityResult(value: unknown): Community {
+  if (!isRecord(value) || !isCommunity(value.community)) {
+    throw new Error('La réponse du serveur est invalide.')
+  }
+  return value.community
+}
+
+export async function fetchFirebaseCommunities(): Promise<Community[]> {
+  const result = await requestCommunityAction('list')
+  if (!Array.isArray(result.communities) || !result.communities.every(isCommunity)) {
+    throw new Error('La liste des serveurs reçue est invalide.')
+  }
+  return result.communities
+}
+
+export async function createFirebaseCommunity(
+  community: Community,
+  profile: { displayName: string; username: string },
+): Promise<Community> {
+  return parseCommunityResult(await requestCommunityAction('create', { community, ...profile }))
+}
+
+export async function updateFirebaseCommunity(community: Community): Promise<Community> {
+  return parseCommunityResult(await requestCommunityAction('update', { community }))
+}
+
+export async function deleteFirebaseCommunity(communityId: string): Promise<void> {
+  const result = await requestCommunityAction('delete', { communityId })
+  if (result.deleted !== true) throw new Error('Le serveur n’a pas confirmé sa suppression.')
+}
+
+export async function joinFirebaseCommunity(
+  code: string,
+  profile: { displayName: string; username: string },
+): Promise<Community> {
+  return parseCommunityResult(await requestCommunityAction('join', { code, ...profile }))
+}
+
+export async function fetchFirebaseCommunityMembers(communityId: string): Promise<CommunityMember[]> {
+  const result = await requestCommunityAction('list-members', { communityId })
+  if (!Array.isArray(result.members) || !result.members.every(isCommunityMember)) {
+    throw new Error('La liste des membres reçue est invalide.')
+  }
+  return result.members
+}
+
+export async function fetchFirebaseCommunityInvites(communityId: string): Promise<CommunityInvite[]> {
+  const result = await requestCommunityAction('list-invites', { communityId })
+  if (!Array.isArray(result.invites) || !result.invites.every(isCommunityInvite)) {
+    throw new Error('La liste des invitations reçue est invalide.')
+  }
+  return result.invites
+}
+
+export async function createFirebaseCommunityInvite(communityId: string): Promise<CommunityInvite> {
+  const result = await requestCommunityAction('create-invite', { communityId })
+  const invite = result.invite
+  if (!isCommunityInvite(invite)) {
+    throw new Error('La réponse de création d’invitation est invalide.')
+  }
+  return invite
+}
+
+export async function revokeFirebaseCommunityInvite(communityId: string, code: string): Promise<void> {
+  const result = await requestCommunityAction('revoke-invite', { communityId, code })
+  if (result.revoked !== true) throw new Error('L’invitation n’a pas été révoquée.')
+}
+
+export async function updateFirebaseCommunityMemberRoles(
+  communityId: string,
+  targetUid: string,
+  roleIds: string[],
+): Promise<void> {
+  const result = await requestCommunityAction('update-member-roles', { communityId, targetUid, roleIds })
+  if (result.updated !== true) throw new Error('Les rôles du membre n’ont pas été enregistrés.')
+}
+
+export async function kickFirebaseCommunityMember(communityId: string, targetUid: string): Promise<void> {
+  const result = await requestCommunityAction('kick-member', { communityId, targetUid })
+  if (result.kicked !== true) throw new Error('Le membre n’a pas été expulsé.')
+}
+
+export async function banFirebaseCommunityMember(
+  communityId: string,
+  targetUid: string,
+  reason: string,
+): Promise<void> {
+  const result = await requestCommunityAction('ban-member', { communityId, targetUid, reason })
+  if (result.banned !== true) throw new Error('Le membre n’a pas été banni.')
+}
+
+export async function fetchFirebaseCommunityBans(communityId: string): Promise<CommunityBan[]> {
+  const result = await requestCommunityAction('list-bans', { communityId })
+  if (!Array.isArray(result.bans) || !result.bans.every(isCommunityBan)) {
+    throw new Error('La liste des bannissements reçue est invalide.')
+  }
+  return result.bans
+}
+
+export async function unbanFirebaseCommunityMember(communityId: string, targetUid: string): Promise<void> {
+  const result = await requestCommunityAction('unban-member', { communityId, targetUid })
+  if (result.unbanned !== true) throw new Error('Le bannissement n’a pas été retiré.')
+}
+
+export async function fetchFirebaseCommunityAuditLogs(communityId: string): Promise<CommunityAuditLog[]> {
+  const result = await requestCommunityAction('list-audit', { communityId })
+  if (!Array.isArray(result.logs) || !result.logs.every(isCommunityAuditLog)) {
+    throw new Error('Le journal du serveur reçu est invalide.')
+  }
+  return result.logs
+}
+
+export async function fetchFirebaseCommunityBoostStatus(
+  communityId: string,
+): Promise<{ boosted: boolean; count: number }> {
+  const result = await requestCommunityAction('boost-status', { communityId })
+  if (typeof result.boosted !== 'boolean' || typeof result.count !== 'number') {
+    throw new Error('Les informations de boost reçues sont invalides.')
+  }
+  return { boosted: result.boosted, count: result.count }
+}
+
+export async function setFirebaseCommunityBoost(
+  communityId: string,
+  boosted: boolean,
+): Promise<{ boosted: boolean; count: number }> {
+  const result = await requestCommunityAction('toggle-boost', { communityId, boosted })
+  if (typeof result.boosted !== 'boolean' || typeof result.count !== 'number') {
+    throw new Error('Le statut du boost reçu est invalide.')
+  }
+  return { boosted: result.boosted, count: result.count }
 }
 
 export function formatFirebaseAccountStatusError(error: unknown): string {

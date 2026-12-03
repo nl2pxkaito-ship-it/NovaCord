@@ -87,7 +87,16 @@ Chaque salon vocal affiche un code aléatoire : les autres membres doivent saisi
 
 ## Paramètres de serveur
 
-L’écran **Paramètres du serveur → Rôles** permet de créer et supprimer des rôles et d’activer ou désactiver leurs six permissions. Les modifications sont sauvegardées dans le navigateur courant. Elles ne sont pas encore synchronisées entre comptes et ne contrôlent pas l’accès réel aux salons; il faudra un backend partagé et une attribution des rôles aux membres pour cela.
+Les paramètres sont stockés dans D1 et les actions de gestion/modération sont autorisées par le Worker à partir du jeton Firebase, de l’appartenance au serveur et des permissions du membre. Les rubriques couvrent le profil/tag, boosts Nitro, émojis texte, autocollants par URL HTTPS, sons intégrés, rôles, membres, invitations, vérification d’adresse e-mail, journal et bannissements. Les uploads d’images et de sons ne sont pas partagés : aucun bucket R2 n’est configuré; les fichiers audio ajoutés pendant un appel restent locaux. Les salons et messages texte restent eux aussi locaux et leurs permissions ne sont pas encore appliquées au chat.
+
+Après avoir déployé le Worker, applique la nouvelle migration D1 puis redéploie :
+
+```powershell
+npm run worker:db:migrate
+npm run worker:deploy
+```
+
+Le site doit aussi avoir `VITE_API_BASE_URL` configurée vers ce Worker. À la première connexion après la mise à jour, les serveurs locaux existants sont transférés vers le compte qui les possédait dans ce navigateur; les autres membres les rejoignent avec un code créé dans **Paramètres du serveur → Invitations**.
 
 ---
 
