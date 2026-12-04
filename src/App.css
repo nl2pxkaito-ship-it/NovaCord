@@ -150,7 +150,7 @@ button { border: 0; color: inherit; background: none; }
 .profile-popover-avatar span.presence-dot.invisible { background:#d6cdd1;border-color:#747f8d; }
 .full-profile-avatar > span.presence-dot.invisible { background:#d8d1d5;border-color:#747f8d; }
 .user-meta { min-width:0;flex:1;display:flex;flex-direction:column; }
-.user-meta strong { font-size:12px; }
+.user-meta strong { overflow:hidden;font-size:12px;text-overflow:ellipsis;white-space:nowrap; }
 .user-meta small { color:#7f8493;font-size:9px;margin-top:1px; }
 .user-bar button { width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:#8e92a0; }
 .user-bar button:hover,.user-bar button.toggled { background:rgba(255,255,255,.07);color:white; }
@@ -698,13 +698,13 @@ button { border: 0; color: inherit; background: none; }
 .brand-mark.active { border-radius:14px; }
 
 .profile-popover { position:fixed;left:8px;bottom:72px;z-index:15;width:min(286px,calc(100vw - 18px));max-height:calc(100svh - 86px);overflow:auto;border:1px solid rgba(0,0,0,.4);border-radius:11px;background:#d6cdd1;color:#29272b;box-shadow:0 16px 42px rgba(0,0,0,.38); }
-.profile-popover-banner { height:83px;background-position:center;background-size:cover; }
+.profile-popover-banner { height:110px;background-position:center;background-size:cover; }
 .profile-popover-close { position:absolute;top:8px;right:8px;z-index:1;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;background:rgba(0,0,0,.3);color:white; }
 .profile-popover-content { position:relative;padding:0 14px 12px; }
 .profile-popover-avatar { width:76px;height:76px;margin-top:-45px;border:5px solid #d6cdd1;background:#5d5064 center/cover no-repeat; }
 .profile-popover-avatar.violet { box-shadow:0 0 0 2px #8e7bff,0 0 16px #8272ff; }
 .profile-popover-avatar.gold { box-shadow:0 0 0 2px #edba58,0 0 16px #df9d41; }
-.profile-popover-avatar span { position:absolute;right:0;bottom:0;width:15px;height:15px;border:3px solid #d6cdd1;border-radius:50%;background:#48b77c; }
+.profile-popover-avatar > .presence-dot { position:absolute;right:0;bottom:0;width:15px;height:15px;border:3px solid #d6cdd1;border-radius:50%;background:#48b77c; }
 .profile-status-bubble { position:absolute;right:5px;top:-36px;max-width:145px;padding:9px 11px;border-radius:12px;background:#fff0f3;color:#4b4248;font-size:9px;line-height:1.3;box-shadow:0 4px 12px rgba(0,0,0,.13); }
 .profile-popover-content h2 { margin:9px 0 1px;color:#171719;font-size:19px;font-weight:900; }
 .profile-handle { color:#545158;font-size:10px; }

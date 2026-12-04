@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type Dispatch, type FormEvent, type MouseEvent, type ReactNode, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Bell, ChevronDown, Headphones, Hash, Inbox, Menu, Users,
+  Bell, ChevronDown, ChevronLeft, ChevronRight, Headphones, Hash, Inbox, Menu, Users,
   Mic, Plus, Search, Settings, Sparkles, Video, Volume2, X, Zap, Send,
   CalendarDays, Pin, MessageCircle, Upload, UserRound, LogOut, Shield, Ban,
   Copy, Trash2, Flag, PhoneCall,
@@ -2652,7 +2652,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               avatarPositionX={profileAppearance.avatarPositionX}
               avatarPositionY={profileAppearance.avatarPositionY}
             />
-            <div className="user-meta"><strong style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, profileAppearance.nameSize, profileAppearance.nameWeight, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{profile.name}</strong><small>{activePresence.label}</small></div>
+            <div className="user-meta"><strong style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, 12, 700, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{profile.name}</strong><small>{activePresence.label}</small></div>
           </button>
           <button title="Micro" className={isMuted ? 'toggled' : ''} onClick={() => setIsMuted(!isMuted)}><Mic size={15} /></button>
           <button title="Casque" className={isDeafened ? 'toggled' : ''} onClick={() => setIsDeafened(!isDeafened)}><Headphones size={15} /></button>
@@ -2680,7 +2680,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 avatarPositionY={profileAppearance.avatarPositionY}
               />
               <div className="profile-status-bubble">{presenceDescription}</div>
-              <h2 style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, profileAppearance.nameSize, profileAppearance.nameWeight, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{profile.name}</h2>
+              <h2 style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, 16, 700, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{profile.name}</h2>
               <span className="profile-handle">@{profile.handle}</span>
               <div className="profile-public-id">
                 <span>ID utilisateur</span>
@@ -5293,7 +5293,7 @@ function SettingsView({
             aria-controls="profile-settings-nav"
             title="Masquer le panneau"
             onClick={() => setProfileNavCollapsed(true)}
-          >»</button>
+          ><ChevronLeft size={16} aria-hidden="true" /></button>
         </div>
         <nav className="profile-editor-section-nav" aria-label="Sections de l’éditeur de profil">
           {profileEditorSections.map((section) => (
@@ -5680,7 +5680,7 @@ function SettingsView({
                 aria-expanded="false"
                 title="Afficher le panneau"
                 onClick={() => setProfileNavCollapsed(false)}
-              >«</button>
+              ><ChevronRight size={16} aria-hidden="true" /></button>
             )}
             <div className="profile-editor-toolbar-copy">
               <span>PERSONNALISATION DU PROFIL</span>
