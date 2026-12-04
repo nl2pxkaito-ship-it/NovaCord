@@ -223,6 +223,7 @@ function ProfileAvatar({
   } as CSSProperties
   const content = (
     <>
+      <span className="profile-avatar-fallback" aria-hidden="true">{fallback}</span>
       {imageIsAvailable && (
         <span className="profile-avatar-image-viewport" aria-hidden="true">
           <img
@@ -237,7 +238,6 @@ function ProfileAvatar({
           />
         </span>
       )}
-      {!imageIsAvailable && fallback}
       {overlay && <img className="profile-avatar-overlay" src={overlay} alt="" aria-hidden="true" />}
       {presence && <span className={`presence-dot ${presence}`} />}
     </>
@@ -2574,7 +2574,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     label={`Voir le profil de ${friend.name}`}
                   />
                   <button className="friend-sidebar-user" type="button" onClick={() => openDirectMessage(friend)}>
-                    <b style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor, friendProfiles[friend.id]?.nameSize, friendProfiles[friend.id]?.nameWeight, friendProfiles[friend.id]?.nameEffect, friendProfiles[friend.id]?.nameGradientEnd)}>{friend.name}</b>
+                    <b style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor, 10, 700, friendProfiles[friend.id]?.nameEffect, friendProfiles[friend.id]?.nameGradientEnd)}>{friend.name}</b>
                     <small>@{friend.handle}</small>
                   </button>
                   <button className="friend-sidebar-message" type="button" aria-label={`Envoyer un message à ${friend.name}`} onClick={() => openDirectMessage(friend)}>
@@ -3357,7 +3357,7 @@ function FriendsView({
                     label={`Voir le profil de ${friend.name}`}
                   />
                   <div className="friend-card-identity">
-                    <strong style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor, friendProfiles[friend.id]?.nameSize, friendProfiles[friend.id]?.nameWeight, friendProfiles[friend.id]?.nameEffect, friendProfiles[friend.id]?.nameGradientEnd)}>{friend.name}</strong>
+                    <strong style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor, 11, 700, friendProfiles[friend.id]?.nameEffect, friendProfiles[friend.id]?.nameGradientEnd)}>{friend.name}</strong>
                     <small>@{friend.handle}</small>
                   </div>
                   <button className="accept-friend-button" onClick={() => onMessage(friend)}><MessageCircle size={13} /> Message</button>
