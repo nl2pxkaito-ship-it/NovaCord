@@ -4780,6 +4780,7 @@ function SettingsView({
   const [usernameNotice, setUsernameNotice] = useState('')
   const [usernameError, setUsernameError] = useState('')
   const [showProfileEditor, setShowProfileEditor] = useState(false)
+  const [profileNavCollapsed, setProfileNavCollapsed] = useState(false)
   const [activeProfileSection, setActiveProfileSection] = useState('profile-section-main')
   const [activeAccountSection, setActiveAccountSection] = useState('account-info')
   const [settingsCategory, setSettingsCategory] = useState<'account' | 'display' | 'privacy' | 'messaging' | 'notifications'>('account')
@@ -4994,6 +4995,7 @@ function SettingsView({
 
   const closeProfileEditor = () => {
     if (profileHasUnsavedChanges && !window.confirm('Tu as des modifications non enregistrées. Les abandonner ?')) return
+    setProfileNavCollapsed(false)
     setShowProfileEditor(false)
   }
 
@@ -5014,7 +5016,7 @@ function SettingsView({
   }
 
   useEffect(() => {
-    if (!showProfileEditor) return
+    if (!showProfileEditor || profileNavCollapsed) return
     const nav = document.querySelector('.profile-settings-nav')
     if (!nav) return
     const sections = nav.querySelectorAll<HTMLElement>('[id^="profile-section-"]')
@@ -5027,7 +5029,7 @@ function SettingsView({
     }, { root: nav, rootMargin: '-15% 0px -65% 0px', threshold: 0 })
     sections.forEach((section) => observer.observe(section))
     return () => observer.disconnect()
-  }, [showProfileEditor])
+  }, [showProfileEditor, profileNavCollapsed])
 
   useEffect(() => {
     if (!showProfileEditor) return
@@ -5276,12 +5278,23 @@ function SettingsView({
   }
 
   return (
-    <div className="profile-settings" aria-busy={!profileSyncReady}>
-      <aside className="profile-settings-nav">
+    <div className={`profile-settings${profileNavCollapsed ? ' profile-settings-nav-collapsed' : ''}`} aria-busy={!profileSyncReady}>
+      {!profileNavCollapsed && <aside className="profile-settings-nav" id="profile-settings-nav">
         <button className="profile-settings-back" onClick={closeProfileEditor}>‹ Retour aux paramètres du compte</button>
-        <button type="button" className="profile-settings-title" onClick={() => scrollToProfileSection('profile-section-main')}>
-          <span>Profil principal</span><ChevronDown size={15} /><b>»</b>
-        </button>
+        <div className="profile-settings-title">
+          <button type="button" className="profile-settings-title-main" onClick={() => scrollToProfileSection('profile-section-main')}>
+            <span>Profil principal</span><ChevronDown size={15} />
+          </button>
+          <button
+            type="button"
+            className="profile-settings-nav-toggle"
+            aria-label="Masquer le panneau du profil"
+            aria-expanded="true"
+            aria-controls="profile-settings-nav"
+            title="Masquer le panneau"
+            onClick={() => setProfileNavCollapsed(true)}
+          >»</button>
+        </div>
         <nav className="profile-editor-section-nav" aria-label="Sections de l’éditeur de profil">
           {profileEditorSections.map((section) => (
             <button
@@ -5651,14 +5664,29 @@ function SettingsView({
           </label>
           <div className="profile-storage-note"><Shield size={14} /><span>Les images sont limitées en taille et optimisées avant leur partage.</span></div>
         </section>
-      </aside>
+      </aside>}
 
       {!profileSyncReady && (
         <div className="profile-sync-loading" role="status"><LoaderCircle size={18} /> Synchronisation du profil avec Firestore…</div>
       )}
       <main className="profile-settings-main">
         <header className="profile-editor-toolbar">
-          <div className="profile-editor-toolbar-title"><span>PERSONNALISATION DU PROFIL</span><small>Aperçu en direct · Enregistre tes changements à tout moment.</small></div>
+          <div className={`profile-editor-toolbar-title${profileNavCollapsed ? ' nav-collapsed' : ''}`}>
+            {profileNavCollapsed && (
+              <button
+                type="button"
+                className="profile-editor-nav-toggle"
+                aria-label="Réafficher le panneau du profil"
+                aria-expanded="false"
+                title="Afficher le panneau"
+                onClick={() => setProfileNavCollapsed(false)}
+              >«</button>
+            )}
+            <div className="profile-editor-toolbar-copy">
+              <span>PERSONNALISATION DU PROFIL</span>
+              <small>Aperçu en direct · Enregistre tes changements à tout moment.</small>
+            </div>
+          </div>
           <div className="profile-save-actions">
             <span className={`profile-save-status ${profileSaveState}`} role="status">
               {profileSaveState === 'loading' ? 'Chargement…'
