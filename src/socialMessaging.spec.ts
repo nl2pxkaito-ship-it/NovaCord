@@ -244,10 +244,32 @@ describe('profile avatar upload limits', () => {
     avatarFrame: 'none' as const,
     avatarEffect: 'none' as const,
     effectColor: '#8e7bff',
+    avatarScale: 1.15,
+    avatarPositionX: 42,
+    avatarPositionY: 61,
+    bannerScale: 1.2,
+    bannerPositionX: 37,
+    bannerPositionY: 58,
     nameColor: '#202127',
     nameStyle,
+    nameSize: 28,
+    nameWeight: 800,
+    nameEffect: 'gradient' as const,
+    nameGradientEnd: '#ff8cb4',
+    badgeStyle: 'subtle' as const,
+    statsStyle: 'pills' as const,
     themeColor: '#d6cdd1',
     textColor: '#29272b',
+    cardGradientStart: '#231d32',
+    cardGradientEnd: '#251c28',
+    cardBorderColor: '#806cff',
+    cardBorderWidth: 1,
+    cardRadius: 18,
+    cardOpacity: 100,
+    cardShadow: 'soft' as const,
+    gamingCardColor: '#4e3772',
+    status: 'Disponible',
+    accountLevel: 12,
   })
 
   it('accepts a normal avatar up to the Firestore profile limit', async () => {
@@ -258,7 +280,17 @@ describe('profile avatar upload limits', () => {
 
     expect(firestoreMocks.updateDoc).toHaveBeenCalledWith(
       expect.objectContaining({ parts: expect.arrayContaining(['users', 'uid']) }),
-      expect.objectContaining({ nameStyle: 'bold-italic' }),
+      expect.objectContaining({
+        nameStyle: 'bold-italic',
+        avatarScale: 1.15,
+        avatarPositionX: 42,
+        bannerScale: 1.2,
+        cardGradientEnd: '#251c28',
+        cardOpacity: 100,
+        nameGradientEnd: '#ff8cb4',
+        badgeStyle: 'subtle',
+        statsStyle: 'pills',
+      }),
     )
   })
 
@@ -267,6 +299,25 @@ describe('profile avatar upload limits', () => {
 
     await expect(updateFirebasePublicProfile('uid', profileWithAvatar('a'.repeat(500_001))))
       .rejects.toThrow('avatar est trop volumineux')
+    expect(firestoreMocks.updateDoc).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid crop values before writing the profile', async () => {
+    const { updateFirebasePublicProfile } = await import('./socialMessaging')
+    const profile = profileWithAvatar('avatar')
+    profile.avatarScale = 2.6
+
+    await expect(updateFirebasePublicProfile('uid', profile)).rejects.toThrow('cadrage')
+    expect(firestoreMocks.updateDoc).not.toHaveBeenCalled()
+  })
+
+  it('enforces the combined image storage limit', async () => {
+    const { updateFirebasePublicProfile } = await import('./socialMessaging')
+    const profile = profileWithAvatar('a'.repeat(400_000))
+    profile.banner = 'b'.repeat(400_000)
+    profile.avatarOverlay = 'c'.repeat(60_000)
+
+    await expect(updateFirebasePublicProfile('uid', profile)).rejects.toThrow('dépassent la limite')
     expect(firestoreMocks.updateDoc).not.toHaveBeenCalled()
   })
 })

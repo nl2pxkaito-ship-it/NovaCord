@@ -23,12 +23,14 @@ import {
   isCommunityAuditLog,
   isCommunityBan,
   isCommunityChatMessage,
+  isCommunityBoostStatus,
   isCommunityInvite,
   isCommunityMember,
   isMessageAttachment,
   type Community,
   type CommunityAuditLog,
   type CommunityBan,
+  type CommunityBoostStatus,
   type CommunityChatMessage,
   type CommunityInvite,
   type CommunityMember,
@@ -312,23 +314,23 @@ export async function fetchFirebaseCommunityAuditLogs(communityId: string): Prom
 
 export async function fetchFirebaseCommunityBoostStatus(
   communityId: string,
-): Promise<{ boosted: boolean; count: number }> {
+): Promise<CommunityBoostStatus> {
   const result = await requestCommunityAction('boost-status', { communityId })
-  if (typeof result.boosted !== 'boolean' || typeof result.count !== 'number') {
+  if (!isCommunityBoostStatus(result)) {
     throw new Error('Les informations de boost reçues sont invalides.')
   }
-  return { boosted: result.boosted, count: result.count }
+  return result
 }
 
 export async function setFirebaseCommunityBoost(
   communityId: string,
   boosted: boolean,
-): Promise<{ boosted: boolean; count: number }> {
+): Promise<CommunityBoostStatus> {
   const result = await requestCommunityAction('toggle-boost', { communityId, boosted })
-  if (typeof result.boosted !== 'boolean' || typeof result.count !== 'number') {
+  if (!isCommunityBoostStatus(result)) {
     throw new Error('Le statut du boost reçu est invalide.')
   }
-  return { boosted: result.boosted, count: result.count }
+  return result
 }
 
 export function formatFirebaseAccountStatusError(error: unknown): string {
@@ -395,8 +397,13 @@ export async function recordFirebaseLoginIp(): Promise<void> {
   }
 }
 
-export async function fetchLiveKitVoiceCredentials(roomName: string, displayName: string): Promise<LiveKitVoiceCredentials> {
-  const result = await requestFirebaseBackend('/api/backend/voice-token', { roomName, displayName })
+export async function fetchLiveKitVoiceCredentials(
+  roomName: string,
+  displayName: string,
+  communityId: string,
+  channelId: string,
+): Promise<LiveKitVoiceCredentials> {
+  const result = await requestFirebaseBackend('/api/backend/voice-token', { roomName, displayName, communityId, channelId })
   if (!isRecord(result) || typeof result.serverUrl !== 'string' || typeof result.token !== 'string') {
     throw new Error('Le backend a renvoyé un jeton vocal invalide.')
   }

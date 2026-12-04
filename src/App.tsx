@@ -5,7 +5,8 @@ import {
   Mic, Plus, Search, Settings, Sparkles, Video, Volume2, X, Zap, Send,
   CalendarDays, Pin, MessageCircle, Upload, UserRound, LogOut, Shield, Ban,
   Copy, Trash2, Flag, PhoneCall,
-  ZoomIn,
+  ZoomIn, BadgeCheck, Check, Image as ImageIcon, Link2, LoaderCircle, Palette, RotateCcw,
+  Save, SlidersHorizontal, GripVertical, ChevronUp,
 } from 'lucide-react'
 import AuthView from './AuthView'
 import EmailVerificationView from './EmailVerificationView'
@@ -83,10 +84,18 @@ import {
 import { fetchNitroSubscription, hasNitroFeature, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
 import type { LocalAccount } from './localAuth'
 import {
+  COMMUNITY_BOOST_GOAL,
+  COMMUNITY_BOOST_TIERS,
+  COMMUNITY_SOUND_CATALOG,
+  getCommunityBoostLevel,
+  getCommunityBoostLimits,
+} from '../shared/communityBoosts'
+import {
   groupCommunityMembersByRole,
   type Community as SharedCommunity,
   type CommunityAuditLog,
   type CommunityBan,
+  type CommunityBoostStatus,
   type CommunityChatMessage,
   type CommunityChannel,
   type CommunityInvite,
@@ -94,12 +103,13 @@ import {
   type MessageAttachment,
   type CommunityPermission,
   type CommunityRole,
+  getCommunityInviteCode,
 } from './serverCommunities'
 import './App.css'
 
 type View = 'friends' | 'dm' | 'home' | 'settings' | 'serverSettings' | 'voice'
 type CommunityTemplate = 'custom' | 'gaming' | 'friends' | 'study' | 'school'
-type ProfileAppearance = FirebaseProfileAppearance & { avatar: string; bannerImage: string; bannerColor: string; gamingCardColor: string }
+type ProfileAppearance = FirebaseProfileAppearance & { avatar: string; bannerImage: string; bannerColor: string }
 
 const textZoomLevels = [100, 110, 120, 130, 140, 150]
 
@@ -114,12 +124,59 @@ function readTextZoom(key: string): number {
   return zoom
 }
 
-function nicknameTextStyle(style: NicknameStyle, color?: string): CSSProperties {
+function nicknameTextStyle(
+  style: NicknameStyle,
+  color = '#f5f2ff',
+  size = 26,
+  weight = 850,
+  effect: FirebaseProfileAppearance['nameEffect'] = 'none',
+  gradientEnd = '#ff8cb4',
+): CSSProperties {
   return {
-    ...(color ? { color } : {}),
-    ...(style === 'bold' || style === 'bold-italic' ? { fontWeight: 850 } : {}),
+    color,
+    fontSize: size,
+    fontWeight: style === 'bold' || style === 'bold-italic' ? Math.max(weight, 700) : weight,
     ...(style === 'italic' || style === 'bold-italic' ? { fontStyle: 'italic' } : {}),
+    ...(effect === 'gradient' ? {
+      backgroundImage: `linear-gradient(90deg,${color},${gradientEnd})`,
+      backgroundClip: 'text',
+      WebkitBackgroundClip: 'text',
+      WebkitTextFillColor: 'transparent',
+    } : {}),
+    ...(effect === 'glow' ? { textShadow: `0 0 16px ${color}66` } : {}),
   }
+}
+
+function colorWithOpacity(color: string, opacity: number): string {
+  const channels = color.match(/[\da-f]{2}/gi)?.map((channel) => Number.parseInt(channel, 16))
+  if (!channels || channels.length !== 3) return color
+  return `rgba(${channels[0]},${channels[1]},${channels[2]},${opacity / 100})`
+}
+
+function profileCardStyle(appearance: FirebaseProfileAppearance): CSSProperties {
+  const borderColor = colorWithOpacity(appearance.cardBorderColor, 42)
+  const shadow = appearance.cardShadow === 'glow'
+    ? `0 18px 48px ${colorWithOpacity(appearance.cardBorderColor, 30)}`
+    : appearance.cardShadow === 'soft'
+      ? '0 18px 48px rgba(0,0,0,.28)'
+      : 'none'
+  return {
+    background: `linear-gradient(145deg,${colorWithOpacity(appearance.cardGradientStart, appearance.cardOpacity)},${colorWithOpacity(appearance.cardGradientEnd, appearance.cardOpacity)})`,
+    border: `${appearance.cardBorderWidth}px solid ${borderColor}`,
+    borderRadius: `${appearance.cardRadius}px`,
+    boxShadow: shadow,
+  }
+}
+
+function profileBannerStyle(image: string, color: string, scale = 1, positionX = 50, positionY = 50): CSSProperties {
+  return image
+    ? {
+      backgroundImage: `url("${image}")`,
+      backgroundColor: color,
+      backgroundSize: `${scale * 100}%`,
+      backgroundPosition: `${positionX}% ${positionY}%`,
+    }
+    : { backgroundImage: `linear-gradient(135deg,${color},#15141c)`, backgroundColor: color }
 }
 
 function ProfileAvatar({
@@ -135,6 +192,9 @@ function ProfileAvatar({
   presence,
   onClick,
   label,
+  avatarScale = 1,
+  avatarPositionX = 50,
+  avatarPositionY = 50,
 }: {
   image: string
   overlay: string
@@ -148,6 +208,9 @@ function ProfileAvatar({
   presence?: string
   onClick?: () => void
   label?: string
+  avatarScale?: number
+  avatarPositionX?: number
+  avatarPositionY?: number
 }) {
   const [failedImage, setFailedImage] = useState('')
   const imageIsAvailable = Boolean(image) && failedImage !== image
@@ -160,7 +223,20 @@ function ProfileAvatar({
   } as CSSProperties
   const content = (
     <>
-      {imageIsAvailable && <img className="profile-avatar-image" src={image} alt="" aria-hidden="true" onError={() => setFailedImage(image)} />}
+      {imageIsAvailable && (
+        <span className="profile-avatar-image-viewport" aria-hidden="true">
+          <img
+            className="profile-avatar-image"
+            src={image}
+            alt=""
+            style={{
+              objectPosition: `${avatarPositionX}% ${avatarPositionY}%`,
+              transform: `scale(${avatarScale})`,
+            }}
+            onError={() => setFailedImage(image)}
+          />
+        </span>
+      )}
       {!imageIsAvailable && fallback}
       {overlay && <img className="profile-avatar-overlay" src={overlay} alt="" aria-hidden="true" />}
       {presence && <span className={`presence-dot ${presence}`} />}
@@ -244,6 +320,9 @@ function CommunityMemberGroups({
                   frame={memberProfile?.avatarFrame ?? (isSelf ? currentAppearance.avatarFrame : 'none')}
                   effect={memberProfile?.avatarEffect ?? (isSelf ? currentAppearance.avatarEffect : 'none')}
                   effectColor={memberProfile?.effectColor ?? (isSelf ? currentAppearance.effectColor : '#8e7bff')}
+                  avatarScale={memberProfile?.avatarScale ?? (isSelf ? currentAppearance.avatarScale : 1)}
+                  avatarPositionX={memberProfile?.avatarPositionX ?? (isSelf ? currentAppearance.avatarPositionX : 50)}
+                  avatarPositionY={memberProfile?.avatarPositionY ?? (isSelf ? currentAppearance.avatarPositionY : 50)}
                   fallback={name.slice(0, 2).toUpperCase()}
                   className="server-member-sidebar-avatar"
                   backgroundColor={communityColor}
@@ -252,6 +331,10 @@ function CommunityMemberGroups({
                   <strong style={nicknameTextStyle(
                     memberProfile?.nameStyle ?? (isSelf ? currentAppearance.nameStyle : 'normal'),
                     memberProfile?.nameColor ?? (isSelf ? currentAppearance.nameColor : undefined),
+                    memberProfile?.nameSize ?? (isSelf ? currentAppearance.nameSize : 26),
+                    memberProfile?.nameWeight ?? (isSelf ? currentAppearance.nameWeight : 800),
+                    memberProfile?.nameEffect ?? (isSelf ? currentAppearance.nameEffect : 'none'),
+                    memberProfile?.nameGradientEnd ?? (isSelf ? currentAppearance.nameGradientEnd : '#ff8cb4'),
                   )}>{name}</strong>
                   {memberRoles.length > 0 && (
                     <span className="server-member-role-badges">
@@ -317,10 +400,14 @@ function ServerMemberProfileDialog({
   const frame = memberProfile?.avatarFrame ?? (isSelf ? currentAppearance.avatarFrame : 'none')
   const effect = memberProfile?.avatarEffect ?? (isSelf ? currentAppearance.avatarEffect : 'none')
   const effectColor = memberProfile?.effectColor ?? (isSelf ? currentAppearance.effectColor : '#8e7bff')
+  const avatarScale = memberProfile?.avatarScale ?? (isSelf ? currentAppearance.avatarScale : 1)
+  const avatarPositionX = memberProfile?.avatarPositionX ?? (isSelf ? currentAppearance.avatarPositionX : 50)
+  const avatarPositionY = memberProfile?.avatarPositionY ?? (isSelf ? currentAppearance.avatarPositionY : 50)
   const banner = memberProfile?.banner ?? (isSelf ? currentAppearance.bannerImage : '')
   const bannerColor = memberProfile?.bannerColor ?? (isSelf ? currentAppearance.bannerColor : communityColor)
   const themeColor = memberProfile?.themeColor ?? (isSelf ? currentAppearance.themeColor : '#25262d')
   const textColor = memberProfile?.textColor ?? (isSelf ? currentAppearance.textColor : '#f1f1f4')
+  const cardAppearance = memberProfile ?? (isSelf ? currentAppearance : null)
   const assignedRoles = roles.filter((role) => role.name !== '@everyone' && member.roleIds.includes(role.id))
 
   const addRole = async (roleId: string) => {
@@ -345,10 +432,16 @@ function ServerMemberProfileDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="server-member-profile-name"
-        style={{ backgroundColor: themeColor, color: textColor }}
+        style={{ ...(cardAppearance ? profileCardStyle(cardAppearance) : { backgroundColor: themeColor }), color: textColor }}
       >
         <button type="button" className="server-member-profile-close" aria-label="Fermer le profil" onClick={onClose}><X size={16} /></button>
-        <div className="server-member-profile-banner" style={banner ? { backgroundImage: `url("${banner}")` } : { backgroundColor: bannerColor }} />
+        <div className="server-member-profile-banner" style={profileBannerStyle(
+          banner,
+          bannerColor,
+          memberProfile?.bannerScale ?? (isSelf ? currentAppearance.bannerScale : 1),
+          memberProfile?.bannerPositionX ?? (isSelf ? currentAppearance.bannerPositionX : 50),
+          memberProfile?.bannerPositionY ?? (isSelf ? currentAppearance.bannerPositionY : 50),
+        )} />
         <div className="server-member-profile-content">
           <ProfileAvatar
             image={avatar}
@@ -356,6 +449,9 @@ function ServerMemberProfileDialog({
             frame={frame}
             effect={effect}
             effectColor={effectColor}
+            avatarScale={avatarScale}
+            avatarPositionX={avatarPositionX}
+            avatarPositionY={avatarPositionY}
             fallback={name.slice(0, 2).toUpperCase()}
             className="server-member-profile-avatar"
             backgroundColor={communityColor}
@@ -363,6 +459,10 @@ function ServerMemberProfileDialog({
           <h2 id="server-member-profile-name" style={nicknameTextStyle(
             memberProfile?.nameStyle ?? (isSelf ? currentAppearance.nameStyle : 'normal'),
             memberProfile?.nameColor ?? (isSelf ? currentAppearance.nameColor : undefined),
+            memberProfile?.nameSize ?? (isSelf ? currentAppearance.nameSize : 26),
+            memberProfile?.nameWeight ?? (isSelf ? currentAppearance.nameWeight : 800),
+            memberProfile?.nameEffect ?? (isSelf ? currentAppearance.nameEffect : 'none'),
+            memberProfile?.nameGradientEnd ?? (isSelf ? currentAppearance.nameGradientEnd : '#ff8cb4'),
           )}>{name}</h2>
           <span className="server-member-profile-handle">@{handle}</span>
           <p className="server-member-profile-server">{communityName}</p>
@@ -627,6 +727,15 @@ function userStorageKey(userId: string, key: string): string {
   return `aura-user:${userId}:${key}`
 }
 
+function readProfileAutoSave(key: string): boolean {
+  try {
+    return localStorage.getItem(key) !== 'false'
+  } catch (error) {
+    console.error('Impossible de lire la préférence de sauvegarde du profil.', error)
+    return true
+  }
+}
+
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} o`
   const units = ['Ko', 'Mo', 'Go']
@@ -647,9 +756,25 @@ const permissionOptions: { key: Permission; label: string; description: string }
   { key: 'viewChannels', label: 'Voir les salons', description: 'Accéder aux salons du serveur.' },
   { key: 'sendMessages', label: 'Envoyer des messages', description: 'Écrire dans les salons textuels.' },
   { key: 'createChannels', label: 'Créer des salons', description: 'Ajouter des salons textuels ou vocaux.' },
-  { key: 'manageRoles', label: 'Gérer les rôles', description: 'Créer et modifier les rôles.' },
-  { key: 'joinVoice', label: 'Rejoindre les vocaux', description: 'Accéder à l’interface des salons vocaux.' },
+  { key: 'manageRoles', label: 'Gérer les rôles et les membres', description: 'Modifier les rôles situés sous votre niveau et les attribuer aux membres.' },
+  { key: 'joinVoice', label: 'Rejoindre les vocaux', description: 'Obtenir un accès sécurisé aux salons vocaux du serveur.' },
   { key: 'manageServer', label: 'Gérer le serveur', description: 'Modifier les paramètres du serveur.' },
+]
+
+const permissionGroups: {
+  id: string
+  label: string
+  description: string
+  icon: typeof Shield
+  keys: Permission[]
+}[] = [
+  { id: 'general', label: 'Permissions générales', description: 'Accès de base au serveur.', icon: Shield, keys: ['viewChannels'] },
+  { id: 'server', label: 'Gestion du serveur', description: 'Paramètres et administration du serveur.', icon: Settings, keys: ['manageServer'] },
+  { id: 'members', label: 'Gestion des membres', description: 'Attribution des rôles et hiérarchie.', icon: Users, keys: ['manageRoles'] },
+  { id: 'channels', label: 'Gestion des salons', description: 'Création des salons du serveur.', icon: Hash, keys: ['createChannels'] },
+  { id: 'text', label: 'Permissions textuelles', description: 'Actions dans les salons textuels.', icon: MessageCircle, keys: ['sendMessages'] },
+  { id: 'voice', label: 'Permissions vocales', description: 'Accès aux salons vocaux.', icon: Volume2, keys: ['joinVoice'] },
+  { id: 'advanced', label: 'Permissions avancées', description: 'Capacités avancées actuellement prises en charge.', icon: SlidersHorizontal, keys: [] },
 ]
 
 function readCommunities(key: string): Community[] {
@@ -695,9 +820,11 @@ function readAccountProfile(key: string, account: LocalAccount): Profile {
         ? parsed.handle
         : defaults.handle,
       about: typeof parsed.about === 'string' ? parsed.about : defaults.about,
-      status: typeof parsed.status === 'string' ? parsed.status : defaults.status,
+      status: typeof parsed.status === 'string' && parsed.status.length <= 60 ? parsed.status : defaults.status,
       serverTag: typeof parsed.serverTag === 'string' ? parsed.serverTag : defaults.serverTag,
-      level: typeof parsed.level === 'number' && Number.isInteger(parsed.level) ? parsed.level : defaults.level,
+      level: typeof parsed.level === 'number' && Number.isInteger(parsed.level) && parsed.level >= 1 && parsed.level <= 100
+        ? parsed.level
+        : defaults.level,
     }
   } catch (error) {
     console.error('Impossible de lire le profil du compte.', error)
@@ -711,13 +838,32 @@ function readProfileAppearance(key: string): ProfileAppearance {
     avatarOverlay: '',
     avatarEffect: 'none',
     effectColor: '#8e7bff',
+    avatarScale: 1,
+    avatarPositionX: 50,
+    avatarPositionY: 50,
+    bannerScale: 1,
+    bannerPositionX: 50,
+    bannerPositionY: 50,
     avatarFrame: 'none',
     bannerImage: '',
-    bannerColor: '#cbb3bf',
-    nameColor: '#202127',
+    bannerColor: '#392c47',
+    nameColor: '#f5f2ff',
     nameStyle: 'normal',
-    themeColor: '#d6cdd1',
-    textColor: '#29272b',
+    nameSize: 26,
+    nameWeight: 800,
+    nameEffect: 'none',
+    nameGradientEnd: '#ff8cb4',
+    badgeStyle: 'subtle',
+    statsStyle: 'pills',
+    themeColor: '#191923',
+    textColor: '#f1eff7',
+    cardGradientStart: '#231d32',
+    cardGradientEnd: '#251c28',
+    cardBorderColor: '#806cff',
+    cardBorderWidth: 1,
+    cardRadius: 18,
+    cardOpacity: 100,
+    cardShadow: 'soft',
     gamingCardColor: '#4e3772',
   }
   const saved = localStorage.getItem(key)
@@ -736,6 +882,24 @@ function readProfileAppearance(key: string): ProfileAppearance {
       effectColor: typeof parsed.effectColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.effectColor)
         ? parsed.effectColor
         : defaults.effectColor,
+      avatarScale: typeof parsed.avatarScale === 'number' && parsed.avatarScale >= 1 && parsed.avatarScale <= 2.5
+        ? parsed.avatarScale
+        : defaults.avatarScale,
+      avatarPositionX: typeof parsed.avatarPositionX === 'number' && parsed.avatarPositionX >= 0 && parsed.avatarPositionX <= 100
+        ? parsed.avatarPositionX
+        : defaults.avatarPositionX,
+      avatarPositionY: typeof parsed.avatarPositionY === 'number' && parsed.avatarPositionY >= 0 && parsed.avatarPositionY <= 100
+        ? parsed.avatarPositionY
+        : defaults.avatarPositionY,
+      bannerScale: typeof parsed.bannerScale === 'number' && parsed.bannerScale >= 1 && parsed.bannerScale <= 2.5
+        ? parsed.bannerScale
+        : defaults.bannerScale,
+      bannerPositionX: typeof parsed.bannerPositionX === 'number' && parsed.bannerPositionX >= 0 && parsed.bannerPositionX <= 100
+        ? parsed.bannerPositionX
+        : defaults.bannerPositionX,
+      bannerPositionY: typeof parsed.bannerPositionY === 'number' && parsed.bannerPositionY >= 0 && parsed.bannerPositionY <= 100
+        ? parsed.bannerPositionY
+        : defaults.bannerPositionY,
       avatarFrame: parsed.avatarFrame === 'violet' || parsed.avatarFrame === 'gold' ? parsed.avatarFrame : 'none',
       bannerImage: typeof parsed.bannerImage === 'string' ? parsed.bannerImage : defaults.bannerImage,
       bannerColor: typeof parsed.bannerColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.bannerColor) ? parsed.bannerColor : defaults.bannerColor,
@@ -743,9 +907,36 @@ function readProfileAppearance(key: string): ProfileAppearance {
       nameStyle: parsed.nameStyle === 'bold' || parsed.nameStyle === 'italic' || parsed.nameStyle === 'bold-italic'
         ? parsed.nameStyle
         : defaults.nameStyle,
+      nameSize: typeof parsed.nameSize === 'number' && Number.isInteger(parsed.nameSize) && parsed.nameSize >= 18 && parsed.nameSize <= 40
+        ? parsed.nameSize
+        : defaults.nameSize,
+      nameWeight: typeof parsed.nameWeight === 'number' && [400, 500, 600, 700, 800, 900].includes(parsed.nameWeight)
+        ? parsed.nameWeight
+        : defaults.nameWeight,
+      nameEffect: parsed.nameEffect === 'gradient' || parsed.nameEffect === 'glow' ? parsed.nameEffect : defaults.nameEffect,
+      nameGradientEnd: typeof parsed.nameGradientEnd === 'string' && /^#[\da-f]{6}$/i.test(parsed.nameGradientEnd)
+        ? parsed.nameGradientEnd
+        : defaults.nameGradientEnd,
+      badgeStyle: parsed.badgeStyle === 'solid' || parsed.badgeStyle === 'outline' ? parsed.badgeStyle : defaults.badgeStyle,
+      statsStyle: parsed.statsStyle === 'cards' || parsed.statsStyle === 'minimal' ? parsed.statsStyle : defaults.statsStyle,
       themeColor: typeof parsed.themeColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.themeColor) ? parsed.themeColor : defaults.themeColor,
       textColor: typeof parsed.textColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.textColor) ? parsed.textColor : defaults.textColor,
-      gamingCardColor: typeof parsed.gamingCardColor === 'string' ? parsed.gamingCardColor : defaults.gamingCardColor,
+      cardGradientStart: typeof parsed.cardGradientStart === 'string' && /^#[\da-f]{6}$/i.test(parsed.cardGradientStart) ? parsed.cardGradientStart : defaults.cardGradientStart,
+      cardGradientEnd: typeof parsed.cardGradientEnd === 'string' && /^#[\da-f]{6}$/i.test(parsed.cardGradientEnd) ? parsed.cardGradientEnd : defaults.cardGradientEnd,
+      cardBorderColor: typeof parsed.cardBorderColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.cardBorderColor) ? parsed.cardBorderColor : defaults.cardBorderColor,
+      cardBorderWidth: typeof parsed.cardBorderWidth === 'number' && Number.isInteger(parsed.cardBorderWidth) && parsed.cardBorderWidth >= 0 && parsed.cardBorderWidth <= 3
+        ? parsed.cardBorderWidth
+        : defaults.cardBorderWidth,
+      cardRadius: typeof parsed.cardRadius === 'number' && Number.isInteger(parsed.cardRadius) && parsed.cardRadius >= 8 && parsed.cardRadius <= 28
+        ? parsed.cardRadius
+        : defaults.cardRadius,
+      cardOpacity: typeof parsed.cardOpacity === 'number' && Number.isInteger(parsed.cardOpacity) && parsed.cardOpacity >= 40 && parsed.cardOpacity <= 100
+        ? parsed.cardOpacity
+        : defaults.cardOpacity,
+      cardShadow: parsed.cardShadow === 'soft' || parsed.cardShadow === 'glow' ? parsed.cardShadow : defaults.cardShadow,
+      gamingCardColor: typeof parsed.gamingCardColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.gamingCardColor)
+        ? parsed.gamingCardColor
+        : defaults.gamingCardColor,
     }
   } catch (error) {
     console.error('Impossible de lire les préférences du profil.', error)
@@ -753,12 +944,15 @@ function readProfileAppearance(key: string): ProfileAppearance {
   }
 }
 
-function optimizeProfileImage(source: string, key: 'avatar' | 'bannerImage'): Promise<string> {
+function optimizeImage(
+  source: string,
+  maximumDimension: number,
+  maximumLength: number,
+  tooLargeMessage: string,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const sourceImage = new Image()
     sourceImage.onload = () => {
-      const maximumDimension = key === 'avatar' ? 256 : 1600
-      const maximumLength = 500_000
       const scales = [1, 0.75, 0.5, 0.375, 0.25]
       const qualities = [0.82, 0.68, 0.54, 0.4, 0.3]
       const canvas = document.createElement('canvas')
@@ -784,15 +978,37 @@ function optimizeProfileImage(source: string, key: 'avatar' | 'bannerImage'): Pr
             }
           }
         }
-        reject(new Error(key === 'avatar'
-          ? 'Cette image reste trop volumineuse après optimisation.'
-          : 'Cette bannière reste trop volumineuse après optimisation.'))
+        reject(new Error(tooLargeMessage))
       } catch (error) {
         reject(error instanceof Error ? error : new Error("L'image n'a pas pu être optimisée."))
       }
     }
     sourceImage.onerror = () => reject(new Error("L'image n'a pas pu être décodée."))
     sourceImage.src = source
+  })
+}
+
+function optimizeProfileImage(source: string, key: 'avatar' | 'bannerImage'): Promise<string> {
+  return optimizeImage(
+    source,
+    key === 'avatar' ? 256 : 1600,
+    500_000,
+    key === 'avatar'
+      ? 'Cette image reste trop volumineuse après optimisation.'
+      : 'Cette bannière reste trop volumineuse après optimisation.',
+  )
+}
+
+function readImageFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) return Promise.reject(new Error('Choisis un fichier image valide.'))
+  if (file.size > 10 * 1024 * 1024) return Promise.reject(new Error('L’image doit faire 10 Mo maximum.'))
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => typeof reader.result === 'string'
+      ? resolve(reader.result)
+      : reject(new Error("L'image n'a pas pu être lue."))
+    reader.onerror = () => reject(new Error("L'image n'a pas pu être lue."))
+    reader.readAsDataURL(file)
   })
 }
 
@@ -841,6 +1057,7 @@ function App() {
 }
 
 function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout: () => void }) {
+  const initialInviteCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('invite') ?? ''
   const [view, setView] = useState<View>('friends')
   const [showCommunityMenu, setShowCommunityMenu] = useState(false)
   const communityTitleRef = useRef<HTMLDivElement>(null)
@@ -893,6 +1110,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const profileCreatedAt = authUser.createdAt
   const [badgeAssignments, setBadgeAssignments] = useState<Record<string, BadgeId[]>>({})
   const [boostedServerIds, setBoostedServerIds] = useState<string[]>(() => readStoredStrings(userStorageKey(authUser.id, 'boosted-servers')))
+  const [communityBoostStatuses, setCommunityBoostStatuses] = useState<Record<string, CommunityBoostStatus>>({})
   const [currentTime, setCurrentTime] = useState(() => Date.now())
   const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessage[]>([])
   const [scheduleAt, setScheduleAt] = useState('')
@@ -906,13 +1124,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [aiOpen, setAiOpen] = useState(false)
   const [joinedVoiceChannelId, setJoinedVoiceChannelId] = useState('')
   const [search, setSearch] = useState('')
-  const [dialog, setDialog] = useState<'community' | 'channel' | 'friend' | null>(null)
-  const [communityStep, setCommunityStep] = useState<'choose' | 'name' | 'join'>('choose')
+  const [dialog, setDialog] = useState<'community' | 'channel' | 'friend' | 'invite' | null>(initialInviteCode ? 'community' : null)
+  const [communityStep, setCommunityStep] = useState<'choose' | 'name' | 'join'>(initialInviteCode ? 'join' : 'choose')
   const [communityTemplate, setCommunityTemplate] = useState<CommunityTemplate>('custom')
   const [communityName, setCommunityName] = useState('')
   const [channelName, setChannelName] = useState('')
   const [newChannelType, setNewChannelType] = useState<'text' | 'voice'>('text')
-  const [inviteCode, setInviteCode] = useState('')
+  const [inviteCode, setInviteCode] = useState(initialInviteCode)
   const [inviteNotice, setInviteNotice] = useState('')
   const [storageError, setStorageError] = useState('')
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
@@ -922,17 +1140,36 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [friendSearchLoading, setFriendSearchLoading] = useState(false)
   const [friendRequestSentIds, setFriendRequestSentIds] = useState<string[]>([])
   const [friendActionPendingId, setFriendActionPendingId] = useState('')
+  const [inviteFriendSearch, setInviteFriendSearch] = useState('')
+  const [communityInviteLink, setCommunityInviteLink] = useState('')
+  const [communityInviteLoading, setCommunityInviteLoading] = useState(false)
+  const [communityInviteNotice, setCommunityInviteNotice] = useState('')
+  const [communityInviteNoticeType, setCommunityInviteNoticeType] = useState<'error' | 'success'>('success')
+  const [communityInviteSentIds, setCommunityInviteSentIds] = useState<string[]>([])
+  const [communityInvitePendingId, setCommunityInvitePendingId] = useState('')
   const [friendFilter, setFriendFilter] = useState('')
   const [showProfile, setShowProfile] = useState(false)
   const [profileIdCopyStatus, setProfileIdCopyStatus] = useState('')
   const presenceStatusKey = userStorageKey(authUser.id, 'presence-status')
   const [presenceStatus, setPresenceStatus] = useState<PresenceStatus>(() => readPresenceStatus(presenceStatusKey))
+
   const [showPresenceMenu, setShowPresenceMenu] = useState(false)
   const [presenceMenuPosition, setPresenceMenuPosition] = useState<{ left: number; top: number } | null>(null)
   const [showBadges, setShowBadges] = useState(false)
   const [profile, setProfile] = useState(() => readAccountProfile(userStorageKey(authUser.id, 'profile'), authUser))
   const communityMemberProfile = useRef({ displayName: profile.name, username: profile.handle })
   const [profileAppearance, setProfileAppearance] = useState<ProfileAppearance>(() => readProfileAppearance(userStorageKey(authUser.id, 'appearance')))
+  const [profileAutoSave, setProfileAutoSave] = useState(() => readProfileAutoSave(userStorageKey(authUser.id, 'profile-auto-save')))
+  const [profileSaveState, setProfileSaveState] = useState<'loading' | 'saved' | 'saving' | 'unsaved' | 'error'>('loading')
+  const [profileSaveError, setProfileSaveError] = useState('')
+  const [profileSavedSnapshot, setProfileSavedSnapshot] = useState<ProfileDraftSnapshot | null>(null)
+  const [profileSyncReady, setProfileSyncReady] = useState(false)
+  const profileHydratedRef = useRef(false)
+  const profileSaveTimerRef = useRef<number | null>(null)
+  const profileDraftRef = useRef({ profile, appearance: profileAppearance })
+  useEffect(() => {
+    profileDraftRef.current = { profile, appearance: profileAppearance }
+  }, [profile, profileAppearance])
   const [textZoom, setTextZoom] = useState(() => readTextZoom(userStorageKey(authUser.id, 'text-zoom')))
   const [hideFromSearch, setHideFromSearch] = useState(false)
   const displayFriends = useMemo(() => friends.map((friend) => ({
@@ -1053,15 +1290,20 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const selectedServerMember = serverMembers.find((member) => member.uid === selectedServerMemberUid)
   const currentServerMember = serverMembers.find((member) => member.uid === firebaseUid)
   const currentServerRoleIds = new Set(currentServerMember?.roleIds ?? [])
+  const currentHighestServerRoleIndex = activeCommunity?.roles.findIndex((role) => currentServerRoleIds.has(role.id)) ?? -1
   const currentServerPermissions = new Set<Permission>(activeCommunity?.roles
     .filter((role) => currentServerRoleIds.has(role.id))
     .flatMap((role) => role.permissions) ?? [])
   const isActiveCommunityOwner = activeCommunity?.ownerUid === firebaseUid
+  const canCreateCommunityChannels = Boolean(isActiveCommunityOwner || currentServerPermissions.has('createChannels'))
   const canManageServerRoles = Boolean(isActiveCommunityOwner || currentServerPermissions.has('manageRoles'))
   const assignableServerRoles = activeCommunity?.roles.filter((role) => (
     role.name !== '@everyone'
     && !selectedServerMember?.roleIds.includes(role.id)
-    && (isActiveCommunityOwner || role.permissions.every((permission) => currentServerPermissions.has(permission)))
+    && (isActiveCommunityOwner || (
+      activeCommunity?.roles.findIndex((item) => item.id === role.id) > currentHighestServerRoleIndex
+      && role.permissions.every((permission) => currentServerPermissions.has(permission))
+    ))
   )) ?? []
   const activeMessages = activeChannel ? messages[activeChannel.id] ?? emptyChatMessages : emptyChatMessages
   const sentMessagesCount = Object.values(messages).reduce(
@@ -1139,12 +1381,71 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   useEffect(() => subscribeFirebasePublicProfile(firebaseUid, (publicProfile) => {
     setHideFromSearch(publicProfile.hideFromSearch)
-    setProfile((current) => current.handle === publicProfile.handle
-      ? current
-      : { ...current, handle: publicProfile.handle })
+    if (!profileHydratedRef.current) {
+      profileHydratedRef.current = true
+      const currentDraft = profileDraftRef.current
+      const hydratedProfile: Profile = {
+        ...currentDraft.profile,
+        name: publicProfile.name,
+        handle: publicProfile.handle,
+        about: publicProfile.about,
+        status: publicProfile.status,
+        level: publicProfile.accountLevel,
+      }
+      const hydratedAppearance: ProfileAppearance = {
+        ...currentDraft.appearance,
+        avatar: publicProfile.avatar,
+        avatarOverlay: publicProfile.avatarOverlay,
+        avatarFrame: publicProfile.avatarFrame,
+        avatarEffect: publicProfile.avatarEffect,
+        effectColor: publicProfile.effectColor,
+        avatarScale: publicProfile.avatarScale,
+        avatarPositionX: publicProfile.avatarPositionX,
+        avatarPositionY: publicProfile.avatarPositionY,
+        bannerImage: publicProfile.banner,
+        bannerColor: publicProfile.bannerColor,
+        bannerScale: publicProfile.bannerScale,
+        bannerPositionX: publicProfile.bannerPositionX,
+        bannerPositionY: publicProfile.bannerPositionY,
+        nameColor: publicProfile.nameColor,
+        nameStyle: publicProfile.nameStyle,
+        nameSize: publicProfile.nameSize,
+        nameWeight: publicProfile.nameWeight,
+        nameEffect: publicProfile.nameEffect,
+        nameGradientEnd: publicProfile.nameGradientEnd,
+        badgeStyle: publicProfile.badgeStyle,
+        statsStyle: publicProfile.statsStyle,
+        themeColor: publicProfile.themeColor,
+        textColor: publicProfile.textColor,
+        cardGradientStart: publicProfile.cardGradientStart,
+        cardGradientEnd: publicProfile.cardGradientEnd,
+        cardBorderColor: publicProfile.cardBorderColor,
+        cardBorderWidth: publicProfile.cardBorderWidth,
+        cardRadius: publicProfile.cardRadius,
+        cardOpacity: publicProfile.cardOpacity,
+        cardShadow: publicProfile.cardShadow,
+        gamingCardColor: publicProfile.gamingCardColor,
+      }
+      setProfile(hydratedProfile)
+      setProfileAppearance(hydratedAppearance)
+      setProfileSavedSnapshot(createProfileDraftSnapshot(hydratedProfile, hydratedAppearance))
+      setProfileSaveState('saved')
+      setProfileSaveError('')
+      setProfileSyncReady(true)
+    } else {
+      setProfile((current) => current.handle === publicProfile.handle
+        ? current
+        : { ...current, handle: publicProfile.handle })
+    }
   }, (error) => {
     console.error('Impossible de synchroniser ton nom d’utilisateur.', error)
     setSocialError(error.message)
+    if (!profileHydratedRef.current) {
+      profileHydratedRef.current = true
+      setProfileSyncReady(true)
+      setProfileSaveState('error')
+      setProfileSaveError(error.message)
+    }
   }), [firebaseUid])
 
   useEffect(() => {
@@ -1327,7 +1628,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     const communityIds = communityIdsKey ? communityIdsKey.split('|') : []
     void Promise.all(communityIds.map((communityId) => fetchFirebaseCommunityBoostStatus(communityId)))
       .then((statuses) => {
-        if (active) setBoostedServerIds(communityIds.filter((_, index) => statuses[index]?.boosted))
+        if (active) {
+          setBoostedServerIds(communityIds.filter((_, index) => statuses[index]?.boostCount > 0))
+          setCommunityBoostStatuses(Object.fromEntries(communityIds.map((id, index) => [id, statuses[index]])))
+        }
       })
       .catch((error: unknown) => {
         console.error('Impossible de synchroniser les boosts des serveurs.', error)
@@ -1438,6 +1742,15 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     }
   }, [authUser.id, profile, profileAppearance])
 
+    useEffect(() => {
+      try {
+        localStorage.setItem(userStorageKey(authUser.id, 'profile-auto-save'), String(profileAutoSave))
+      } catch (error) {
+        console.error('Impossible d’enregistrer la préférence de sauvegarde du profil.', error)
+        setStorageError('Impossible d’enregistrer la préférence de sauvegarde du profil.')
+      }
+    }, [authUser.id, profileAutoSave])
+
   useEffect(() => {
     const avatar = profileAppearance.avatar
     if (
@@ -1459,55 +1772,175 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     return () => { active = false }
   }, [profileAppearance.avatar])
 
-  useEffect(() => {
-    if (profile.name.trim().length < 2) return
-    const avatar = profileAppearance.avatar
-    if (avatar.length > 500_000) {
-      if (avatar.startsWith('data:image/') && !/^data:image\/gif/i.test(avatar)) return
-      setSocialError(/^data:image\/gif/i.test(avatar)
-        ? 'Le GIF d’avatar est trop volumineux pour être partagé. Réimporte un GIF de moins de 210 Ko pour conserver l’animation.'
-        : 'L’avatar est trop volumineux pour être partagé. Choisis une image plus petite.')
-      return
-    }
-    const timer = window.setTimeout(() => {
-      void updateFirebasePublicProfile(firebaseUid, {
-        name: profile.name,
-        avatar: profileAppearance.avatar,
-        avatarOverlay: profileAppearance.avatarOverlay,
-        avatarFrame: profileAppearance.avatarFrame,
-        avatarEffect: profileAppearance.avatarEffect,
-        effectColor: profileAppearance.effectColor,
-        about: profile.about,
-        banner: profileAppearance.bannerImage,
-        bannerColor: profileAppearance.bannerColor,
-        nameColor: profileAppearance.nameColor,
-        nameStyle: profileAppearance.nameStyle,
-        themeColor: profileAppearance.themeColor,
-        textColor: profileAppearance.textColor,
-      }).then(() => {
-        setSocialError((current) => current.includes('avatar est trop volumineux') ? '' : current)
-      }, (error: unknown) => {
-        console.error('Impossible de synchroniser le profil public.', error)
-        setSocialError(error instanceof Error ? error.message : 'Impossible de synchroniser le profil public.')
-      })
-    }, 350)
-    return () => window.clearTimeout(timer)
-  }, [
+  const persistPublicProfile = useCallback(() => updateFirebasePublicProfile(firebaseUid, {
+    name: profile.name,
+    avatar: profileAppearance.avatar,
+    status: profile.status,
+    accountLevel: profile.level,
+    avatarOverlay: profileAppearance.avatarOverlay,
+    avatarFrame: profileAppearance.avatarFrame,
+    avatarEffect: profileAppearance.avatarEffect,
+    effectColor: profileAppearance.effectColor,
+    avatarScale: profileAppearance.avatarScale,
+    avatarPositionX: profileAppearance.avatarPositionX,
+    avatarPositionY: profileAppearance.avatarPositionY,
+    about: profile.about,
+    banner: profileAppearance.bannerImage,
+    bannerColor: profileAppearance.bannerColor,
+    bannerScale: profileAppearance.bannerScale,
+    bannerPositionX: profileAppearance.bannerPositionX,
+    bannerPositionY: profileAppearance.bannerPositionY,
+    nameColor: profileAppearance.nameColor,
+    nameStyle: profileAppearance.nameStyle,
+    nameSize: profileAppearance.nameSize,
+    nameWeight: profileAppearance.nameWeight,
+    nameEffect: profileAppearance.nameEffect,
+    nameGradientEnd: profileAppearance.nameGradientEnd,
+    badgeStyle: profileAppearance.badgeStyle,
+    statsStyle: profileAppearance.statsStyle,
+    themeColor: profileAppearance.themeColor,
+    textColor: profileAppearance.textColor,
+    cardGradientStart: profileAppearance.cardGradientStart,
+    cardGradientEnd: profileAppearance.cardGradientEnd,
+    cardBorderColor: profileAppearance.cardBorderColor,
+    cardBorderWidth: profileAppearance.cardBorderWidth,
+    cardRadius: profileAppearance.cardRadius,
+    cardOpacity: profileAppearance.cardOpacity,
+    cardShadow: profileAppearance.cardShadow,
+    gamingCardColor: profileAppearance.gamingCardColor,
+  }), [
     firebaseUid,
     profile.name,
+    profile.status,
+    profile.level,
     profile.about,
     profileAppearance.avatar,
     profileAppearance.avatarOverlay,
     profileAppearance.avatarFrame,
     profileAppearance.avatarEffect,
     profileAppearance.effectColor,
+    profileAppearance.avatarScale,
+    profileAppearance.avatarPositionX,
+    profileAppearance.avatarPositionY,
     profileAppearance.bannerImage,
     profileAppearance.bannerColor,
+    profileAppearance.bannerScale,
+    profileAppearance.bannerPositionX,
+    profileAppearance.bannerPositionY,
     profileAppearance.nameColor,
     profileAppearance.nameStyle,
+    profileAppearance.nameSize,
+    profileAppearance.nameWeight,
+    profileAppearance.nameEffect,
+    profileAppearance.nameGradientEnd,
+    profileAppearance.badgeStyle,
+    profileAppearance.statsStyle,
     profileAppearance.themeColor,
     profileAppearance.textColor,
+    profileAppearance.cardGradientStart,
+    profileAppearance.cardGradientEnd,
+    profileAppearance.cardBorderColor,
+    profileAppearance.cardBorderWidth,
+    profileAppearance.cardRadius,
+    profileAppearance.cardOpacity,
+    profileAppearance.cardShadow,
+    profileAppearance.gamingCardColor,
   ])
+
+  const savePublicProfile = async (): Promise<boolean> => {
+    if (profileSaveTimerRef.current !== null) {
+      window.clearTimeout(profileSaveTimerRef.current)
+      profileSaveTimerRef.current = null
+    }
+    const savedDraft = createProfileDraftSnapshot(profile, profileAppearance)
+    setProfileSaveState('saving')
+    setProfileSaveError('')
+    try {
+      await persistPublicProfile()
+      setProfileSavedSnapshot(savedDraft)
+      setProfileSaveState('saved')
+      setSocialError('')
+      return true
+    } catch (error) {
+      console.error('Impossible de synchroniser le profil public.', error)
+      setProfileSaveState('error')
+      const message = error instanceof Error ? error.message : 'Impossible de synchroniser le profil public.'
+      setProfileSaveError(message)
+      setSocialError(message)
+      return false
+    }
+  }
+
+  const restoreSavedProfileDraft = () => {
+    if (!profileSavedSnapshot) return
+    setProfile((current) => ({
+      ...current,
+      name: profileSavedSnapshot.name,
+      about: profileSavedSnapshot.about,
+      status: profileSavedSnapshot.status,
+      level: profileSavedSnapshot.level,
+    }))
+    setProfileAppearance(profileSavedSnapshot.appearance)
+    setProfileSaveError('')
+    setProfileSaveState('saved')
+  }
+
+  const currentProfileDraft = createProfileDraftSnapshot(profile, profileAppearance)
+  const profileHasUnsavedChanges = profileSavedSnapshot !== null
+    && JSON.stringify(currentProfileDraft) !== JSON.stringify(profileSavedSnapshot)
+
+  useEffect(() => {
+    if (!profileSyncReady) return
+    if (profileSaveTimerRef.current !== null) {
+      window.clearTimeout(profileSaveTimerRef.current)
+      profileSaveTimerRef.current = null
+    }
+    if (profileSavedSnapshot && !profileHasUnsavedChanges) {
+      setProfileSaveState('saved')
+      setProfileSaveError('')
+      return
+    }
+    if (!profileAutoSave) {
+      setProfileSaveState(profileHasUnsavedChanges ? 'unsaved' : 'saved')
+      return
+    }
+    if (profile.name.trim().length < 2) {
+      setProfileSaveState('unsaved')
+      return
+    }
+    if (profileAppearance.avatar.length > 500_000) {
+      if (!profileAppearance.avatar.startsWith('data:image/') || /^data:image\/gif/i.test(profileAppearance.avatar)) {
+        setProfileSaveState('error')
+        setSocialError(/^data:image\/gif/i.test(profileAppearance.avatar)
+          ? 'Le GIF d’avatar est trop volumineux pour être partagé. Réimporte un GIF plus léger.'
+          : 'L’avatar est trop volumineux pour être partagé. Choisis une image plus petite.')
+        return
+      }
+      return
+    }
+    setProfileSaveState('saving')
+    setProfileSaveError('')
+    const timer = window.setTimeout(() => {
+      profileSaveTimerRef.current = null
+      const savedDraft = createProfileDraftSnapshot(profile, profileAppearance)
+      void persistPublicProfile().then(() => {
+        setProfileSavedSnapshot(savedDraft)
+        setProfileSaveState('saved')
+        setSocialError('')
+      }, (error: unknown) => {
+        console.error('Impossible de synchroniser le profil public.', error)
+        setProfileSaveState('error')
+        const message = error instanceof Error ? error.message : 'Impossible de synchroniser le profil public.'
+        setProfileSaveError(message)
+        setSocialError(message)
+      })
+    }, 450)
+    profileSaveTimerRef.current = timer
+    return () => {
+      window.clearTimeout(timer)
+      if (profileSaveTimerRef.current === timer) profileSaveTimerRef.current = null
+    }
+  }, [profileSyncReady, profileAutoSave, profile.name, profile, profileAppearance, profileHasUnsavedChanges, profileSavedSnapshot, persistPublicProfile])
 
   useEffect(() => {
     const remaining = Date.parse(profileCreatedAt) + 365 * 24 * 60 * 60 * 1000 - currentTime
@@ -1549,6 +1982,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       `${friend.name} ${friend.handle}`.toLowerCase().includes(friendFilter.toLowerCase()),
     )
   ), [displayFriends, friendFilter])
+  const inviteVisibleFriends = useMemo(() => (
+    displayFriends.filter((friend) =>
+      `${friend.name} ${friend.handle}`.toLowerCase().includes(inviteFriendSearch.trim().toLowerCase()),
+    )
+  ), [displayFriends, inviteFriendSearch])
 
   const filteredMessages = useMemo(() => {
     if (!search.trim()) return activeMessages
@@ -1580,6 +2018,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         { id: crypto.randomUUID(), name: 'Administrateur', color: '#f0b232', permissions: permissionOptions.map((permission) => permission.key) },
         { id: crypto.randomUUID(), name: '@everyone', color: '#aeb2bf', permissions: ['viewChannels', 'sendMessages', 'joinVoice'] },
       ],
+      soundboard: COMMUNITY_SOUND_CATALOG.slice(0, 4).map((sound) => sound.id),
     }
     try {
       const savedCommunity = await createFirebaseCommunity(community, {
@@ -1603,6 +2042,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const createChannel = () => {
     const name = channelName.trim()
     if (!name || !activeCommunity) return
+    if (!canCreateCommunityChannels) {
+      setCommunitySyncError('Tu n’as pas la permission de créer des salons sur ce serveur.')
+      return
+    }
     const channel: Channel = { id: crypto.randomUUID(), name, type: newChannelType }
     updateCommunity({ ...activeCommunity, channels: [...activeCommunity.channels, channel] })
     setChannelName('')
@@ -1637,9 +2080,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const updateCommunityBoost = async (communityId: string, boosted: boolean) => {
     try {
       const status = await setFirebaseCommunityBoost(communityId, boosted)
-      setBoostedServerIds((current) => status.boosted
+      setBoostedServerIds((current) => status.boostCount > 0
         ? [...new Set([...current, communityId])]
         : current.filter((id) => id !== communityId))
+      setCommunityBoostStatuses((current) => ({ ...current, [communityId]: status }))
       setCommunitySyncError('')
     } catch (error) {
       console.error('Impossible de modifier le boost du serveur.', error)
@@ -1662,6 +2106,71 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setCommunityTemplate('custom')
     setInviteNotice('')
     setDialog('community')
+  }
+
+  const createCommunityInviteLink = async (communityId: string) => {
+    setCommunityInviteLoading(true)
+    setCommunityInviteNotice('')
+    try {
+      const invite = await createFirebaseCommunityInvite(communityId)
+      const inviteUrl = new URL(window.location.href)
+      inviteUrl.search = ''
+      inviteUrl.hash = ''
+      inviteUrl.searchParams.set('invite', invite.code)
+      setCommunityInviteLink(inviteUrl.toString())
+    } catch (error) {
+      console.error('Impossible de créer le lien d’invitation du serveur.', error)
+      setCommunityInviteNotice(error instanceof Error ? error.message : 'Impossible de créer un lien d’invitation.')
+      setCommunityInviteNoticeType('error')
+    } finally {
+      setCommunityInviteLoading(false)
+    }
+  }
+
+  const openCommunityInviteDialog = () => {
+    if (!activeCommunity) return
+    setInviteFriendSearch('')
+    setCommunityInviteLink('')
+    setCommunityInviteSentIds([])
+    setCommunityInviteNotice('')
+    setDialog('invite')
+    void createCommunityInviteLink(activeCommunity.id)
+  }
+
+  const sendCommunityInviteToFriend = async (friend: Friend) => {
+    if (!activeCommunity || !communityInviteLink) return
+    setCommunityInvitePendingId(friend.id)
+    setCommunityInviteNotice('')
+    try {
+      await sendFirebaseDirectMessage(
+        firebaseUid,
+        friend.id,
+        profile.name,
+        `Rejoins ${activeCommunity.name} sur NovaCord : ${communityInviteLink}`,
+      )
+      setCommunityInviteSentIds((current) => [...current, friend.id])
+      setCommunityInviteNotice(`Invitation envoyée à ${friend.name}.`)
+      setCommunityInviteNoticeType('success')
+    } catch (error) {
+      console.error(`Impossible d’envoyer une invitation à ${friend.name}.`, error)
+      setCommunityInviteNotice(error instanceof Error ? error.message : `Impossible d’envoyer une invitation à ${friend.name}.`)
+      setCommunityInviteNoticeType('error')
+    } finally {
+      setCommunityInvitePendingId('')
+    }
+  }
+
+  const copyCommunityInviteLink = async () => {
+    if (!communityInviteLink) return
+    try {
+      await navigator.clipboard.writeText(communityInviteLink)
+      setCommunityInviteNotice('Lien copié dans le presse-papiers.')
+      setCommunityInviteNoticeType('success')
+    } catch (error) {
+      console.error('Impossible de copier le lien d’invitation.', error)
+      setCommunityInviteNotice('Impossible de copier le lien. Vérifie les autorisations du navigateur.')
+      setCommunityInviteNoticeType('error')
+    }
   }
 
   const searchForFriend = async () => {
@@ -1939,7 +2448,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }
 
   const joinCommunity = async () => {
-    const code = inviteCode.trim().split('/').filter(Boolean).at(-1)?.split('?')[0] ?? ''
+    const code = getCommunityInviteCode(inviteCode)
     try {
       const community = await joinFirebaseCommunity(code, {
         displayName: profile.name,
@@ -1951,6 +2460,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       setInviteCode('')
       setInviteNotice(`Tu as rejoint « ${community.name} ».`)
       setCommunitySyncError('')
+      const currentUrl = new URL(window.location.href)
+      currentUrl.searchParams.delete('invite')
+      window.history.replaceState(null, '', `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`)
       selectCommunity(community)
       setDialog(null)
     } catch (error) {
@@ -1975,13 +2487,23 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             title={community.name}
             onClick={() => selectCommunity(community)}
           >
-            {community.name.slice(0, 2).toUpperCase()}
+            {community.icon
+              ? <img src={community.icon} alt="" />
+              : community.name.slice(0, 2).toUpperCase()}
           </button>
         ))}
         <button className="community-orb add" aria-label="Créer un serveur" title="Créer un serveur" onClick={openCommunityDialog}><Plus size={19} /></button>
       </nav>
 
       <aside className={`channel-sidebar ${mobileSidebarOpen ? 'mobile-open' : ''}`}>
+        {activeCommunity?.serverBanner && view !== 'friends' && view !== 'dm' && (
+          <div
+            className="community-server-banner"
+            style={{ backgroundImage: `url("${activeCommunity.serverBanner}")` }}
+            role="img"
+            aria-label={`Bannière de ${activeCommunity.name}`}
+          />
+        )}
         <div className="community-title-container" ref={communityTitleRef}>
           <button
             className="community-title"
@@ -1997,12 +2519,20 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               setMobileSidebarOpen(false)
             }}
           >
-            {view !== 'friends' && view !== 'dm' && activeCommunity && <span className="community-status-dot" />}
+            {view !== 'friends' && view !== 'dm' && activeCommunity && (
+              activeCommunity.icon
+                ? <img className="community-title-icon" src={activeCommunity.icon} alt="" />
+                : <span className="community-status-dot" />
+            )}
             <span>{view === 'dm' ? activeDmFriend?.name ?? 'Messages' : view === 'friends' ? 'Accueil' : activeCommunity?.name ?? 'Aucun serveur'}</span>
             <ChevronDown size={16} />
           </button>
           {showCommunityMenu && activeCommunity && view !== 'friends' && view !== 'dm' && (
             <div className="community-menu" role="menu" aria-label={`Actions pour ${activeCommunity.name}`}>
+              <button role="menuitem" onClick={() => { setShowCommunityMenu(false); openCommunityInviteDialog() }}>
+                <Send size={15} /> Inviter des amis
+              </button>
+              <div className="community-menu-separator" role="separator" />
               <button role="menuitem" onClick={() => { setView('serverSettings'); setShowCommunityMenu(false) }}>
                 <Settings size={15} /> Paramètres du serveur
               </button>
@@ -2034,6 +2564,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     frame={friendProfiles[friend.id]?.avatarFrame ?? 'none'}
                     effect={friendProfiles[friend.id]?.avatarEffect ?? 'none'}
                     effectColor={friendProfiles[friend.id]?.effectColor ?? '#8e7bff'}
+                    avatarScale={friendProfiles[friend.id]?.avatarScale ?? 1}
+                    avatarPositionX={friendProfiles[friend.id]?.avatarPositionX ?? 50}
+                    avatarPositionY={friendProfiles[friend.id]?.avatarPositionY ?? 50}
                     fallback={friend.name.slice(0, 2).toUpperCase()}
                     className="friend-sidebar-avatar"
                     backgroundColor={friend.color}
@@ -2041,7 +2574,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     label={`Voir le profil de ${friend.name}`}
                   />
                   <button className="friend-sidebar-user" type="button" onClick={() => openDirectMessage(friend)}>
-                    <b style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor)}>{friend.name}</b>
+                    <b style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor, friendProfiles[friend.id]?.nameSize, friendProfiles[friend.id]?.nameWeight, friendProfiles[friend.id]?.nameEffect, friendProfiles[friend.id]?.nameGradientEnd)}>{friend.name}</b>
                     <small>@{friend.handle}</small>
                   </button>
                   <button className="friend-sidebar-message" type="button" aria-label={`Envoyer un message à ${friend.name}`} onClick={() => openDirectMessage(friend)}>
@@ -2053,7 +2586,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           ) : activeCommunity ? (
             <>
               <div className="channel-group">
-                <div className="group-label"><ChevronDown size={13} /> SALONS TEXTUELS <button aria-label="Créer un salon textuel" onClick={() => { setNewChannelType('text'); setDialog('channel') }}><Plus size={14} /></button></div>
+                <div className="group-label"><ChevronDown size={13} /> SALONS TEXTUELS {canCreateCommunityChannels && <button aria-label="Créer un salon textuel" onClick={() => { setNewChannelType('text'); setDialog('channel') }}><Plus size={14} /></button>}</div>
                 {textChannels.map((channel) => (
                   <button
                     key={channel.id}
@@ -2066,7 +2599,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               </div>
 
               <div className="channel-group voices">
-                <div className="group-label"><ChevronDown size={13} /> SALONS VOCAUX <button aria-label="Créer un salon vocal" onClick={() => { setNewChannelType('voice'); setDialog('channel') }}><Plus size={14} /></button></div>
+                <div className="group-label"><ChevronDown size={13} /> SALONS VOCAUX {canCreateCommunityChannels && <button aria-label="Créer un salon vocal" onClick={() => { setNewChannelType('voice'); setDialog('channel') }}><Plus size={14} /></button>}</div>
                 {voiceChannels.map((channel) => (
                   <div className="voice-room" key={channel.id}>
                     <button className={activeChannelId === channel.id && view === 'voice' ? 'active' : ''} onClick={() => { setActiveChannelId(channel.id); setView('voice'); setMobileSidebarOpen(false) }}>
@@ -2115,8 +2648,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               className="avatar self"
               backgroundColor="#7765c8"
               presence={presenceStatus}
+              avatarScale={profileAppearance.avatarScale}
+              avatarPositionX={profileAppearance.avatarPositionX}
+              avatarPositionY={profileAppearance.avatarPositionY}
             />
-            <div className="user-meta"><strong style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor)}>{profile.name}</strong><small>{activePresence.label}</small></div>
+            <div className="user-meta"><strong style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, profileAppearance.nameSize, profileAppearance.nameWeight, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{profile.name}</strong><small>{activePresence.label}</small></div>
           </button>
           <button title="Micro" className={isMuted ? 'toggled' : ''} onClick={() => setIsMuted(!isMuted)}><Mic size={15} /></button>
           <button title="Casque" className={isDeafened ? 'toggled' : ''} onClick={() => setIsDeafened(!isDeafened)}><Headphones size={15} /></button>
@@ -2125,9 +2661,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         </div>
         {showProfile && (
           <>
-          <aside className="profile-popover" style={{ backgroundColor: profileAppearance.themeColor, color: profileAppearance.textColor }}>
+          <aside className="profile-popover" style={{ ...profileCardStyle(profileAppearance), color: profileAppearance.textColor }}>
             <button className="profile-popover-close" aria-label="Fermer le profil" onClick={() => setShowProfile(false)}><X size={15} /></button>
-            <div className="profile-popover-banner" style={profileAppearance.bannerImage ? { backgroundImage: `url("${profileAppearance.bannerImage}")` } : { backgroundColor: profileAppearance.bannerColor }} />
+            <div className="profile-popover-banner" style={profileBannerStyle(profileAppearance.bannerImage, profileAppearance.bannerColor, profileAppearance.bannerScale, profileAppearance.bannerPositionX, profileAppearance.bannerPositionY)} />
             <div className="profile-popover-content">
               <ProfileAvatar
                 image={profileAppearance.avatar}
@@ -2139,9 +2675,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 className="profile-popover-avatar avatar"
                 backgroundColor="#5d5064"
                 presence={presenceStatus}
+                avatarScale={profileAppearance.avatarScale}
+                avatarPositionX={profileAppearance.avatarPositionX}
+                avatarPositionY={profileAppearance.avatarPositionY}
               />
               <div className="profile-status-bubble">{presenceDescription}</div>
-              <h2 style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor)}>{profile.name}</h2>
+              <h2 style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, profileAppearance.nameSize, profileAppearance.nameWeight, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{profile.name}</h2>
               <span className="profile-handle">@{profile.handle}</span>
               <div className="profile-public-id">
                 <span>ID utilisateur</span>
@@ -2282,6 +2821,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             authUser={authUser}
             appearance={profileAppearance}
             onAppearanceChange={setProfileAppearance}
+            profileSyncReady={profileSyncReady}
+            profileAutoSave={profileAutoSave}
+            profileSaveState={profileSaveState}
+            profileSaveError={profileSaveError}
+            profileHasUnsavedChanges={profileHasUnsavedChanges}
+            onProfileAutoSaveChange={setProfileAutoSave}
+            onSaveProfile={savePublicProfile}
+            onRestoreProfileDraft={restoreSavedProfileDraft}
             textZoom={textZoom}
             onTextZoomChange={updateTextZoom}
             communities={communities}
@@ -2306,6 +2853,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             earnedBadges={earnedBadges}
             onAssignBadge={grantFirebaseBadge}
             boostedServerIds={boostedServerIds}
+            communityBoostStatuses={communityBoostStatuses}
             communitySyncError={communitySyncError}
             onBoostedServerChange={(communityId, boosted) => void updateCommunityBoost(communityId, boosted)}
             blockedUserIds={blockedUserIds}
@@ -2323,6 +2871,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             currentAvatar={profileAppearance.avatar}
             syncError={communitySyncError}
             nitroPlan={nitroPlan}
+            onBoostStatusChange={(status) => {
+              setCommunityBoostStatuses((current) => ({ ...current, [activeCommunity.id]: status }))
+              setBoostedServerIds((current) => status.boostCount > 0
+                ? [...new Set([...current, activeCommunity.id])]
+                : current.filter((id) => id !== activeCommunity.id))
+            }}
             showStaffButton={hasStaffAccess}
             onMembersChange={(change) => setServerMembersResult((current) => current?.communityId === activeCommunity.id
               ? { ...current, members: change(current.members) }
@@ -2337,6 +2891,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             <VoiceRoomView
               key={activeChannel.id}
               channel={activeChannel}
+              communityId={activeCommunity.id}
               profileName={profile.name}
               participantAvatars={voiceAvatars}
               availableSounds={activeCommunity.soundboard}
@@ -2394,6 +2949,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                           frame={memberProfile?.avatarFrame ?? (isSelf ? profileAppearance.avatarFrame : 'none')}
                           effect={memberProfile?.avatarEffect ?? (isSelf ? profileAppearance.avatarEffect : 'none')}
                           effectColor={memberProfile?.effectColor ?? (isSelf ? profileAppearance.effectColor : '#8e7bff')}
+                          avatarScale={memberProfile?.avatarScale ?? (isSelf ? profileAppearance.avatarScale : 1)}
+                          avatarPositionX={memberProfile?.avatarPositionX ?? (isSelf ? profileAppearance.avatarPositionX : 50)}
+                          avatarPositionY={memberProfile?.avatarPositionY ?? (isSelf ? profileAppearance.avatarPositionY : 50)}
                           fallback={author.slice(0, 2).toUpperCase()}
                           className="avatar message-avatar"
                           backgroundColor={activeCommunity.color}
@@ -2402,7 +2960,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                         />
                         <div className="message-body">
                           <div className="message-meta">
-                            <strong style={nicknameTextStyle(memberProfile?.nameStyle ?? 'normal', memberProfile?.nameColor)}>{author}</strong>
+                            <strong style={nicknameTextStyle(
+                              memberProfile?.nameStyle ?? 'normal',
+                              memberProfile?.nameColor,
+                              memberProfile?.nameSize,
+                              memberProfile?.nameWeight,
+                              memberProfile?.nameEffect,
+                              memberProfile?.nameGradientEnd,
+                            )}>{author}</strong>
                             <time>{messageTime(message.createdAt)}</time>
                           </div>
                           {message.text && <p>{message.text}</p>}
@@ -2573,6 +3138,90 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 </form>
               )}
             </div>
+          ) : dialog === 'invite' ? (
+            <section className="create-dialog community-invite-dialog" aria-labelledby="community-invite-title">
+              <button type="button" className="dialog-close" aria-label="Fermer" onClick={() => setDialog(null)}><X size={17} /></button>
+              <header className="community-invite-heading">
+                <h2 id="community-invite-title">Inviter des amis sur {activeCommunity?.name ?? 'ce serveur'}</h2>
+                <p>Les personnes invitées pourront rejoindre ce serveur.</p>
+              </header>
+              <label className="community-invite-search">
+                <Search size={16} aria-hidden="true" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={inviteFriendSearch}
+                  onChange={(event) => setInviteFriendSearch(event.target.value)}
+                  placeholder="Rechercher des amis"
+                  aria-label="Rechercher des amis"
+                />
+              </label>
+              <p className="community-invite-permission-note">
+                <Shield size={13} aria-hidden="true" />
+                L’accès aux salons dépend des rôles et permissions du serveur.
+              </p>
+              <div className="community-invite-friends" aria-label="Liste des amis">
+                {inviteVisibleFriends.length ? inviteVisibleFriends.map((friend) => {
+                  const friendProfile = friendProfiles[friend.id]
+                  const isBlocked = blockedUserIds.includes(friend.id)
+                  const hasBeenInvited = communityInviteSentIds.includes(friend.id)
+                  const isSendingInvite = communityInvitePendingId === friend.id
+                  return (
+                    <div className="community-invite-friend" key={friend.id}>
+                      <ProfileAvatar
+                        image={friendProfile?.avatar ?? ''}
+                        overlay={friendProfile?.avatarOverlay ?? ''}
+                        frame={friendProfile?.avatarFrame ?? 'none'}
+                        effect={friendProfile?.avatarEffect ?? 'none'}
+                        effectColor={friendProfile?.effectColor ?? '#8e7bff'}
+                        avatarScale={friendProfile?.avatarScale ?? 1}
+                        avatarPositionX={friendProfile?.avatarPositionX ?? 50}
+                        avatarPositionY={friendProfile?.avatarPositionY ?? 50}
+                        fallback={friend.name.slice(0, 2).toUpperCase()}
+                        className="community-invite-avatar"
+                        backgroundColor={friend.color}
+                      />
+                      <span className="community-invite-identity">
+                        <strong>{friend.name}</strong>
+                        <small>@{friend.handle}</small>
+                      </span>
+                      <button
+                        type="button"
+                        className="community-invite-send"
+                        disabled={!communityInviteLink || communityInviteLoading || Boolean(communityInvitePendingId) || hasBeenInvited || isBlocked}
+                        onClick={() => void sendCommunityInviteToFriend(friend)}
+                      >
+                        {isBlocked ? 'Bloqué' : hasBeenInvited ? 'Envoyée' : isSendingInvite ? 'Envoi…' : 'Inviter'}
+                      </button>
+                    </div>
+                  )
+                }) : (
+                  <p className="community-invite-empty">
+                    {displayFriends.length ? 'Aucun ami ne correspond à cette recherche.' : 'Ajoute des amis pour les inviter sur ce serveur.'}
+                  </p>
+                )}
+              </div>
+              {communityInviteNotice && (
+                <p className={`community-invite-notice ${communityInviteNoticeType}`} role={communityInviteNoticeType === 'error' ? 'alert' : 'status'}>
+                  {communityInviteNotice}
+                </p>
+              )}
+              <footer className="community-invite-link-section">
+                <h3>Ou envoyer un lien d’invitation à un ami</h3>
+                <div className="community-invite-link-row">
+                  <input
+                    readOnly
+                    value={communityInviteLink}
+                    placeholder={communityInviteLoading ? 'Création du lien…' : 'Lien indisponible'}
+                    aria-label="Lien d’invitation du serveur"
+                  />
+                  <button type="button" disabled={!communityInviteLink || communityInviteLoading} onClick={() => void copyCommunityInviteLink()}>
+                    <Copy size={14} /> Copier
+                  </button>
+                </div>
+                <p>Ce lien d’invitation expire après 7 jours.</p>
+              </footer>
+            </section>
           ) : dialog === 'friend' ? (
             <form className="create-dialog friend-dialog" onSubmit={(event) => { event.preventDefault(); void searchForFriend() }}>
               <button type="button" className="dialog-close" aria-label="Fermer" onClick={() => setDialog(null)}><X size={17} /></button>
@@ -2698,6 +3347,9 @@ function FriendsView({
                     frame={friendProfiles[friend.id]?.avatarFrame ?? 'none'}
                     effect={friendProfiles[friend.id]?.avatarEffect ?? 'none'}
                     effectColor={friendProfiles[friend.id]?.effectColor ?? '#8e7bff'}
+                    avatarScale={friendProfiles[friend.id]?.avatarScale ?? 1}
+                    avatarPositionX={friendProfiles[friend.id]?.avatarPositionX ?? 50}
+                    avatarPositionY={friendProfiles[friend.id]?.avatarPositionY ?? 50}
                     fallback={friend.name.slice(0, 2).toUpperCase()}
                     className="friend-card-avatar"
                     backgroundColor={friend.color}
@@ -2705,7 +3357,7 @@ function FriendsView({
                     label={`Voir le profil de ${friend.name}`}
                   />
                   <div className="friend-card-identity">
-                    <strong style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor)}>{friend.name}</strong>
+                    <strong style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor, friendProfiles[friend.id]?.nameSize, friendProfiles[friend.id]?.nameWeight, friendProfiles[friend.id]?.nameEffect, friendProfiles[friend.id]?.nameGradientEnd)}>{friend.name}</strong>
                     <small>@{friend.handle}</small>
                   </div>
                   <button className="accept-friend-button" onClick={() => onMessage(friend)}><MessageCircle size={13} /> Message</button>
@@ -2912,12 +3564,15 @@ function DirectMessageView({
                 frame={friendAppearance?.avatarFrame ?? 'none'}
                 effect={friendAppearance?.avatarEffect ?? 'none'}
                 effectColor={friendAppearance?.effectColor ?? '#8e7bff'}
+                avatarScale={friendAppearance?.avatarScale ?? 1}
+                avatarPositionX={friendAppearance?.avatarPositionX ?? 50}
+                avatarPositionY={friendAppearance?.avatarPositionY ?? 50}
                 fallback={friendName.slice(0, 2).toUpperCase()}
                 className="dm-avatar-content"
                 backgroundColor={friend.color}
               />
             </button>
-            <h1>{friendName}</h1>
+            <h1 style={nicknameTextStyle(friendAppearance?.nameStyle ?? 'normal', friendAppearance?.nameColor, friendAppearance?.nameSize, friendAppearance?.nameWeight, friendAppearance?.nameEffect, friendAppearance?.nameGradientEnd)}>{friendName}</h1>
             <small>@{friendHandle}</small>
             <p>C’est le début de votre conversation privée.</p>
           </div>
@@ -2939,6 +3594,9 @@ function DirectMessageView({
                     frame={friendAppearance?.avatarFrame ?? 'none'}
                     effect={friendAppearance?.avatarEffect ?? 'none'}
                     effectColor={friendAppearance?.effectColor ?? '#8e7bff'}
+                    avatarScale={friendAppearance?.avatarScale ?? 1}
+                    avatarPositionX={friendAppearance?.avatarPositionX ?? 50}
+                    avatarPositionY={friendAppearance?.avatarPositionY ?? 50}
                     fallback={friendName.slice(0, 2).toUpperCase()}
                     className="dm-avatar-content"
                     backgroundColor={friend.color}
@@ -2951,6 +3609,9 @@ function DirectMessageView({
                   frame={currentAppearance.avatarFrame}
                   effect={currentAppearance.avatarEffect}
                   effectColor={currentAppearance.effectColor}
+                  avatarScale={currentAppearance.avatarScale}
+                  avatarPositionX={currentAppearance.avatarPositionX}
+                  avatarPositionY={currentAppearance.avatarPositionY}
                   fallback={message.author.slice(0, 2).toUpperCase()}
                   className="avatar message-avatar"
                   backgroundColor="#7967c8"
@@ -2961,6 +3622,10 @@ function DirectMessageView({
                   <strong style={nicknameTextStyle(
                     isFriendMessage ? friendAppearance?.nameStyle ?? 'normal' : currentAppearance.nameStyle,
                     isFriendMessage ? friendAppearance?.nameColor : currentAppearance.nameColor,
+                    isFriendMessage ? friendAppearance?.nameSize : currentAppearance.nameSize,
+                    isFriendMessage ? friendAppearance?.nameWeight : currentAppearance.nameWeight,
+                    isFriendMessage ? friendAppearance?.nameEffect : currentAppearance.nameEffect,
+                    isFriendMessage ? friendAppearance?.nameGradientEnd : currentAppearance.nameGradientEnd,
                   )}>
                     {isFriendMessage ? friendName : message.author}
                   </strong>
@@ -3012,7 +3677,9 @@ function DirectMessageView({
         }}>
           <article
             className="dm-profile-card"
-            style={{ backgroundColor: friendAppearance?.themeColor ?? '#24252c', color: friendAppearance?.textColor ?? '#f0f1f5' }}
+            style={friendAppearance
+              ? { ...profileCardStyle(friendAppearance), color: friendAppearance.textColor }
+              : { backgroundColor: '#24252c', color: '#f0f1f5' }}
             role="dialog"
             aria-modal="true"
             aria-label={`Profil de ${friendName}`}
@@ -3020,31 +3687,35 @@ function DirectMessageView({
             <button type="button" className="dm-profile-close" onClick={onCloseProfile} aria-label="Fermer le profil">
               <X size={16} />
             </button>
-            <div
-              className="dm-profile-banner"
-              style={profile?.banner
-                ? { backgroundImage: `url("${profile.banner}")` }
-                : { backgroundColor: profile?.bannerColor ?? '#34314e' }}
-            />
+            <div className="dm-profile-banner" style={profileBannerStyle(
+              profile?.banner ?? '',
+              profile?.bannerColor ?? '#34314e',
+              friendAppearance?.bannerScale ?? 1,
+              friendAppearance?.bannerPositionX ?? 50,
+              friendAppearance?.bannerPositionY ?? 50,
+            )} />
             <ProfileAvatar
               image={friendAvatar}
               overlay={friendAppearance?.avatarOverlay ?? ''}
               frame={friendAppearance?.avatarFrame ?? 'none'}
               effect={friendAppearance?.avatarEffect ?? 'none'}
               effectColor={friendAppearance?.effectColor ?? '#8e7bff'}
+              avatarScale={friendAppearance?.avatarScale ?? 1}
+              avatarPositionX={friendAppearance?.avatarPositionX ?? 50}
+              avatarPositionY={friendAppearance?.avatarPositionY ?? 50}
               fallback={friendName.slice(0, 2).toUpperCase()}
               className="dm-profile-avatar"
               backgroundColor={friend.color}
               borderColor={friendAppearance?.themeColor ?? '#24252c'}
             />
             <div className="dm-profile-details">
-              <h2 style={nicknameTextStyle(friendAppearance?.nameStyle ?? 'normal', friendAppearance?.nameColor)}>{friendName}</h2>
+              <h2 style={nicknameTextStyle(friendAppearance?.nameStyle ?? 'normal', friendAppearance?.nameColor, friendAppearance?.nameSize, friendAppearance?.nameWeight, friendAppearance?.nameEffect, friendAppearance?.nameGradientEnd)}>{friendName}</h2>
               <span>@{friendHandle}</span>
               <p style={{ color: friendAppearance?.textColor }}>{profile?.about || 'Cet utilisateur n’a pas encore ajouté de bio.'}</p>
               <div><small>Identifiant public</small><code>{profile?.publicId || 'Indisponible'}</code></div>
               <section className="dm-profile-badges" aria-label="Badges du profil">
                 <small>Badges</small>
-                <div className="profile-badge-row">
+                <div className={`profile-badge-row profile-badge-style-${friendAppearance?.badgeStyle ?? 'subtle'}`}>
                   {badges.length
                     ? badges.map((badgeId) => {
                       const badge = badgeCatalog.find((item) => item.id === badgeId)
@@ -3282,12 +3953,7 @@ const serverSettingsGroups: { label: string; sections: { id: ServerSettingsSecti
   { label: 'Modération', sections: [{ id: 'audit', label: 'Journal du serveur' }, { id: 'bans', label: 'Bannissements' }] },
 ]
 
-const builtInCommunitySounds = [
-  { id: 'ping', label: 'Ping' },
-  { id: 'boop', label: 'Boop' },
-  { id: 'alert', label: 'Alerte' },
-  { id: 'win', label: 'Victoire' },
-]
+const builtInCommunitySounds = COMMUNITY_SOUND_CATALOG
 
 function ServerSettingsView({
   community,
@@ -3296,6 +3962,7 @@ function ServerSettingsView({
   currentAvatar,
   syncError,
   nitroPlan,
+  onBoostStatusChange,
   showStaffButton,
   onMembersChange,
   onOpenStaff,
@@ -3309,6 +3976,7 @@ function ServerSettingsView({
   currentAvatar: string
   syncError: string
   nitroPlan: NitroPlan | null
+  onBoostStatusChange: (status: CommunityBoostStatus) => void
   showStaffButton: boolean
   onMembersChange: (update: (members: CommunityMember[]) => CommunityMember[]) => void
   onOpenStaff: () => void
@@ -3321,12 +3989,22 @@ function ServerSettingsView({
   const [roleName, setRoleName] = useState('')
   const [roleColor, setRoleColor] = useState('#9b86ff')
   const [roleIcon, setRoleIcon] = useState('')
+  const [roleSearch, setRoleSearch] = useState('')
+  const [roleMemberSearch, setRoleMemberSearch] = useState('')
+  const [roleEditorTab, setRoleEditorTab] = useState<'permissions' | 'members'>('permissions')
+  const [draggedRoleId, setDraggedRoleId] = useState('')
   const [members, setMembers] = useState<CommunityMember[]>([])
   const [invites, setInvites] = useState<CommunityInvite[]>([])
   const [bans, setBans] = useState<CommunityBan[]>([])
   const [auditLogs, setAuditLogs] = useState<CommunityAuditLog[]>([])
-  const [boosted, setBoosted] = useState(false)
-  const [boostCount, setBoostCount] = useState(0)
+  const [boostStatus, setBoostStatus] = useState<CommunityBoostStatus>({
+    boosted: false,
+    boostCount: 0,
+    count: 0,
+    available: 0,
+    spent: 0,
+    total: 0,
+  })
   const [dataLoading, setDataLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState(false)
   const [settingsError, setSettingsError] = useState(syncError)
@@ -3344,6 +4022,31 @@ function ServerSettingsView({
     .flatMap((role) => role.permissions))
   const canManageServer = isOwner || currentPermissions.has('manageServer')
   const canManageRoles = isOwner || currentPermissions.has('manageRoles')
+  const highestCurrentRoleIndex = community.roles.findIndex((role) => currentRoleIds.has(role.id))
+  const canManageRoleAt = (role: Role) => {
+    const roleIndex = community.roles.findIndex((item) => item.id === role.id)
+    return isOwner || (canManageRoles && roleIndex > highestCurrentRoleIndex)
+  }
+  const canCreateRoles = isOwner || canManageRoles
+  const canCreateChannels = isOwner || currentPermissions.has('createChannels')
+  const selectedRoleIndex = community.roles.findIndex((role) => role.id === selectedRoleId)
+  const canManageSelectedRole = selectedRole ? canManageRoleAt(selectedRole) : false
+  const canAssignSelectedRole = Boolean(selectedRole && selectedRole.name !== '@everyone'
+    && (isOwner || (canManageRoles && selectedRoleIndex > highestCurrentRoleIndex)))
+  const visibleRoles = community.roles.filter((role) => (
+    `${role.name} ${role.id}`.toLocaleLowerCase().includes(roleSearch.trim().toLocaleLowerCase())
+  ))
+  const visibleRoleMembers = members.filter((member) => (
+    `${member.displayName} ${member.username}`.toLocaleLowerCase().includes(roleMemberSearch.trim().toLocaleLowerCase())
+  ))
+  const selectedRoleMemberCount = selectedRole
+    ? members.filter((member) => member.roleIds.includes(selectedRole.id)).length
+    : 0
+  const earnedBoostLevel = getCommunityBoostLevel(boostStatus.count)
+  const activeBoostLevel = Math.min(community.activeBoostLevel ?? 0, earnedBoostLevel)
+  const communityBoostLimits = getCommunityBoostLimits(activeBoostLevel)
+  const configuredCommunitySounds = community.soundboard
+    ?? builtInCommunitySounds.slice(0, 4).map((sound) => sound.id)
 
   useEffect(() => {
     let active = true
@@ -3355,8 +4058,7 @@ function ServerSettingsView({
         ])
         if (!active) return
         setMembers(loadedMembers)
-        setBoosted(boostStatus.boosted)
-        setBoostCount(boostStatus.count)
+        setBoostStatus(boostStatus)
         const viewer = loadedMembers.find((member) => member.uid === currentUid)
         const viewerRoles = new Set(viewer?.roleIds ?? [])
         const viewerPermissions = new Set(community.roles
@@ -3404,28 +4106,77 @@ function ServerSettingsView({
 
   const addRole = () => {
     const name = roleName.trim()
-    if (!name || !canManageServer) return
+    if (!name || name === '@everyone' || !canCreateRoles) return
+    const everyoneIndex = community.roles.findIndex((role) => role.name === '@everyone')
+    const insertionIndex = isOwner
+      ? (everyoneIndex === -1 ? community.roles.length : everyoneIndex)
+      : Math.max(0, highestCurrentRoleIndex + 1)
+    const permissions: Permission[] = isOwner || currentPermissions.has('viewChannels') ? ['viewChannels'] : []
     const role: Role = {
       id: crypto.randomUUID(),
       name,
       color: hasPremiumRoles ? roleColor : '#9b86ff',
       ...(hasPremiumRoles && roleIcon.trim() ? { icon: roleIcon.trim() } : {}),
-      permissions: ['viewChannels'],
+      permissions,
     }
-    update({ roles: [...community.roles, role] })
+    const roles = [...community.roles]
+    roles.splice(insertionIndex, 0, role)
+    update({ roles })
     setSelectedRoleId(role.id)
     setRoleName('')
   }
 
   const updateSelectedRole = (updated: Role) => {
-    if (canManageServer) update({ roles: community.roles.map((role) => role.id === updated.id ? updated : role) })
+    if (canManageRoleAt(updated)) update({ roles: community.roles.map((role) => role.id === updated.id ? updated : role) })
   }
 
   const removeRole = (roleId: string) => {
-    if (!canManageServer) return
+    const role = community.roles.find((item) => item.id === roleId)
+    if (!role || role.name === '@everyone' || !canManageRoleAt(role)) return
+    if (!window.confirm(`Supprimer le rôle « ${role.name} » ?`)) return
     const remaining = community.roles.filter((role) => role.id !== roleId)
     update({ roles: remaining })
     setSelectedRoleId(remaining[0]?.id ?? '')
+    setRoleEditorTab('permissions')
+  }
+
+  const moveRole = (roleId: string, targetRoleId: string) => {
+    const from = community.roles.findIndex((role) => role.id === roleId)
+    const target = community.roles.findIndex((role) => role.id === targetRoleId)
+    const movingRole = community.roles[from]
+    const targetRole = community.roles[target]
+    if (from < 0 || target < 0 || !movingRole || !targetRole
+      || movingRole.name === '@everyone'
+      || targetRole.name === '@everyone'
+      || !canManageRoleAt(movingRole)
+      || (!isOwner && target <= highestCurrentRoleIndex)) return
+    const roles = [...community.roles]
+    roles.splice(from, 1)
+    roles.splice(target, 0, movingRole)
+    update({ roles })
+  }
+
+  const toggleMemberRole = (member: CommunityMember, assigned: boolean) => {
+    if (!selectedRole || !canAssignSelectedRole || member.uid === community.ownerUid) return
+    const roleIds = assigned
+      ? [...member.roleIds, selectedRole.id]
+      : member.roleIds.filter((id) => id !== selectedRole.id)
+    void runAction(async () => {
+      await updateFirebaseCommunityMemberRoles(community.id, member.uid, roleIds)
+      updateMemberList((current) => current.map((item) => item.uid === member.uid ? { ...item, roleIds } : item))
+    })
+  }
+
+  const canGrantPermission = (permission: Permission) => isOwner || currentPermissions.has(permission)
+  const updateRolePermissions = (keys: readonly Permission[], enabled: boolean) => {
+    if (!selectedRole || !canManageSelectedRole) return
+    const permissions = new Set(selectedRole.permissions)
+    if (enabled) {
+      keys.filter(canGrantPermission).forEach((permission) => permissions.add(permission))
+    } else {
+      keys.forEach((permission) => permissions.delete(permission))
+    }
+    updateSelectedRole({ ...selectedRole, permissions: [...permissions] })
   }
 
   const createInvite = () => runAction(async () => {
@@ -3433,11 +4184,28 @@ function ServerSettingsView({
     setInvites((current) => [invite, ...current])
   })
 
-  const toggleBoost = () => runAction(async () => {
-    const status = await setFirebaseCommunityBoost(community.id, !boosted)
-    setBoosted(status.boosted)
-    setBoostCount(status.count)
+  const changeBoostAllocation = (boosted: boolean) => runAction(async () => {
+    const status = await setFirebaseCommunityBoost(community.id, boosted)
+    setBoostStatus(status)
+    onBoostStatusChange(status)
   })
+
+  const changeCommunityImage = (kind: 'icon' | 'serverBanner', file: File | undefined) => {
+    if (!file) return
+    void runAction(async () => {
+      const source = await readImageFile(file)
+      const isBanner = kind === 'serverBanner'
+      const image = await optimizeImage(
+        source,
+        isBanner ? 1600 : 256,
+        isBanner ? 60_000 : 25_000,
+        isBanner
+          ? 'Cette bannière reste trop volumineuse après optimisation.'
+          : 'Cette icône reste trop volumineuse après optimisation.',
+      )
+      update(isBanner ? { serverBanner: image } : { icon: image })
+    })
+  }
 
   const pageTitle = serverSettingsGroups.flatMap((group) => group.sections)
     .find((section) => section.id === selectedSection)?.label ?? community.name
@@ -3485,8 +4253,8 @@ function ServerSettingsView({
               <div className="server-settings-card-heading"><div><h2>Général</h2><p>Informations partagées et salons de ce serveur.</p></div><b>{community.channels.length} salons · {members.length} membres</b></div>
               <label className="server-name-field"><span>Nom du serveur</span><input disabled={!canManageServer} value={community.name} maxLength={50} onChange={(event) => update({ name: event.target.value })} /></label>
               <div className="server-channel-actions">
-                <button disabled={!canManageServer} onClick={() => onCreateChannel('text')}><Hash size={15} /> Ajouter un salon textuel</button>
-                <button disabled={!canManageServer} onClick={() => onCreateChannel('voice')}><Volume2 size={15} /> Ajouter un salon vocal</button>
+                <button disabled={!canCreateChannels} onClick={() => onCreateChannel('text')}><Hash size={15} /> Ajouter un salon textuel</button>
+                <button disabled={!canCreateChannels} onClick={() => onCreateChannel('voice')}><Volume2 size={15} /> Ajouter un salon vocal</button>
               </div>
             </section>
           )}
@@ -3494,6 +4262,39 @@ function ServerSettingsView({
           {selectedSection === 'profile' && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Profil de la communauté</h2><p>Définis le texte et le tag qui identifient le serveur dans NovaCord.</p></div></div>
+              <div className="community-profile-images">
+                <article>
+                  <div className="community-image-preview community-icon-preview" style={{ backgroundColor: community.color }}>
+                    {community.icon ? <img src={community.icon} alt="" /> : community.name.slice(0, 2).toUpperCase()}
+                  </div>
+                  <div><strong>Icône du serveur</strong><small>Disponible pour tous les serveurs, sans boost.</small></div>
+                  <label className="server-settings-action">Choisir une image
+                    <input type="file" accept="image/*" disabled={!canManageServer || actionLoading} onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.target.value = ''
+                      changeCommunityImage('icon', file)
+                    }} />
+                  </label>
+                  {community.icon && <button className="server-image-remove" disabled={!canManageServer || actionLoading} onClick={() => update({ icon: undefined })}>Supprimer</button>}
+                </article>
+                <article>
+                  {community.serverBanner
+                    ? <div className="community-image-preview community-banner-preview"><img src={community.serverBanner} alt="" /></div>
+                    : <div className="community-image-preview community-banner-preview community-banner-placeholder"><span>Bannière</span></div>}
+                  <div>
+                    <strong>Bannière du serveur</strong>
+                    <small>{activeBoostLevel >= 3 ? 'Débloquée au niveau 3.' : 'Débloquée au niveau 3, à partir de 14 boosts.'}</small>
+                  </div>
+                  <label className="server-settings-action">Choisir une image
+                    <input type="file" accept="image/*" disabled={!canManageServer || actionLoading || activeBoostLevel < 3} onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.target.value = ''
+                      changeCommunityImage('serverBanner', file)
+                    }} />
+                  </label>
+                  {community.serverBanner && <button className="server-image-remove" disabled={!canManageServer || actionLoading} onClick={() => update({ serverBanner: undefined })}>Supprimer</button>}
+                </article>
+              </div>
               <label className="server-settings-field"><span>Description</span><textarea disabled={!canManageServer} maxLength={300} value={community.description ?? ''} onChange={(event) => update({ description: event.target.value })} /></label>
               <label className="server-settings-field"><span>Tag (4 caractères maximum)</span><input disabled={!canManageServer} maxLength={4} value={community.tag ?? ''} onChange={(event) => update({ tag: event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} /></label>
               <p className="server-settings-note">Le tag est enregistré avec le serveur; chaque membre choisit séparément de l’afficher sur son profil.</p>
@@ -3502,23 +4303,51 @@ function ServerSettingsView({
 
           {selectedSection === 'boosts' && (
             <section className="server-settings-card">
-              <div className="server-settings-card-heading"><div><h2>Avantages de la communauté</h2><p>Les boosts sont partagés et liés à un abonnement Nitro vérifié par le backend.</p></div><b>{boostCount} boost{boostCount === 1 ? '' : 's'}</b></div>
-              <div className="server-boost-levels">
-                {[2, 7, 14].map((threshold, index) => <div key={threshold} className={boostCount >= threshold ? 'active' : ''}><strong>Niveau {index + 1}</strong><span>{threshold} boosts requis</span></div>)}
+              <div className="server-settings-card-heading"><div><h2>Avantages de la communauté</h2><p>Les unités Nitro peuvent être réparties entre plusieurs serveurs et cumulées ici.</p></div><b>{boostStatus.count} boost{boostStatus.count === 1 ? '' : 's'}</b></div>
+              <div className="server-boost-objective">
+                <div><strong>Progression du serveur</strong><span>{boostStatus.count} / {COMMUNITY_BOOST_GOAL} boosts</span></div>
+                <div className="server-boost-progress" role="progressbar" aria-label="Progression des boosts du serveur" aria-valuemin={0} aria-valuemax={COMMUNITY_BOOST_GOAL} aria-valuenow={Math.min(boostStatus.count, COMMUNITY_BOOST_GOAL)}>
+                  <span style={{ width: `${Math.min(100, boostStatus.count / COMMUNITY_BOOST_GOAL * 100)}%` }} />
+                </div>
               </div>
-              <button className="server-settings-action" disabled={actionLoading || (!nitroPlan && !boosted)} onClick={() => void toggleBoost()}>
-                {boosted ? 'Retirer mon boost' : nitroPlan ? 'Booster ce serveur' : 'Nitro requis pour booster'}
-              </button>
+              <div className="server-boost-inventory" aria-label="Répartition des boosts Nitro">
+                <div><strong>{boostStatus.available}</strong><span>Disponible{boostStatus.available === 1 ? '' : 's'}</span></div>
+                <div><strong>{boostStatus.spent}</strong><span>Attribué{boostStatus.spent === 1 ? '' : 's'}</span></div>
+                <div><strong>{boostStatus.total}</strong><span>Total Nitro</span></div>
+              </div>
+              <div className="server-boost-levels">
+                {COMMUNITY_BOOST_TIERS.map((tier) => {
+                  const unlocked = boostStatus.count >= tier.requiredBoosts
+                  const activated = unlocked && activeBoostLevel >= tier.level
+                  return (
+                    <article key={tier.level} className={activated ? 'active' : ''}>
+                      <strong>Niveau {tier.level}</strong>
+                      <span>{tier.requiredBoosts} boosts requis</span>
+                      <ul>{tier.perks.map((perk) => <li key={perk}>{perk}</li>)}</ul>
+                      {canManageServer
+                        ? <button disabled={actionLoading || !unlocked || activated} onClick={() => update({ activeBoostLevel: tier.level })}>
+                          {activated ? 'Activé' : unlocked ? 'Activer' : `${tier.requiredBoosts - boostStatus.count} boost${tier.requiredBoosts - boostStatus.count === 1 ? '' : 's'} manquant${tier.requiredBoosts - boostStatus.count === 1 ? '' : 's'}`}
+                        </button>
+                        : <span>{activated ? 'Activé' : unlocked ? 'À activer par un administrateur' : 'Verrouillé'}</span>}
+                    </article>
+                  )
+                })}
+              </div>
+              <div className="server-boost-actions">
+                <button className="server-settings-action" disabled={actionLoading || boostStatus.available === 0} onClick={() => void changeBoostAllocation(true)}>Ajouter un boost</button>
+                <button className="server-settings-action" disabled={actionLoading || boostStatus.boostCount === 0} onClick={() => void changeBoostAllocation(false)}>Retirer un boost</button>
+              </div>
+              <p className="server-settings-note">Kaitoune fournit 1 boost, Deluxe 2 et Perqui 3. Tes boosts actifs sont contrôlés par le Worker.</p>
             </section>
           )}
 
           {selectedSection === 'emojis' && (
             <section className="server-settings-card">
-              <div className="server-settings-card-heading"><div><h2>Émojis personnalisés</h2><p>Les émojis texte sont partagés avec les membres. Les fichiers d’image ne sont pas activés.</p></div><b>{community.emojis?.length ?? 0} / 50</b></div>
+              <div className="server-settings-card-heading"><div><h2>Émojis personnalisés</h2><p>Les émojis texte sont partagés avec les membres. Les fichiers d’image ne sont pas activés.</p></div><b>{community.emojis?.length ?? 0} / {communityBoostLimits.emojiLimit}</b></div>
               {canManageServer && <form className="server-settings-inline-form" onSubmit={(event) => {
                 event.preventDefault()
                 const name = emojiName.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_')
-                if (!name || !emojiValue.trim() || (community.emojis?.length ?? 0) >= 50) return
+                if (!name || !emojiValue.trim() || (community.emojis?.length ?? 0) >= communityBoostLimits.emojiLimit) return
                 update({ emojis: [...(community.emojis ?? []), { id: crypto.randomUUID(), name, value: emojiValue.trim().slice(0, 8) }] })
                 setEmojiName('')
                 setEmojiValue('')
@@ -3535,13 +4364,13 @@ function ServerSettingsView({
 
           {selectedSection === 'stickers' && (
             <section className="server-settings-card">
-              <div className="server-settings-card-heading"><div><h2>Autocollants</h2><p>Ajoute des images publiques sécurisées en HTTPS; les fichiers importés ne sont pas stockés.</p></div><b>{community.stickers?.length ?? 0} / 30</b></div>
+              <div className="server-settings-card-heading"><div><h2>Autocollants</h2><p>Ajoute des images publiques sécurisées en HTTPS; les fichiers importés ne sont pas stockés.</p></div><b>{community.stickers?.length ?? 0} / {communityBoostLimits.stickerLimit}</b></div>
               {canManageServer && <form className="server-settings-inline-form" onSubmit={(event) => {
                 event.preventDefault()
                 const name = stickerName.trim()
                 let urlIsSecure = false
                 try { urlIsSecure = new URL(stickerUrl).protocol === 'https:' } catch { urlIsSecure = false }
-                if (!name || !urlIsSecure || (community.stickers?.length ?? 0) >= 30) return
+                if (!name || !urlIsSecure || (community.stickers?.length ?? 0) >= communityBoostLimits.stickerLimit) return
                 update({ stickers: [...(community.stickers ?? []), { id: crypto.randomUUID(), name: name.slice(0, 32), url: stickerUrl }] })
                 setStickerName('')
                 setStickerUrl('')
@@ -3558,12 +4387,12 @@ function ServerSettingsView({
 
           {selectedSection === 'soundboard' && (
             <section className="server-settings-card">
-              <div className="server-settings-card-heading"><div><h2>Soundboard du serveur</h2><p>Choisis les sons intégrés que les membres peuvent diffuser dans un salon vocal.</p></div></div>
+              <div className="server-settings-card-heading"><div><h2>Soundboard du serveur</h2><p>Choisis les sons intégrés que les membres peuvent diffuser dans un salon vocal.</p></div><b>{configuredCommunitySounds.length} / {communityBoostLimits.soundboardSlots}</b></div>
               {builtInCommunitySounds.map((sound) => {
-                const enabled = (community.soundboard ?? builtInCommunitySounds.map((item) => item.id)).includes(sound.id)
-                return <label className="permission-option" key={sound.id}><span><b>{sound.label}</b><small>Son intégré NovaCord</small></span><input type="checkbox" disabled={!canManageServer} checked={enabled} onChange={() => update({ soundboard: enabled
-                  ? (community.soundboard ?? builtInCommunitySounds.map((item) => item.id)).filter((id) => id !== sound.id)
-                  : [...(community.soundboard ?? builtInCommunitySounds.map((item) => item.id)), sound.id] })} /></label>
+                const enabled = configuredCommunitySounds.includes(sound.id)
+                return <label className="permission-option" key={sound.id}><span><b>{sound.label}</b><small>Son intégré NovaCord</small></span><input type="checkbox" disabled={!canManageServer || (!enabled && configuredCommunitySounds.length >= communityBoostLimits.soundboardSlots)} checked={enabled} onChange={() => update({ soundboard: enabled
+                  ? configuredCommunitySounds.filter((id) => id !== sound.id)
+                  : [...configuredCommunitySounds, sound.id] })} /></label>
               })}
               <p className="server-settings-note">Les clips ajoutés localement dans un appel ne sont pas partagés entre les membres.</p>
             </section>
@@ -3571,45 +4400,139 @@ function ServerSettingsView({
 
           {selectedSection === 'roles' && (
             <section className="server-settings-card roles-card">
-              <div className="server-settings-card-heading"><div><h2>Rôles et permissions</h2><p>Les permissions sont vérifiées par le backend pour les actions serveur.</p></div><b>{community.roles.length} rôles</b></div>
+              <div className="roles-page-heading">
+                <div><h2>Rôles</h2><p>Organisez les rôles, leurs permissions et leurs membres.</p></div>
+                <span>{community.roles.length} rôle{community.roles.length === 1 ? '' : 's'} · {members.length} membres</span>
+              </div>
               <div className="roles-editor">
-                <div className="roles-list">
-                  {community.roles.map((role) => (
-                    <button key={role.id} className={selectedRoleId === role.id ? 'selected' : ''} aria-pressed={selectedRoleId === role.id} onClick={() => setSelectedRoleId(role.id)}>
-                      {hasPremiumRoles && role.icon ? <em>{role.icon}</em> : <i style={{ backgroundColor: hasPremiumRoles ? role.color : '#9b86ff' }} />}
-                      {role.name}<span>{role.permissions.length}</span>
-                    </button>
-                  ))}
-                  {canManageServer && <form onSubmit={(event) => { event.preventDefault(); addRole() }}>
+                <aside className="roles-list">
+                  <div className="roles-list-heading"><h3>Liste des rôles</h3><span>{community.roles.length}</span></div>
+                  <p className="role-order-hint">Le haut de la liste est prioritaire. @everyone reste au bas de la hiérarchie.</p>
+                  <label className="roles-search"><Search size={15} /><input value={roleSearch} onChange={(event) => setRoleSearch(event.target.value)} placeholder="Rechercher un rôle…" aria-label="Rechercher un rôle" /></label>
+                  <div className="roles-list-items">
+                    {visibleRoles.map((role) => {
+                      const index = community.roles.findIndex((item) => item.id === role.id)
+                      const previousRole = community.roles[index - 1]
+                      const nextRole = community.roles[index + 1]
+                      const memberCount = members.filter((member) => member.roleIds.includes(role.id)).length
+                      const canMove = canManageRoleAt(role) && role.name !== '@everyone'
+                      return (
+                        <div
+                          key={role.id}
+                          className={`role-list-item${selectedRoleId === role.id ? ' selected' : ''}${draggedRoleId === role.id ? ' dragging' : ''}`}
+                          draggable={canMove}
+                          onDragStart={() => setDraggedRoleId(role.id)}
+                          onDragOver={(event) => event.preventDefault()}
+                          onDrop={(event) => {
+                            event.preventDefault()
+                            if (draggedRoleId) moveRole(draggedRoleId, role.id)
+                            setDraggedRoleId('')
+                          }}
+                          onDragEnd={() => setDraggedRoleId('')}
+                        >
+                          <button
+                            type="button"
+                            className="role-list-select"
+                            aria-pressed={selectedRoleId === role.id}
+                            onClick={() => { setSelectedRoleId(role.id); setRoleEditorTab('permissions') }}
+                          >
+                            {canMove && <GripVertical size={15} aria-hidden="true" />}
+                            <span className="role-list-icon" style={{ backgroundColor: hasPremiumRoles ? role.color : '#806cff' }}>{hasPremiumRoles && role.icon ? role.icon : <Shield size={14} />}</span>
+                            <span className="role-list-copy"><b>{role.name}</b><small>{dataLoading ? '…' : `${memberCount} membre${memberCount === 1 ? '' : 's'}`}</small></span>
+                          </button>
+                          {canMove && (
+                            <div className="role-order-actions">
+                              <button type="button" aria-label={`Monter ${role.name}`} title="Monter dans la hiérarchie" disabled={!previousRole || previousRole.name === '@everyone' || (!isOwner && community.roles.findIndex((item) => item.id === previousRole?.id) <= highestCurrentRoleIndex)} onClick={() => previousRole && moveRole(role.id, previousRole.id)}><ChevronUp size={14} /></button>
+                              <button type="button" aria-label={`Descendre ${role.name}`} title="Descendre dans la hiérarchie" disabled={!nextRole || nextRole.name === '@everyone' || (!isOwner && community.roles.findIndex((item) => item.id === nextRole?.id) <= highestCurrentRoleIndex)} onClick={() => nextRole && moveRole(role.id, nextRole.id)}><ChevronDown size={14} /></button>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                    {visibleRoles.length === 0 && <p className="roles-empty">Aucun rôle ne correspond à cette recherche.</p>}
+                  </div>
+                  {canCreateRoles && <form className="role-create-form" onSubmit={(event) => { event.preventDefault(); addRole() }}>
                     <input value={roleName} maxLength={32} onChange={(event) => setRoleName(event.target.value)} placeholder="Nom du nouveau rôle" aria-label="Nom du nouveau rôle" />
                     {hasPremiumRoles && <>
                       <input className="role-color-input" type="color" value={roleColor} aria-label="Couleur premium du rôle" onChange={(event) => setRoleColor(event.target.value)} />
-                      <input className="role-icon-input" value={roleIcon} maxLength={4} onChange={(event) => setRoleIcon(event.target.value)} placeholder="Icône" aria-label="Icône du rôle" />
+                      <input className="role-icon-input" value={roleIcon} maxLength={4} onChange={(event) => setRoleIcon(event.target.value)} placeholder="★" aria-label="Icône du rôle" />
                     </>}
-                    <button type="submit" disabled={!roleName.trim()} aria-label="Ajouter le rôle"><Plus size={16} /></button>
+                    <button type="submit" disabled={!roleName.trim() || roleName.trim() === '@everyone' || community.roles.length >= 100}><Plus size={15} /> Créer</button>
                   </form>}
-                </div>
+                </aside>
                 {selectedRole ? (
-                  <div className="permissions-editor">
-                    <div className="role-name-row"><div><i style={{ backgroundColor: hasPremiumRoles ? selectedRole.color : '#9b86ff' }} /><strong>{selectedRole.name}</strong></div>
-                      {canManageServer && selectedRole.name !== '@everyone' && <button className="role-delete" onClick={() => removeRole(selectedRole.id)} title="Supprimer le rôle"><X size={15} /></button>}
-                    </div>
-                    {canManageServer && hasPremiumRoles && <div className="role-premium-controls">
-                      <label>Couleur <input type="color" value={selectedRole.color} onChange={(event) => updateSelectedRole({ ...selectedRole, color: event.target.value })} /></label>
-                      <label>Icône <input value={selectedRole.icon ?? ''} maxLength={4} placeholder="★" onChange={(event) => updateSelectedRole({ ...selectedRole, icon: event.target.value || undefined })} /></label>
-                    </div>}
-                    {!hasPremiumRoles && <p className="premium-role-note">Les couleurs et icônes premium nécessitent une offre Nitro.</p>}
-                    <p>{canManageServer ? 'Active ou désactive les permissions de ce rôle.' : 'Permissions de ce rôle (lecture seule).'}</p>
-                    {permissionOptions.map((permission) => {
-                      const checked = selectedRole.permissions.includes(permission.key)
-                      return <label className="permission-option" key={permission.key}>
-                        <span><b>{permission.label}</b><small>{permission.description}</small></span>
-                        <input type="checkbox" disabled={!canManageServer} checked={checked} onChange={() => updateSelectedRole({
-                          ...selectedRole,
-                          permissions: checked ? selectedRole.permissions.filter((item) => item !== permission.key) : [...selectedRole.permissions, permission.key],
-                        })} />
-                      </label>
-                    })}
+                  <div className="roles-detail">
+                    <header className="role-detail-heading">
+                      <span className="role-detail-icon" style={{ color: hasPremiumRoles ? selectedRole.color : '#aa99ff', backgroundColor: `${hasPremiumRoles ? selectedRole.color : '#806cff'}22` }}>{hasPremiumRoles && selectedRole.icon ? selectedRole.icon : <Shield size={21} />}</span>
+                      <span><small>HIÉRARCHIE · {selectedRoleIndex + 1}</small><h3>{selectedRole.name}</h3><small>{selectedRoleMemberCount} membre{selectedRoleMemberCount === 1 ? '' : 's'}</small></span>
+                      {selectedRole.name !== '@everyone' && <button type="button" className="role-delete" disabled={!canManageSelectedRole} onClick={() => removeRole(selectedRole.id)} title="Supprimer le rôle"><Trash2 size={15} /> Supprimer</button>}
+                    </header>
+                    <nav className="role-editor-tabs" aria-label="Édition du rôle">
+                      <button type="button" className={roleEditorTab === 'permissions' ? 'selected' : ''} onClick={() => setRoleEditorTab('permissions')}><Shield size={14} /> Permissions</button>
+                      <button type="button" className={roleEditorTab === 'members' ? 'selected' : ''} onClick={() => setRoleEditorTab('members')}><Users size={14} /> Membres <span>{selectedRoleMemberCount}</span></button>
+                    </nav>
+                    {roleEditorTab === 'permissions' ? (
+                      <>
+                        <div className="role-edit-fields">
+                          <label>Nom du rôle<input value={selectedRole.name} maxLength={32} disabled={!canManageSelectedRole || selectedRole.name === '@everyone'} onChange={(event) => {
+                            if (event.target.value.trim()) updateSelectedRole({ ...selectedRole, name: event.target.value })
+                          }} /></label>
+                          <label className="role-color-field">Couleur{hasPremiumRoles
+                            ? <input type="color" value={selectedRole.color} disabled={!canManageSelectedRole} onChange={(event) => updateSelectedRole({ ...selectedRole, color: event.target.value })} />
+                            : <span className="premium-role-note">Nécessite Nitro</span>}</label>
+                          <label>Icône{hasPremiumRoles
+                            ? <input value={selectedRole.icon ?? ''} maxLength={4} disabled={!canManageSelectedRole} placeholder="Choisir un emoji…" onChange={(event) => updateSelectedRole({ ...selectedRole, icon: event.target.value || undefined })} />
+                            : <span className="premium-role-note">Nécessite Nitro</span>}</label>
+                        </div>
+                        <div className="role-permission-toolbar">
+                          <div><h4>Permissions</h4><p>Les modifications sont vérifiées et enregistrées par le Worker.</p></div>
+                          <span>
+                            <button type="button" disabled={!canManageSelectedRole} onClick={() => updateRolePermissions(permissionOptions.map((item) => item.key), true)}><Check size={14} /> Tout activer</button>
+                            <button type="button" disabled={!canManageSelectedRole} onClick={() => updateRolePermissions(permissionOptions.map((item) => item.key), false)}>Tout désactiver</button>
+                          </span>
+                        </div>
+                        {!isOwner && canManageSelectedRole && <p className="role-hierarchy-note">Vous pouvez uniquement accorder les permissions que vous possédez déjà.</p>}
+                        <div className="permission-category-grid">
+                          {permissionGroups.map((group) => {
+                            const Icon = group.icon
+                            const options = permissionOptions.filter((permission) => group.keys.includes(permission.key))
+                            const allEnabled = options.length > 0 && options.every((permission) => selectedRole.permissions.includes(permission.key))
+                            return (
+                              <section className="permission-category" key={group.id}>
+                                <header><span><Icon size={15} /><span><b>{group.label}</b><small>{group.description}</small></span></span>
+                                  {options.length > 0 && <button type="button" disabled={!canManageSelectedRole} onClick={() => updateRolePermissions(group.keys, !allEnabled)}>{allEnabled ? 'Tout désactiver' : 'Tout activer'}</button>}
+                                </header>
+                                {options.length > 0 ? options.map((permission) => {
+                                  const checked = selectedRole.permissions.includes(permission.key)
+                                  return <label className="role-permission-option" key={permission.key}>
+                                    <span><b>{permission.label}</b><small>{permission.description}</small></span>
+                                    <input type="checkbox" disabled={!canManageSelectedRole || (!checked && !canGrantPermission(permission.key))} checked={checked} onChange={() => updateRolePermissions([permission.key], !checked)} />
+                                  </label>
+                                }) : <p className="role-unsupported-permission">Aucune permission avancée distincte n’est actuellement prise en charge par NovaCord.</p>}
+                              </section>
+                            )
+                          })}
+                        </div>
+                      </>
+                    ) : (
+                      <section className="role-members-panel">
+                        <div className="role-members-heading"><div><h4>Membres avec ce rôle</h4><p>Attribuez ou retirez ce rôle via les autorisations du serveur.</p></div><b>{selectedRoleMemberCount} / {members.length}</b></div>
+                        <label className="roles-search role-member-search"><Search size={15} /><input value={roleMemberSearch} onChange={(event) => setRoleMemberSearch(event.target.value)} placeholder="Rechercher un membre…" aria-label="Rechercher un membre" /></label>
+                        <div className="role-members-list">
+                          {visibleRoleMembers.map((member) => {
+                            const assigned = member.roleIds.includes(selectedRole.id)
+                            return <label className="role-member-row" key={member.uid}>
+                              <span className="role-member-avatar">{member.displayName.slice(0, 1).toUpperCase()}</span>
+                              <span><b>{member.displayName}</b><small>@{member.username}</small></span>
+                              {member.uid === community.ownerUid && <small className="role-owner-label">Propriétaire</small>}
+                              <input type="checkbox" checked={assigned} disabled={!canAssignSelectedRole || actionLoading || member.uid === community.ownerUid} onChange={(event) => toggleMemberRole(member, event.target.checked)} aria-label={`${assigned ? 'Retirer' : 'Attribuer'} ${selectedRole.name} à ${member.displayName}`} />
+                            </label>
+                          })}
+                          {!visibleRoleMembers.length && <p className="roles-empty">{dataLoading ? 'Chargement des membres…' : 'Aucun membre ne correspond à cette recherche.'}</p>}
+                        </div>
+                        {!canAssignSelectedRole && selectedRole.name !== '@everyone' && <p className="role-hierarchy-note">Vous devez posséder « Gérer les rôles » et avoir un rôle supérieur pour attribuer ce rôle.</p>}
+                      </section>
+                    )}
                   </div>
                 ) : <div className="permissions-empty">Aucun rôle à afficher.</div>}
               </div>
@@ -3627,12 +4550,22 @@ function ServerSettingsView({
                     frame={memberProfiles[member.uid]?.avatarFrame ?? 'none'}
                     effect={memberProfiles[member.uid]?.avatarEffect ?? 'none'}
                     effectColor={memberProfiles[member.uid]?.effectColor ?? '#8e7bff'}
+                    avatarScale={memberProfiles[member.uid]?.avatarScale ?? 1}
+                    avatarPositionX={memberProfiles[member.uid]?.avatarPositionX ?? 50}
+                    avatarPositionY={memberProfiles[member.uid]?.avatarPositionY ?? 50}
                     fallback={(memberProfiles[member.uid]?.name ?? member.displayName).slice(0, 2).toUpperCase()}
                     className="server-member-row-avatar"
                     backgroundColor={community.color}
                   />
                   <div>
-                    <strong>{memberProfiles[member.uid]?.name ?? member.displayName}</strong>
+                    <strong style={nicknameTextStyle(
+                      memberProfiles[member.uid]?.nameStyle ?? 'normal',
+                      memberProfiles[member.uid]?.nameColor,
+                      memberProfiles[member.uid]?.nameSize,
+                      memberProfiles[member.uid]?.nameWeight,
+                      memberProfiles[member.uid]?.nameEffect,
+                      memberProfiles[member.uid]?.nameGradientEnd,
+                    )}>{memberProfiles[member.uid]?.name ?? member.displayName}</strong>
                     <small>@{memberProfiles[member.uid]?.handle ?? member.username} · {member.uid === community.ownerUid ? 'Propriétaire' : member.uid.slice(0, 12)}</small>
                     <span className="server-member-assigned-roles">
                       {community.roles.filter((role) => role.name !== '@everyone' && member.roleIds.includes(role.id)).map((role) => (
@@ -3724,6 +4657,17 @@ function ServerSettingsView({
 }
 
 type Profile = { name: string; handle: string; about: string; status: string; serverTag: string; level: number }
+type ProfileDraftSnapshot = Pick<Profile, 'name' | 'about' | 'status' | 'level'> & { appearance: ProfileAppearance }
+
+function createProfileDraftSnapshot(profile: Profile, appearance: ProfileAppearance): ProfileDraftSnapshot {
+  return {
+    name: profile.name,
+    about: profile.about,
+    status: profile.status,
+    level: profile.level,
+    appearance,
+  }
+}
 
 function SettingsView({
   profile,
@@ -3732,6 +4676,14 @@ function SettingsView({
   authUser,
   appearance,
   onAppearanceChange,
+  profileSyncReady,
+  profileAutoSave,
+  profileSaveState,
+  profileSaveError,
+  profileHasUnsavedChanges,
+  onProfileAutoSaveChange,
+  onSaveProfile,
+  onRestoreProfileDraft,
   textZoom,
   onTextZoomChange,
   communities,
@@ -3756,6 +4708,7 @@ function SettingsView({
   earnedBadges,
   onAssignBadge,
   boostedServerIds,
+  communityBoostStatuses,
   communitySyncError,
   onBoostedServerChange,
   blockedUserIds,
@@ -3770,6 +4723,14 @@ function SettingsView({
   authUser: LocalAccount
   appearance: ProfileAppearance
   onAppearanceChange: Dispatch<SetStateAction<ProfileAppearance>>
+  profileSyncReady: boolean
+  profileAutoSave: boolean
+  profileSaveState: 'loading' | 'saved' | 'saving' | 'unsaved' | 'error'
+  profileSaveError: string
+  profileHasUnsavedChanges: boolean
+  onProfileAutoSaveChange: (enabled: boolean) => void
+  onSaveProfile: () => Promise<boolean>
+  onRestoreProfileDraft: () => void
   textZoom: number
   onTextZoomChange: (zoom: number) => void
   communities: Community[]
@@ -3794,6 +4755,7 @@ function SettingsView({
   earnedBadges: Set<BadgeId>
   onAssignBadge: (targetPublicId: string, badgeId: BadgeId) => Promise<void>
   boostedServerIds: string[]
+  communityBoostStatuses: Record<string, CommunityBoostStatus>
   communitySyncError: string
   onBoostedServerChange: (communityId: string, boosted: boolean) => void
   blockedUserIds: string[]
@@ -3802,6 +4764,8 @@ function SettingsView({
   presenceStatus: PresenceStatus
   onClose: () => void
 }) {
+  const [profileSaveToast, setProfileSaveToast] = useState('')
+  const profileSaveToastTimer = useRef<number | null>(null)
   const [uploadError, setUploadError] = useState('')
   const [profileFrames, setProfileFrames] = useState<FirebaseProfileFrame[]>([])
   const [profileFrameError, setProfileFrameError] = useState('')
@@ -3816,6 +4780,7 @@ function SettingsView({
   const [usernameNotice, setUsernameNotice] = useState('')
   const [usernameError, setUsernameError] = useState('')
   const [showProfileEditor, setShowProfileEditor] = useState(false)
+  const [activeProfileSection, setActiveProfileSection] = useState('profile-section-main')
   const [activeAccountSection, setActiveAccountSection] = useState('account-info')
   const [settingsCategory, setSettingsCategory] = useState<'account' | 'display' | 'privacy' | 'messaging' | 'notifications'>('account')
   const [adminTargetId, setAdminTargetId] = useState(publicId)
@@ -3823,6 +4788,10 @@ function SettingsView({
   const [adminNotice, setAdminNotice] = useState('')
   const [hideFromSearchSaving, setHideFromSearchSaving] = useState(false)
   const [hideFromSearchError, setHideFromSearchError] = useState('')
+
+  useEffect(() => () => {
+    if (profileSaveToastTimer.current !== null) window.clearTimeout(profileSaveToastTimer.current)
+  }, [])
 
   useEffect(() => subscribeFirebaseProfileFrames(setProfileFrames, (error) => {
     console.error('Impossible de synchroniser les cadres du profil.', error)
@@ -3840,8 +4809,8 @@ function SettingsView({
 
   const loadImage = (file: File | undefined, key: 'avatar' | 'bannerImage') => {
     if (!file) return
-    if (!file.type.startsWith('image/')) {
-      setUploadError('Veuillez choisir un fichier image.')
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+      setUploadError('Choisis une image PNG, JPG, WEBP ou GIF.')
       return
     }
     if (file.size > 10 * 1024 * 1024) {
@@ -3936,6 +4905,7 @@ function SettingsView({
   }
 
   const removeProfileFrame = async (frame: FirebaseProfileFrame) => {
+    if (!window.confirm(`Supprimer définitivement le cadre « ${frame.name} » ?`)) return
     setDeletingFrameId(frame.id)
     setProfileFrameError('')
     try {
@@ -3966,11 +4936,13 @@ function SettingsView({
     }
   }
 
-  const bannerStyle = appearance.bannerImage
-    ? { backgroundImage: `url("${appearance.bannerImage}")`, backgroundColor: appearance.bannerColor }
-    : { backgroundColor: appearance.bannerColor }
-  const hasNitro = nitroPlan !== null
-
+  const bannerStyle = profileBannerStyle(
+    appearance.bannerImage,
+    appearance.bannerColor,
+    appearance.bannerScale,
+    appearance.bannerPositionX,
+    appearance.bannerPositionY,
+  )
   const saveSearchVisibility = async (hide: boolean) => {
     setHideFromSearchSaving(true)
     setHideFromSearchError('')
@@ -4002,6 +4974,73 @@ function SettingsView({
     setActiveAccountSection(sectionId)
     document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
+
+  const profileEditorSections = [
+    { id: 'profile-section-main', label: 'Profil principal', icon: <UserRound size={15} /> },
+    { id: 'profile-section-avatar', label: 'Avatar et décoration', icon: <ImageIcon size={15} /> },
+    { id: 'profile-section-banner', label: 'Bannière', icon: <Upload size={15} /> },
+    { id: 'profile-section-name', label: 'Apparence du pseudo', icon: <Palette size={15} /> },
+    { id: 'profile-section-card', label: 'Carte de profil', icon: <SlidersHorizontal size={15} /> },
+    { id: 'profile-section-bio', label: 'Biographie', icon: <MessageCircle size={15} /> },
+    { id: 'profile-section-badges', label: 'Badges', icon: <BadgeCheck size={15} /> },
+    { id: 'profile-section-connections', label: 'Connexions', icon: <Link2 size={15} /> },
+    { id: 'profile-section-advanced', label: 'Paramètres avancés', icon: <Settings size={15} /> },
+  ]
+
+  const scrollToProfileSection = (sectionId: string) => {
+    setActiveProfileSection(sectionId)
+    document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  const closeProfileEditor = () => {
+    if (profileHasUnsavedChanges && !window.confirm('Tu as des modifications non enregistrées. Les abandonner ?')) return
+    setShowProfileEditor(false)
+  }
+
+  const saveProfileWithToast = useCallback(async () => {
+    if (!await onSaveProfile()) return
+    setProfileSaveToast('Profil enregistré.')
+    if (profileSaveToastTimer.current !== null) window.clearTimeout(profileSaveToastTimer.current)
+    profileSaveToastTimer.current = window.setTimeout(() => {
+      setProfileSaveToast('')
+      profileSaveToastTimer.current = null
+    }, 2400)
+  }, [onSaveProfile])
+
+  const removeProfileImage = (key: 'avatar' | 'bannerImage') => {
+    const imageName = key === 'avatar' ? 'ton avatar' : 'ta bannière'
+    if (!window.confirm(`Supprimer ${imageName} de ton profil ?`)) return
+    onAppearanceChange((current) => ({ ...current, [key]: '' }))
+  }
+
+  useEffect(() => {
+    if (!showProfileEditor) return
+    const nav = document.querySelector('.profile-settings-nav')
+    if (!nav) return
+    const sections = nav.querySelectorAll<HTMLElement>('[id^="profile-section-"]')
+    const observer = new IntersectionObserver((entries) => {
+      const visibleSections = entries.filter((entry) => entry.isIntersecting)
+      const activeSection = visibleSections.sort((first, second) => (
+        first.boundingClientRect.top - second.boundingClientRect.top
+      ))[0]
+      if (activeSection) setActiveProfileSection(activeSection.target.id)
+    }, { root: nav, rootMargin: '-15% 0px -65% 0px', threshold: 0 })
+    sections.forEach((section) => observer.observe(section))
+    return () => observer.disconnect()
+  }, [showProfileEditor])
+
+  useEffect(() => {
+    if (!showProfileEditor) return
+    const handleSaveShortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return
+      event.preventDefault()
+      if (profileSyncReady && profileHasUnsavedChanges && profileSaveState !== 'saving') {
+        void saveProfileWithToast()
+      }
+    }
+    window.addEventListener('keydown', handleSaveShortcut)
+    return () => window.removeEventListener('keydown', handleSaveShortcut)
+  }, [showProfileEditor, profileSyncReady, profileHasUnsavedChanges, profileSaveState, saveProfileWithToast])
 
   if (!showProfileEditor) {
     return (
@@ -4181,13 +5220,20 @@ function SettingsView({
                   {!communities.length && <p className="account-settings-note">Crée un serveur pour pouvoir le booster.</p>}
                   {communitySyncError && <p className="settings-load-error" role="alert">{communitySyncError}</p>}
                   {communities.map((community) => {
-                    const isBoosted = boostedServerIds.includes(community.id)
+                    const status = communityBoostStatuses[community.id]
+                    const assigned = status?.boostCount ?? (boostedServerIds.includes(community.id) ? 1 : 0)
                     return (
                       <div className="account-settings-row account-settings-family" key={community.id}>
-                        <div><strong>{community.name}</strong><p>{isBoosted ? 'Ton boost est actif sur ce serveur.' : 'Un Nitro actif est requis pour booster ce serveur.'}</p></div>
-                        <button disabled={!hasNitro && !isBoosted} onClick={() => onBoostedServerChange(community.id, !isBoosted)}>
-                          {isBoosted ? 'Retirer le boost' : 'Booster'}
-                        </button>
+                        <div>
+                          <strong>{community.name}</strong>
+                          <p>{status
+                            ? `${assigned} boost${assigned === 1 ? '' : 's'} attribué${assigned === 1 ? '' : 's'} · ${status.available} disponible${status.available === 1 ? '' : 's'}`
+                            : assigned ? 'Boost actif sur ce serveur.' : 'Aucun boost attribué.'}</p>
+                        </div>
+                        <div className="account-server-boost-actions">
+                          <button disabled={!status || status.available === 0} onClick={() => onBoostedServerChange(community.id, true)}>Ajouter</button>
+                          <button disabled={!status || assigned === 0} onClick={() => onBoostedServerChange(community.id, false)}>Retirer</button>
+                        </div>
                       </div>
                     )
                   })}
@@ -4230,17 +5276,39 @@ function SettingsView({
   }
 
   return (
-    <div className="profile-settings">
+    <div className="profile-settings" aria-busy={!profileSyncReady}>
       <aside className="profile-settings-nav">
-        <button className="profile-settings-back" onClick={() => setShowProfileEditor(false)}>‹ Retour aux paramètres du compte</button>
-        <button className="profile-settings-title" onClick={() => document.getElementById('profile-preview')?.scrollIntoView({ behavior: 'smooth' })}>
+        <button className="profile-settings-back" onClick={closeProfileEditor}>‹ Retour aux paramètres du compte</button>
+        <button type="button" className="profile-settings-title" onClick={() => scrollToProfileSection('profile-section-main')}>
           <span>Profil principal</span><ChevronDown size={15} /><b>»</b>
         </button>
-        <section>
+        <nav className="profile-editor-section-nav" aria-label="Sections de l’éditeur de profil">
+          {profileEditorSections.map((section) => (
+            <button
+              type="button"
+              key={section.id}
+              className={activeProfileSection === section.id ? 'active' : ''}
+              aria-current={activeProfileSection === section.id ? 'location' : undefined}
+              onClick={() => scrollToProfileSection(section.id)}
+            >
+              {section.icon}<span>{section.label}</span>
+            </button>
+          ))}
+        </nav>
+        <section id="profile-section-main">
           <h3>Plaque nominative</h3>
           <label className="nameplate-input"><UserRound size={22} /><input aria-label="Nom affiché" value={profile.name} maxLength={32} onChange={(event) => onProfileChange({ ...profile, name: event.target.value })} /><span>＋</span></label>
+          <label className="profile-sidebar-field">Statut personnalisé
+            <input value={profile.status} maxLength={60} onChange={(event) => onProfileChange({ ...profile, status: event.target.value })} placeholder="Disponible pour discuter" />
+          </label>
+          <label className="profile-sidebar-field">Niveau de compte personnalisé {hasNitroFeature(nitroPlan, 'accountLevel') ? '' : '(Nitro requis)'}
+            <input type="number" min={1} max={100} disabled={!hasNitroFeature(nitroPlan, 'accountLevel')} value={profile.level} onChange={(event) => {
+              const level = Number(event.target.value)
+              if (Number.isInteger(level) && level >= 1 && level <= 100) onProfileChange({ ...profile, level })
+            }} />
+          </label>
         </section>
-        <section>
+        <section id="profile-section-avatar">
           <h3>Avatar et décoration</h3>
           <div className="avatar-edit-options">
             <label className="avatar-edit-tile" title="Importer un avatar">
@@ -4254,12 +5322,34 @@ function SettingsView({
                 className="avatar-edit-image"
                 backgroundColor="#55545e"
               />
-              <input type="file" accept="image/*" onChange={(event) => loadImage(event.target.files?.[0], 'avatar')} />
+              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(event) => {
+                loadImage(event.currentTarget.files?.[0], 'avatar')
+                event.currentTarget.value = ''
+              }} />
             </label>
             <button className={`avatar-frame-tile ${appearance.avatarFrame !== 'none' ? 'selected' : ''}`} onClick={() => onAppearanceChange((current) => ({ ...current, avatarFrame: current.avatarFrame === 'none' ? 'violet' : current.avatarFrame === 'violet' ? 'gold' : 'none' }))}>
               <span className={`avatar-frame-sample ${appearance.avatarFrame}`}><Plus size={19} /></span>
               <small>Cadre</small>
             </button>
+          </div>
+          {appearance.avatar && (
+            <button type="button" className="remove-banner" onClick={() => removeProfileImage('avatar')}>
+              Supprimer l’avatar
+            </button>
+          )}
+          <div className="profile-slider-grid">
+            <label>Zoom de l’avatar <output>{appearance.avatarScale.toFixed(2)}×</output>
+              <input aria-label="Zoom de l’avatar" type="range" min="1" max="2.5" step="0.05" value={appearance.avatarScale}
+                onChange={(event) => onAppearanceChange((current) => ({ ...current, avatarScale: Number(event.target.value) }))} />
+            </label>
+            <label>Position horizontale <output>{appearance.avatarPositionX}%</output>
+              <input aria-label="Position horizontale de l’avatar" type="range" min="0" max="100" value={appearance.avatarPositionX}
+                onChange={(event) => onAppearanceChange((current) => ({ ...current, avatarPositionX: Number(event.target.value) }))} />
+            </label>
+            <label>Position verticale <output>{appearance.avatarPositionY}%</output>
+              <input aria-label="Position verticale de l’avatar" type="range" min="0" max="100" value={appearance.avatarPositionY}
+                onChange={(event) => onAppearanceChange((current) => ({ ...current, avatarPositionY: Number(event.target.value) }))} />
+            </label>
           </div>
           <small className="banner-gif-note">Les GIF d’avatar jusqu’à 210 Ko et les cadres GIF animés sont pris en charge.</small>
           <div className="profile-frame-library" aria-label="Galerie des cadres NovaCord">
@@ -4314,9 +5404,9 @@ function SettingsView({
             </button>
           )}
         </section>
-        <section>
+        <section id="profile-section-name">
           <h3>Style du pseudonyme <b className="new-pill">NOUVEAU</b></h3>
-          <div className="nickname-preview" style={nicknameTextStyle(appearance.nameStyle, appearance.nameColor)}>{profile.name || 'Votre pseudo'}</div>
+          <div className="nickname-preview" style={nicknameTextStyle(appearance.nameStyle, appearance.nameColor, appearance.nameSize, appearance.nameWeight, appearance.nameEffect, appearance.nameGradientEnd)}>{profile.name || 'Votre pseudo'}</div>
           <label className="nickname-style-control">Style typographique
             <select
               aria-label="Style typographique du pseudonyme"
@@ -4339,11 +5429,38 @@ function SettingsView({
               <button key={color} aria-label={`Couleur du pseudo ${color}`} aria-pressed={appearance.nameColor === color} style={{ backgroundColor: color }} onClick={() => onAppearanceChange((current) => ({ ...current, nameColor: color }))} />
             ))}
           </div>
-          <label className="profile-color-control">Couleur personnalisée du pseudo
-            <input aria-label="Couleur du pseudo" type="color" value={appearance.nameColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, nameColor: event.target.value }))} />
+          <label className="profile-color-control">Couleur du pseudo
+            <span className="profile-hex-color">
+              <output>{appearance.nameColor.toUpperCase()}</output>
+              <input aria-label="Couleur du pseudo" type="color" value={appearance.nameColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, nameColor: event.target.value }))} />
+            </span>
+          </label>
+          {appearance.nameEffect === 'gradient' && (
+            <label className="profile-color-control">Fin du dégradé
+              <span className="profile-hex-color">
+                <output>{appearance.nameGradientEnd.toUpperCase()}</output>
+                <input aria-label="Couleur finale du dégradé du pseudo" type="color" value={appearance.nameGradientEnd} onChange={(event) => onAppearanceChange((current) => ({ ...current, nameGradientEnd: event.target.value }))} />
+              </span>
+            </label>
+          )}
+          <label className="profile-slider-control">Taille du pseudo <output>{appearance.nameSize}px</output>
+            <input aria-label="Taille du pseudo" type="range" min="18" max="40" value={appearance.nameSize} onChange={(event) => onAppearanceChange((current) => ({ ...current, nameSize: Number(event.target.value) }))} />
+          </label>
+          <label className="nickname-style-control">Graisse du texte
+            <select aria-label="Graisse du pseudo" value={appearance.nameWeight} onChange={(event) => onAppearanceChange((current) => ({ ...current, nameWeight: Number(event.target.value) }))}>
+              {[400, 500, 600, 700, 800, 900].map((weight) => <option key={weight} value={weight}>{weight}</option>)}
+            </select>
+          </label>
+          <label className="nickname-style-control">Effet du pseudo
+            <select aria-label="Effet du pseudo" value={appearance.nameEffect} onChange={(event) => {
+              const effect = event.target.value
+              if (effect === 'none' || effect === 'gradient' || effect === 'glow') onAppearanceChange((current) => ({ ...current, nameEffect: effect }))
+            }}>
+              <option value="none">Aucun</option><option value="gradient">Dégradé subtil</option><option value="glow">Lueur discrète</option>
+            </select>
           </label>
         </section>
-        <section>
+        <section id="profile-section-banner">
           <h3>Thème et bannière</h3>
           <div className="theme-tiles">
             <label className="banner-theme-tile" style={{ backgroundColor: appearance.bannerColor }}>
@@ -4354,29 +5471,112 @@ function SettingsView({
             </label>
             <label className="banner-upload-tile">
               <Upload size={18} /><small>{appearance.bannerImage ? 'Changer la bannière' : 'Importer la bannière'}</small>
-              <input type="file" accept="image/*" onChange={(event) => loadImage(event.target.files?.[0], 'bannerImage')} />
+              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(event) => {
+                loadImage(event.currentTarget.files?.[0], 'bannerImage')
+                event.currentTarget.value = ''
+              }} />
             </label>
           </div>
+          {appearance.bannerImage && (
+            <div className="profile-slider-grid">
+              <label>Zoom de la bannière <output>{appearance.bannerScale.toFixed(2)}×</output>
+                <input aria-label="Zoom de la bannière" type="range" min="1" max="2.5" step="0.05" value={appearance.bannerScale}
+                  onChange={(event) => onAppearanceChange((current) => ({ ...current, bannerScale: Number(event.target.value) }))} />
+              </label>
+              <label>Position horizontale <output>{appearance.bannerPositionX}%</output>
+                <input aria-label="Position horizontale de la bannière" type="range" min="0" max="100" value={appearance.bannerPositionX}
+                  onChange={(event) => onAppearanceChange((current) => ({ ...current, bannerPositionX: Number(event.target.value) }))} />
+              </label>
+              <label>Position verticale <output>{appearance.bannerPositionY}%</output>
+                <input aria-label="Position verticale de la bannière" type="range" min="0" max="100" value={appearance.bannerPositionY}
+                  onChange={(event) => onAppearanceChange((current) => ({ ...current, bannerPositionY: Number(event.target.value) }))} />
+              </label>
+            </div>
+          )}
           <small className="banner-gif-note">Les GIF animés jusqu’à 350 Ko sont conservés et partagés avec le profil.</small>
-          {appearance.bannerImage && <button className="remove-banner" onClick={() => onAppearanceChange((current) => ({ ...current, bannerImage: '' }))}>Retirer l’image de bannière</button>}
+          {appearance.bannerImage && <button type="button" className="remove-banner" onClick={() => removeProfileImage('bannerImage')}>Retirer l’image de bannière</button>}
           <label className="profile-color-control profile-text-color-control">Couleur du texte du profil
             <input aria-label="Couleur du texte du profil" type="color" value={appearance.textColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, textColor: event.target.value }))} />
           </label>
           {uploadError && <p className="upload-error" role="alert">{uploadError}</p>}
         </section>
-        <section>
-          <h3>Thèmes supplémentaires</h3>
+        <section id="profile-section-card">
+          <h3>Carte de profil</h3>
+          <div className="profile-card-controls">
+            <label>Dégradé de fond
+              <span className="profile-color-pair">
+                <input aria-label="Première couleur du dégradé de carte" type="color" value={appearance.cardGradientStart} onChange={(event) => onAppearanceChange((current) => ({ ...current, cardGradientStart: event.target.value }))} />
+                <input aria-label="Seconde couleur du dégradé de carte" type="color" value={appearance.cardGradientEnd} onChange={(event) => onAppearanceChange((current) => ({ ...current, cardGradientEnd: event.target.value }))} />
+              </span>
+            </label>
+            <label>Bordure
+              <input aria-label="Couleur de la bordure de carte" type="color" value={appearance.cardBorderColor} onChange={(event) => onAppearanceChange((current) => ({ ...current, cardBorderColor: event.target.value }))} />
+            </label>
+            <label>Épaisseur de bordure <output>{appearance.cardBorderWidth}px</output>
+              <input aria-label="Épaisseur de bordure de carte" type="range" min="0" max="3" value={appearance.cardBorderWidth} onChange={(event) => onAppearanceChange((current) => ({ ...current, cardBorderWidth: Number(event.target.value) }))} />
+            </label>
+            <label>Arrondi <output>{appearance.cardRadius}px</output>
+              <input aria-label="Arrondi de carte" type="range" min="8" max="28" value={appearance.cardRadius} onChange={(event) => onAppearanceChange((current) => ({ ...current, cardRadius: Number(event.target.value) }))} />
+            </label>
+            <label>Transparence <output>{appearance.cardOpacity}%</output>
+              <input aria-label="Opacité de carte" type="range" min="40" max="100" value={appearance.cardOpacity} onChange={(event) => onAppearanceChange((current) => ({ ...current, cardOpacity: Number(event.target.value) }))} />
+            </label>
+            <label className="nickname-style-control">Ombre
+              <select aria-label="Ombre de carte" value={appearance.cardShadow} onChange={(event) => {
+                const shadow = event.target.value
+                if (shadow === 'none' || shadow === 'soft' || shadow === 'glow') onAppearanceChange((current) => ({ ...current, cardShadow: shadow }))
+              }}>
+                <option value="none">Aucune</option><option value="soft">Douce</option><option value="glow">Lueur légère</option>
+              </select>
+            </label>
+            <label className="nickname-style-control">Style des badges
+              <select aria-label="Style des badges du profil" value={appearance.badgeStyle} onChange={(event) => {
+                const badgeStyle = event.target.value
+                if (badgeStyle === 'subtle' || badgeStyle === 'solid' || badgeStyle === 'outline') {
+                  onAppearanceChange((current) => ({ ...current, badgeStyle }))
+                }
+              }}>
+                <option value="subtle">Verre discret</option>
+                <option value="solid">Plein</option>
+                <option value="outline">Contour</option>
+              </select>
+            </label>
+            <label className="nickname-style-control">Style des statistiques
+              <select aria-label="Style des statistiques du profil" value={appearance.statsStyle} onChange={(event) => {
+                const statsStyle = event.target.value
+                if (statsStyle === 'pills' || statsStyle === 'cards' || statsStyle === 'minimal') {
+                  onAppearanceChange((current) => ({ ...current, statsStyle }))
+                }
+              }}>
+                <option value="pills">Pastilles</option>
+                <option value="cards">Cartes</option>
+                <option value="minimal">Minimal</option>
+              </select>
+            </label>
+          </div>
+          <h3 className="profile-presets-heading">Thèmes prédéfinis</h3>
           <div className="nitro-theme-options">
-            {[
-              { name: 'Aurore', bannerColor: '#7466cf', nameColor: '#fff2b0' },
-              { name: 'Océan', bannerColor: '#378ca5', nameColor: '#b8f5ff' },
-              { name: 'Coucher de soleil', bannerColor: '#d46b8f', nameColor: '#ffe1a8' },
-            ].map((theme) => (
+            {([
+              { name: 'Aurore', bannerColor: '#7466cf', nameColor: '#fff2b0', gradientEnd: '#ff9fc4', cardStart: '#231d32', cardEnd: '#332449', border: '#9a83ff', badgeStyle: 'solid', statsStyle: 'cards' },
+              { name: 'Océan', bannerColor: '#378ca5', nameColor: '#b8f5ff', gradientEnd: '#72d8d0', cardStart: '#152632', cardEnd: '#1d3948', border: '#58bad4', badgeStyle: 'outline', statsStyle: 'minimal' },
+              { name: 'Coucher de soleil', bannerColor: '#d46b8f', nameColor: '#ffe1a8', gradientEnd: '#ff86b3', cardStart: '#301b2a', cardEnd: '#472438', border: '#e585a4', badgeStyle: 'subtle', statsStyle: 'pills' },
+            ] as const).map((theme) => (
               <button
                 key={theme.name}
                 disabled={!hasNitroFeature(nitroPlan, 'themes')}
                 style={{ background: `linear-gradient(135deg,${theme.bannerColor},#252631)` }}
-                onClick={() => onAppearanceChange((current) => ({ ...current, bannerColor: theme.bannerColor, nameColor: theme.nameColor }))}
+                onClick={() => onAppearanceChange((current) => ({
+                  ...current,
+                  bannerColor: theme.bannerColor,
+                  nameColor: theme.nameColor,
+                  nameGradientEnd: theme.gradientEnd,
+                  nameEffect: 'gradient',
+                  cardGradientStart: theme.cardStart,
+                  cardGradientEnd: theme.cardEnd,
+                  cardBorderColor: theme.border,
+                  badgeStyle: theme.badgeStyle,
+                  statsStyle: theme.statsStyle,
+                }))}
               >{theme.name}</button>
             ))}
           </div>
@@ -4387,7 +5587,7 @@ function SettingsView({
             </label>
           )}
         </section>
-        <section>
+        <section id="profile-section-effects">
           <h3>Effets de profil</h3>
           <div className="profile-effect-options">
             {(['violet', 'gold'] as const).map((frame) => (
@@ -4422,11 +5622,65 @@ function SettingsView({
             ))}
           </div>
         </section>
+        <section id="profile-section-badges">
+          <h3>Badges du compte</h3>
+          <div className="profile-badge-editor">
+            {badgeCatalog.map((badge) => (
+              <article key={badge.id}>
+                <BadgeMark image={badge.image} fallback={badge.icon} className="profile-badge-editor-icon" />
+                <span><strong>{badge.name}</strong><small>{earnedBadges.has(badge.id) ? 'Attribué · visible sur le profil' : 'Non attribué'}</small></span>
+              </article>
+            ))}
+          </div>
+          <small className="banner-gif-note">Les badges sont gérés par le système et ne peuvent pas être activés manuellement depuis cet éditeur.</small>
+        </section>
+        <section id="profile-section-connections">
+          <h3>Connexions externes</h3>
+          <div className="profile-connection-list">
+            {['Spotify', 'GitHub', 'YouTube', 'Twitch'].map((provider) => (
+              <div key={provider}><Link2 size={14} /><strong>{provider}</strong><span>Non connecté</span></div>
+            ))}
+          </div>
+          <small className="banner-gif-note">Aucune intégration OAuth n’est configurée : aucune connexion n’est présentée comme authentifiée.</small>
+        </section>
+        <section id="profile-section-advanced">
+          <h3>Paramètres avancés</h3>
+          <label className="profile-autosave-setting">
+            <span><strong>Sauvegarde automatique</strong><small>Enregistre les changements dans votre profil Firestore.</small></span>
+            <input type="checkbox" checked={profileAutoSave} onChange={(event) => onProfileAutoSaveChange(event.target.checked)} />
+          </label>
+          <div className="profile-storage-note"><Shield size={14} /><span>Les images sont limitées en taille et optimisées avant leur partage.</span></div>
+        </section>
       </aside>
 
+      {!profileSyncReady && (
+        <div className="profile-sync-loading" role="status"><LoaderCircle size={18} /> Synchronisation du profil avec Firestore…</div>
+      )}
       <main className="profile-settings-main">
-        <header><span>APERÇU DU PROFIL</span><small>Les modifications sont visibles en direct.</small></header>
-        <article className="full-profile-preview" id="profile-preview" style={{ backgroundColor: appearance.themeColor, color: appearance.textColor }}>
+        <header className="profile-editor-toolbar">
+          <div className="profile-editor-toolbar-title"><span>PERSONNALISATION DU PROFIL</span><small>Aperçu en direct · Enregistre tes changements à tout moment.</small></div>
+          <div className="profile-save-actions">
+            <span className={`profile-save-status ${profileSaveState}`} role="status">
+              {profileSaveState === 'loading' ? 'Chargement…'
+                : profileSaveState === 'saving' ? <><LoaderCircle size={13} /> Enregistrement…</>
+                  : profileSaveState === 'error' ? 'Échec de sauvegarde'
+                    : profileHasUnsavedChanges ? (profileAutoSave ? 'Modifications en attente' : 'Non enregistré')
+                      : <><Check size={13} /> Enregistré</>}
+            </span>
+            <label className="profile-autosave-toggle" title="Enregistrer automatiquement les changements">
+              <input type="checkbox" checked={profileAutoSave} onChange={(event) => onProfileAutoSaveChange(event.target.checked)} />
+              Auto
+            </label>
+            <button type="button" className="profile-save-button" aria-keyshortcuts="Control+S Meta+S" title="Enregistrer (Ctrl+S)" disabled={!profileSyncReady || !profileHasUnsavedChanges || profileSaveState === 'saving'} onClick={() => void saveProfileWithToast()}>
+              <Save size={14} /> Enregistrer
+            </button>
+            <button type="button" className="profile-restore-button" disabled={!profileHasUnsavedChanges || profileSaveState === 'saving'} onClick={onRestoreProfileDraft} title="Annuler les changements non enregistrés">
+              <RotateCcw size={14} /> Annuler
+            </button>
+          </div>
+          {profileSaveState === 'error' && profileSaveError && <p className="profile-save-error" role="alert">{profileSaveError}</p>}
+        </header>
+        <article className="full-profile-preview" id="profile-preview" style={{ ...profileCardStyle(appearance), color: appearance.textColor }}>
           <div className="full-profile-banner" style={bannerStyle} />
           <div className="full-profile-content">
             <ProfileAvatar
@@ -4440,25 +5694,27 @@ function SettingsView({
               backgroundColor="#4d4650"
               borderColor={appearance.themeColor}
               presence={presenceStatus}
+              avatarScale={appearance.avatarScale}
+              avatarPositionX={appearance.avatarPositionX}
+              avatarPositionY={appearance.avatarPositionY}
             />
             <div className="full-profile-status">{presenceStatus === 'online' ? profile.status || 'Disponible pour discuter' : presenceOptions.find((option) => option.id === presenceStatus)?.label}</div>
-            <div className="full-profile-name" style={nicknameTextStyle(appearance.nameStyle, appearance.nameColor)}>{profile.name || 'Votre pseudo'}</div>
+            <div className="full-profile-name" style={nicknameTextStyle(appearance.nameStyle, appearance.nameColor, appearance.nameSize, appearance.nameWeight, appearance.nameEffect, appearance.nameGradientEnd)}>{profile.name || 'Votre pseudo'}</div>
             <div className="full-profile-meta" style={{ color: appearance.textColor }}><span>@{profile.handle || 'utilisateur'}</span><i>·</i>
               <label className="server-tag-select"><select aria-label="Tag du serveur" value={profile.serverTag} onChange={(event) => onProfileChange({ ...profile, serverTag: event.target.value })}><option value="">Ajouter un tag…</option>{communities.map((community) => <option key={community.id} value={community.id}>{community.tag ? `[${community.tag}] ${community.name}` : community.name}</option>)}</select></label>
             </div>
-            <div className="profile-badge-row">
-              <span>✦ Communauté</span><span>♧ {friendsCount} amis</span>
+            <div className={`profile-badge-row profile-badge-style-${appearance.badgeStyle}`}>
               {badgeCatalog.filter((badge) => earnedBadges.has(badge.id)).map((badge) => <ProfileBadgeIcon key={badge.id} badge={badge} nitroPlan={nitroPlan} />)}
+              {earnedBadges.size === 0 && <span className="profile-empty-badges">Aucun badge attribué</span>}
             </div>
             <section className={`gaming-card gaming-card-${nitroPlan ?? 'locked'}`} style={nitroPlan === 'deluxe' ? { background: `linear-gradient(110deg,${appearance.gamingCardColor},#222331)` } : undefined}>
               <div><small>GAMING CARD</small><strong>{profile.name || 'Votre pseudo'}</strong></div>
               <span>NIVEAU {hasNitroFeature(nitroPlan, 'accountLevel') ? profile.level : '—'}</span>
               <p>{nitroPlan === 'perqui' ? 'Carte animée' : nitroPlan === 'deluxe' ? 'Personnalisation avancée' : nitroPlan === 'kaitoune' ? 'Carte standard' : 'Débloque une Gaming Card avec Nitro'}</p>
             </section>
-            <div className="profile-actions-row"><span>{friendsCount} ami{friendsCount === 1 ? '' : 's'}</span><span>{communities.length} serveur{communities.length === 1 ? '' : 's'}</span></div>
-            <section className="full-profile-bio"><h3>Bio</h3><textarea aria-label="Bio du profil" value={profile.about} maxLength={190} rows={3} onChange={(event) => onProfileChange({ ...profile, about: event.target.value })} placeholder="Présentez-vous à votre communauté…" style={{ color: appearance.textColor }} /></section>
-            <section className="profile-connections"><h3>Connexions</h3><p>Aucune connexion externe n’est liée à ce profil.</p></section>
-            <section className="profile-private-note"><h3>Note personnelle</h3><p>Visible uniquement par vous.</p></section>
+            <div className={`profile-actions-row profile-stats-style-${appearance.statsStyle}`}><span>{friendsCount} ami{friendsCount === 1 ? '' : 's'}</span><span>{communities.length} serveur{communities.length === 1 ? '' : 's'}</span></div>
+            <section className="full-profile-bio" id="profile-section-bio"><h3>Bio</h3><textarea aria-label="Bio du profil" value={profile.about} maxLength={190} rows={3} onChange={(event) => onProfileChange({ ...profile, about: event.target.value })} placeholder="Présentez-vous à votre communauté…" style={{ color: appearance.textColor }} /><small>{profile.about.length}/190 caractères</small></section>
+            <section className="profile-connections"><h3>Connexions</h3><p>Aucune connexion OAuth n’est configurée ou authentifiée.</p></section>
           </div>
         </article>
         <div className="profile-edit-fields">
@@ -4486,13 +5742,9 @@ function SettingsView({
             {usernameNotice && <small className="username-save-notice" role="status">{usernameNotice}</small>}
             {usernameError && <small className="username-save-error" role="alert">{usernameError}</small>}
           </label>
-          <label><span>Statut personnalisé</span><input value={profile.status} maxLength={60} onChange={(event) => onProfileChange({ ...profile, status: event.target.value })} placeholder="Disponible pour discuter" /></label>
-          <label><span>Niveau de compte personnalisé {hasNitroFeature(nitroPlan, 'accountLevel') ? '' : '(Nitro requis)'}</span><input type="number" min={1} max={100} disabled={!hasNitroFeature(nitroPlan, 'accountLevel')} value={profile.level} onChange={(event) => {
-            const level = Number(event.target.value)
-            if (Number.isInteger(level) && level >= 1 && level <= 100) onProfileChange({ ...profile, level })
-          }} /></label>
         </div>
       </main>
+      {profileSaveToast && <div className="profile-save-toast" role="status"><Check size={15} />{profileSaveToast}</div>}
     </div>
   )
 }

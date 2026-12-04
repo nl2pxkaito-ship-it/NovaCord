@@ -73,16 +73,40 @@ function isDirectCallStatus(value: unknown): value is DirectCallStatus {
 export type AvatarFrame = 'none' | 'violet' | 'gold'
 export type ProfileEffect = 'none' | 'glow' | 'pulse' | 'orbit'
 export type NicknameStyle = 'normal' | 'bold' | 'italic' | 'bold-italic'
+export type NicknameEffect = 'none' | 'gradient' | 'glow'
+export type ProfileCardShadow = 'none' | 'soft' | 'glow'
+export type ProfileBadgeStyle = 'subtle' | 'solid' | 'outline'
+export type ProfileStatsStyle = 'pills' | 'cards' | 'minimal'
 
 export type FirebaseProfileAppearance = {
   avatarOverlay: string
   avatarFrame: AvatarFrame
   avatarEffect: ProfileEffect
   effectColor: string
+  avatarScale: number
+  avatarPositionX: number
+  avatarPositionY: number
+  bannerScale: number
+  bannerPositionX: number
+  bannerPositionY: number
   nameColor: string
   nameStyle: NicknameStyle
+  nameSize: number
+  nameWeight: number
+  nameEffect: NicknameEffect
+  nameGradientEnd: string
+  badgeStyle: ProfileBadgeStyle
+  statsStyle: ProfileStatsStyle
   themeColor: string
   textColor: string
+  cardGradientStart: string
+  cardGradientEnd: string
+  cardBorderColor: string
+  cardBorderWidth: number
+  cardRadius: number
+  cardOpacity: number
+  cardShadow: ProfileCardShadow
+  gamingCardColor: string
 }
 
 export type FirebasePublicProfile = FirebaseProfileAppearance & {
@@ -92,6 +116,8 @@ export type FirebasePublicProfile = FirebaseProfileAppearance & {
   publicId: string
   hideFromSearch: boolean
   avatar: string
+  status: string
+  accountLevel: number
   about: string
   banner: string
   bannerColor: string
@@ -418,7 +444,15 @@ export async function deleteFirebaseProfileFrame(frameId: string): Promise<void>
 
 export async function updateFirebasePublicProfile(
   uid: string,
-  profile: FirebaseProfileAppearance & { name: string; avatar: string; about: string; banner: string; bannerColor: string },
+  profile: FirebaseProfileAppearance & {
+    name: string
+    avatar: string
+    status: string
+    accountLevel: number
+    about: string
+    banner: string
+    bannerColor: string
+  },
 ): Promise<void> {
   if (profile.name.trim().length < 2 || profile.name.trim().length > 32) {
     throw new Error('Le pseudo public doit contenir entre 2 et 32 caractères.')
@@ -436,7 +470,36 @@ export async function updateFirebasePublicProfile(
     throw new Error('Les images du profil dépassent la limite de partage. Réduis leur taille.')
   }
   if (profile.about.length > 190) throw new Error('La bio ne peut pas dépasser 190 caractères.')
-  if (![profile.bannerColor, profile.effectColor, profile.nameColor, profile.themeColor, profile.textColor]
+  if (profile.status.length > 60) throw new Error('Le statut ne peut pas dépasser 60 caractères.')
+  if (!Number.isInteger(profile.accountLevel) || profile.accountLevel < 1 || profile.accountLevel > 100) {
+    throw new Error('Le niveau personnalisé doit être compris entre 1 et 100.')
+  }
+  if (![profile.avatarScale, profile.bannerScale].every((value) => Number.isFinite(value) && value >= 1 && value <= 2.5)
+    || ![profile.avatarPositionX, profile.avatarPositionY, profile.bannerPositionX, profile.bannerPositionY]
+      .every((value) => Number.isFinite(value) && value >= 0 && value <= 100)) {
+    throw new Error('Le cadrage du profil est invalide.')
+  }
+  if (![profile.nameSize, profile.nameWeight].every(Number.isInteger)
+    || profile.nameSize < 18 || profile.nameSize > 40
+    || ![400, 500, 600, 700, 800, 900].includes(profile.nameWeight)) {
+    throw new Error('Le style du pseudonyme est invalide.')
+  }
+  if (![profile.cardBorderWidth, profile.cardRadius, profile.cardOpacity].every(Number.isInteger)
+    || profile.cardBorderWidth < 0 || profile.cardBorderWidth > 3
+    || profile.cardRadius < 8 || profile.cardRadius > 28
+    || profile.cardOpacity < 40 || profile.cardOpacity > 100) {
+    throw new Error('Le style de la carte est invalide.')
+  }
+  if (!['none', 'gradient', 'glow'].includes(profile.nameEffect)
+    || !['none', 'soft', 'glow'].includes(profile.cardShadow)) {
+    throw new Error('Un effet de profil est invalide.')
+  }
+  if (!['subtle', 'solid', 'outline'].includes(profile.badgeStyle)
+    || !['pills', 'cards', 'minimal'].includes(profile.statsStyle)) {
+    throw new Error('Le style des badges ou statistiques est invalide.')
+  }
+  if (![profile.bannerColor, profile.effectColor, profile.nameColor, profile.nameGradientEnd, profile.themeColor, profile.textColor,
+    profile.cardGradientStart, profile.cardGradientEnd, profile.cardBorderColor, profile.gamingCardColor]
     .every((color) => /^#[\da-f]{6}$/i.test(color))) {
     throw new Error('Une couleur du profil est invalide.')
   }
@@ -449,6 +512,8 @@ export async function updateFirebasePublicProfile(
   await updateDoc(doc(getFirebaseFirestore(), 'users', uid), {
     nickname: profile.name.trim(),
     avatar: profile.avatar,
+    status: profile.status.trim(),
+    accountLevel: profile.accountLevel,
     about: profile.about.trim(),
     banner: profile.banner,
     bannerColor: profile.bannerColor,
@@ -456,10 +521,30 @@ export async function updateFirebasePublicProfile(
     avatarFrame: profile.avatarFrame,
     avatarEffect: profile.avatarEffect,
     effectColor: profile.effectColor,
+    avatarScale: profile.avatarScale,
+    avatarPositionX: profile.avatarPositionX,
+    avatarPositionY: profile.avatarPositionY,
+    bannerScale: profile.bannerScale,
+    bannerPositionX: profile.bannerPositionX,
+    bannerPositionY: profile.bannerPositionY,
     nameColor: profile.nameColor,
     nameStyle: profile.nameStyle,
+    nameSize: profile.nameSize,
+    nameWeight: profile.nameWeight,
+    nameEffect: profile.nameEffect,
+    nameGradientEnd: profile.nameGradientEnd,
+    badgeStyle: profile.badgeStyle,
+    statsStyle: profile.statsStyle,
     themeColor: profile.themeColor,
     textColor: profile.textColor,
+    cardGradientStart: profile.cardGradientStart,
+    cardGradientEnd: profile.cardGradientEnd,
+    cardBorderColor: profile.cardBorderColor,
+    cardBorderWidth: profile.cardBorderWidth,
+    cardRadius: profile.cardRadius,
+    cardOpacity: profile.cardOpacity,
+    cardShadow: profile.cardShadow,
+    gamingCardColor: profile.gamingCardColor,
   })
 }
 
@@ -487,20 +572,44 @@ export function subscribeFirebasePublicProfile(
       || typeof data.username !== 'string'
       || typeof data.publicId !== 'string'
       || (data.hideFromSearch !== undefined && typeof data.hideFromSearch !== 'boolean')
-      || (data.avatar !== undefined && typeof data.avatar !== 'string')
-      || (data.about !== undefined && typeof data.about !== 'string')
-      || (data.banner !== undefined && typeof data.banner !== 'string')
+      || (data.avatar !== undefined && (typeof data.avatar !== 'string' || data.avatar.length > 500_000))
+      || (data.status !== undefined && (typeof data.status !== 'string' || data.status.length > 60))
+      || (data.accountLevel !== undefined && (typeof data.accountLevel !== 'number' || !Number.isInteger(data.accountLevel) || data.accountLevel < 1 || data.accountLevel > 100))
+      || (data.about !== undefined && (typeof data.about !== 'string' || data.about.length > 190))
+      || (data.banner !== undefined && (typeof data.banner !== 'string' || data.banner.length > 500_000))
       || (data.bannerColor !== undefined
         && (typeof data.bannerColor !== 'string' || !/^#[\da-f]{6}$/i.test(data.bannerColor)))
       || (data.avatarOverlay !== undefined
         && (typeof data.avatarOverlay !== 'string' || data.avatarOverlay.length > 100_000))
+      || [data.avatar, data.banner, data.avatarOverlay].reduce(
+        (total, image) => total + (typeof image === 'string' ? image.length : 0),
+        0,
+      ) > 850_000
       || (data.avatarFrame !== undefined
         && (typeof data.avatarFrame !== 'string' || !['none', 'violet', 'gold'].includes(data.avatarFrame)))
       || (data.avatarEffect !== undefined
         && (typeof data.avatarEffect !== 'string' || !['none', 'glow', 'pulse', 'orbit'].includes(data.avatarEffect)))
+      || ['avatarScale', 'bannerScale'].some((key) => data[key] !== undefined
+        && (typeof data[key] !== 'number' || !Number.isFinite(data[key]) || data[key] < 1 || data[key] > 2.5))
+      || ['avatarPositionX', 'avatarPositionY', 'bannerPositionX', 'bannerPositionY'].some((key) => data[key] !== undefined
+        && (typeof data[key] !== 'number' || !Number.isFinite(data[key]) || data[key] < 0 || data[key] > 100))
       || (data.nameStyle !== undefined
         && (typeof data.nameStyle !== 'string' || !['normal', 'bold', 'italic', 'bold-italic'].includes(data.nameStyle)))
-      || [data.effectColor, data.nameColor, data.themeColor, data.textColor]
+      || (data.nameEffect !== undefined && (typeof data.nameEffect !== 'string' || !['none', 'gradient', 'glow'].includes(data.nameEffect)))
+      || (data.badgeStyle !== undefined && (typeof data.badgeStyle !== 'string' || !['subtle', 'solid', 'outline'].includes(data.badgeStyle)))
+      || (data.statsStyle !== undefined && (typeof data.statsStyle !== 'string' || !['pills', 'cards', 'minimal'].includes(data.statsStyle)))
+      || ['nameSize', 'nameWeight'].some((key) => data[key] !== undefined
+        && (typeof data[key] !== 'number' || !Number.isInteger(data[key])))
+      || (data.nameSize !== undefined && (data.nameSize < 18 || data.nameSize > 40))
+      || (data.nameWeight !== undefined && ![400, 500, 600, 700, 800, 900].includes(data.nameWeight))
+      || ['cardBorderWidth', 'cardRadius', 'cardOpacity'].some((key) => data[key] !== undefined
+        && (typeof data[key] !== 'number' || !Number.isInteger(data[key])))
+      || (data.cardBorderWidth !== undefined && (data.cardBorderWidth < 0 || data.cardBorderWidth > 3))
+      || (data.cardRadius !== undefined && (data.cardRadius < 8 || data.cardRadius > 28))
+      || (data.cardOpacity !== undefined && (data.cardOpacity < 40 || data.cardOpacity > 100))
+      || (data.cardShadow !== undefined && (typeof data.cardShadow !== 'string' || !['none', 'soft', 'glow'].includes(data.cardShadow)))
+      || [data.effectColor, data.nameColor, data.nameGradientEnd, data.themeColor, data.textColor, data.cardGradientStart,
+        data.cardGradientEnd, data.cardBorderColor, data.gamingCardColor]
         .some((color) => color !== undefined && (typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color)))
     ) {
       onError(new Error('Le profil public de cet ami est invalide.'))
@@ -513,21 +622,43 @@ export function subscribeFirebasePublicProfile(
       publicId: data.publicId,
       hideFromSearch: data.hideFromSearch === true,
       avatar: typeof data.avatar === 'string' ? data.avatar : '',
+      status: typeof data.status === 'string' ? data.status : '',
+      accountLevel: typeof data.accountLevel === 'number' ? data.accountLevel : 1,
       about: typeof data.about === 'string' ? data.about : '',
       banner: typeof data.banner === 'string' ? data.banner : '',
-      bannerColor: typeof data.bannerColor === 'string' ? data.bannerColor : '#34314e',
+      bannerColor: typeof data.bannerColor === 'string' ? data.bannerColor : '#392c47',
       avatarOverlay: typeof data.avatarOverlay === 'string' ? data.avatarOverlay : '',
       avatarFrame: data.avatarFrame === 'violet' || data.avatarFrame === 'gold' ? data.avatarFrame : 'none',
       avatarEffect: data.avatarEffect === 'glow' || data.avatarEffect === 'pulse' || data.avatarEffect === 'orbit'
         ? data.avatarEffect
         : 'none',
       effectColor: typeof data.effectColor === 'string' ? data.effectColor : '#8e7bff',
-      nameColor: typeof data.nameColor === 'string' ? data.nameColor : '#202127',
+      avatarScale: typeof data.avatarScale === 'number' ? data.avatarScale : 1,
+      avatarPositionX: typeof data.avatarPositionX === 'number' ? data.avatarPositionX : 50,
+      avatarPositionY: typeof data.avatarPositionY === 'number' ? data.avatarPositionY : 50,
+      bannerScale: typeof data.bannerScale === 'number' ? data.bannerScale : 1,
+      bannerPositionX: typeof data.bannerPositionX === 'number' ? data.bannerPositionX : 50,
+      bannerPositionY: typeof data.bannerPositionY === 'number' ? data.bannerPositionY : 50,
+      nameColor: typeof data.nameColor === 'string' ? data.nameColor : '#f5f2ff',
       nameStyle: data.nameStyle === 'bold' || data.nameStyle === 'italic' || data.nameStyle === 'bold-italic'
         ? data.nameStyle
         : 'normal',
-      themeColor: typeof data.themeColor === 'string' ? data.themeColor : '#d6cdd1',
-      textColor: typeof data.textColor === 'string' ? data.textColor : '#29272b',
+      nameSize: typeof data.nameSize === 'number' ? data.nameSize : 26,
+      nameWeight: typeof data.nameWeight === 'number' ? data.nameWeight : 800,
+      nameEffect: data.nameEffect === 'gradient' || data.nameEffect === 'glow' ? data.nameEffect : 'none',
+      nameGradientEnd: typeof data.nameGradientEnd === 'string' ? data.nameGradientEnd : '#ff8cb4',
+      badgeStyle: data.badgeStyle === 'solid' || data.badgeStyle === 'outline' ? data.badgeStyle : 'subtle',
+      statsStyle: data.statsStyle === 'cards' || data.statsStyle === 'minimal' ? data.statsStyle : 'pills',
+      themeColor: typeof data.themeColor === 'string' ? data.themeColor : '#191923',
+      textColor: typeof data.textColor === 'string' ? data.textColor : '#f1eff7',
+      cardGradientStart: typeof data.cardGradientStart === 'string' ? data.cardGradientStart : '#231d32',
+      cardGradientEnd: typeof data.cardGradientEnd === 'string' ? data.cardGradientEnd : '#251c28',
+      cardBorderColor: typeof data.cardBorderColor === 'string' ? data.cardBorderColor : '#806cff',
+      cardBorderWidth: typeof data.cardBorderWidth === 'number' ? data.cardBorderWidth : 1,
+      cardRadius: typeof data.cardRadius === 'number' ? data.cardRadius : 18,
+      cardOpacity: typeof data.cardOpacity === 'number' ? data.cardOpacity : 100,
+      cardShadow: data.cardShadow === 'soft' || data.cardShadow === 'glow' ? data.cardShadow : 'none',
+      gamingCardColor: typeof data.gamingCardColor === 'string' ? data.gamingCardColor : '#4e3772',
     })
   }, onError)
 }

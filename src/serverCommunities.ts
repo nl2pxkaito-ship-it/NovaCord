@@ -1,3 +1,5 @@
+import { COMMUNITY_SOUND_CATALOG } from '../shared/communityBoosts'
+
 export type CommunityPermission =
   | 'viewChannels'
   | 'sendMessages'
@@ -17,6 +19,14 @@ export type CommunityRole = {
 export type CommunityEmoji = { id: string; name: string; value: string }
 export type CommunitySticker = { id: string; name: string; url: string }
 export type CommunityAccessSettings = { requireVerifiedEmail: boolean }
+export type CommunityBoostStatus = {
+  boosted: boolean
+  boostCount: number
+  count: number
+  available: number
+  spent: number
+  total: number
+}
 export type Community = {
   id: string
   name: string
@@ -26,6 +36,9 @@ export type Community = {
   ownerUid?: string
   description?: string
   tag?: string
+  icon?: string
+  serverBanner?: string
+  activeBoostLevel?: number
   emojis?: CommunityEmoji[]
   stickers?: CommunitySticker[]
   soundboard?: string[]
@@ -194,9 +207,25 @@ export function isCommunity(value: unknown): value is Community {
     ))
     && (value.description === undefined || (typeof value.description === 'string' && value.description.length <= 300))
     && (value.tag === undefined || (typeof value.tag === 'string' && /^[A-Z0-9]{0,4}$/.test(value.tag)))
+    && (value.icon === undefined || (
+      typeof value.icon === 'string'
+      && value.icon.length <= 25_000
+      && /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(value.icon)
+    ))
+    && (value.serverBanner === undefined || (
+      typeof value.serverBanner === 'string'
+      && value.serverBanner.length <= 60_000
+      && /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(value.serverBanner)
+    ))
+    && (value.activeBoostLevel === undefined || (
+      typeof value.activeBoostLevel === 'number'
+      && Number.isInteger(value.activeBoostLevel)
+      && value.activeBoostLevel >= 0
+      && value.activeBoostLevel <= 3
+    ))
     && (value.emojis === undefined || (
       Array.isArray(value.emojis)
-      && value.emojis.length <= 50
+      && value.emojis.length <= 250
       && value.emojis.every((emoji) => isRecord(emoji)
         && typeof emoji.id === 'string'
         && /^[A-Za-z0-9_-]{1,80}$/.test(emoji.id)
@@ -208,7 +237,7 @@ export function isCommunity(value: unknown): value is Community {
     ))
     && (value.stickers === undefined || (
       Array.isArray(value.stickers)
-      && value.stickers.length <= 30
+      && value.stickers.length <= 60
       && value.stickers.every((sticker) => isRecord(sticker)
         && typeof sticker.id === 'string'
         && /^[A-Za-z0-9_-]{1,80}$/.test(sticker.id)
@@ -219,8 +248,11 @@ export function isCommunity(value: unknown): value is Community {
     ))
     && (value.soundboard === undefined || (
       Array.isArray(value.soundboard)
-      && value.soundboard.length <= 4
-      && value.soundboard.every((sound) => typeof sound === 'string' && ['ping', 'boop', 'alert', 'win'].includes(sound))
+      && value.soundboard.length <= COMMUNITY_SOUND_CATALOG.length
+      && value.soundboard.every((sound) => (
+        typeof sound === 'string'
+        && COMMUNITY_SOUND_CATALOG.some((item) => item.id === sound)
+      ))
     ))
     && (value.access === undefined || (
       isRecord(value.access)
@@ -237,6 +269,29 @@ export function isCommunityInvite(value: unknown): value is CommunityInvite {
     && typeof value.uses === 'number'
     && (value.revoked === 0 || value.revoked === 1)
     && typeof value.created_at === 'string'
+}
+
+export function getCommunityInviteCode(input: string): string {
+  const value = input.trim()
+  const queryCode = /[?&]invite=([^&#]+)/.exec(value)?.[1]
+  if (queryCode) return queryCode
+  return value.split('/').filter(Boolean).at(-1)?.split(/[?#]/, 1)[0] ?? ''
+}
+
+export function isCommunityBoostStatus(value: unknown): value is CommunityBoostStatus {
+  return isRecord(value)
+    && typeof value.boosted === 'boolean'
+    && Number.isInteger(value.boostCount)
+    && Number(value.boostCount) >= 0
+    && Number.isInteger(value.count)
+    && Number(value.count) >= 0
+    && Number.isInteger(value.available)
+    && Number(value.available) >= 0
+    && Number.isInteger(value.spent)
+    && Number(value.spent) >= 0
+    && Number.isInteger(value.total)
+    && Number(value.total) >= 0
+    && Number(value.available) + Number(value.spent) === Number(value.total)
 }
 
 export function isCommunityBan(value: unknown): value is CommunityBan {

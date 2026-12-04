@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Camera, Copy, Mic, MicOff, MonitorUp, PhoneOff, Plus, Volume2, X } from 'lucide-react'
 import type { Room, Track } from 'livekit-client'
 import { fetchLiveKitVoiceCredentials, formatLiveKitVoiceError } from './firebaseAuth'
+import { COMMUNITY_SOUND_CATALOG } from '../shared/communityBoosts'
 
 type VoiceChannel = { id: string; name: string }
 type ParticipantCard = {
@@ -24,11 +25,26 @@ type MediaTile = {
 type SoundClip = { id: string; file: File }
 
 const soundEffects = [
-  { id: 'ping', label: 'Ping', startHz: 880, endHz: 660, duration: 0.18, wave: 'sine' as OscillatorType },
-  { id: 'boop', label: 'Boop', startHz: 480, endHz: 260, duration: 0.28, wave: 'triangle' as OscillatorType },
-  { id: 'alert', label: 'Alerte', startHz: 740, endHz: 370, duration: 0.42, wave: 'square' as OscillatorType },
-  { id: 'win', label: 'Victoire', startHz: 520, endHz: 1040, duration: 0.55, wave: 'sawtooth' as OscillatorType },
-]
+  { id: 'ping', startHz: 880, endHz: 660, duration: 0.18, wave: 'sine' as OscillatorType },
+  { id: 'boop', startHz: 480, endHz: 260, duration: 0.28, wave: 'triangle' as OscillatorType },
+  { id: 'alert', startHz: 740, endHz: 370, duration: 0.42, wave: 'square' as OscillatorType },
+  { id: 'win', startHz: 520, endHz: 1040, duration: 0.55, wave: 'sawtooth' as OscillatorType },
+  { id: 'chime', startHz: 1040, endHz: 780, duration: 0.34, wave: 'sine' as OscillatorType },
+  { id: 'pop', startHz: 280, endHz: 90, duration: 0.13, wave: 'sine' as OscillatorType },
+  { id: 'laser', startHz: 1320, endHz: 110, duration: 0.31, wave: 'triangle' as OscillatorType },
+  { id: 'whoosh', startHz: 600, endHz: 180, duration: 0.4, wave: 'sawtooth' as OscillatorType },
+  { id: 'heartbeat', startHz: 100, endHz: 70, duration: 0.25, wave: 'square' as OscillatorType },
+  { id: 'bounce', startHz: 220, endHz: 660, duration: 0.3, wave: 'triangle' as OscillatorType },
+  { id: 'glitch', startHz: 460, endHz: 120, duration: 0.2, wave: 'square' as OscillatorType },
+  { id: 'spark', startHz: 1500, endHz: 800, duration: 0.28, wave: 'sine' as OscillatorType },
+  { id: 'horn', startHz: 330, endHz: 220, duration: 0.5, wave: 'sawtooth' as OscillatorType },
+  { id: 'boing', startHz: 180, endHz: 800, duration: 0.4, wave: 'triangle' as OscillatorType },
+  { id: 'sweep', startHz: 300, endHz: 1200, duration: 0.5, wave: 'sine' as OscillatorType },
+  { id: 'drum', startHz: 160, endHz: 60, duration: 0.22, wave: 'triangle' as OscillatorType },
+].map((sound) => ({
+  ...sound,
+  label: COMMUNITY_SOUND_CATALOG.find((item) => item.id === sound.id)?.label ?? sound.id,
+}))
 
 function isRoomCode(value: string): boolean {
   return /^[A-Za-z0-9_-]{16,64}$/.test(value.trim())
@@ -111,6 +127,7 @@ function VoiceMediaTile({ tile }: { tile: MediaTile }) {
 
 export function VoiceRoomView({
   channel,
+  communityId,
   profileName,
   participantAvatars,
   availableSounds,
@@ -120,6 +137,7 @@ export function VoiceRoomView({
   onToggleMute,
 }: {
   channel: VoiceChannel
+  communityId: string
   profileName: string
   participantAvatars: Record<string, string>
   availableSounds?: string[]
@@ -129,7 +147,7 @@ export function VoiceRoomView({
   onToggleMute: () => void
 }) {
   const visibleSoundEffects = availableSounds === undefined
-    ? soundEffects
+    ? soundEffects.slice(0, 4)
     : soundEffects.filter((sound) => availableSounds.includes(sound.id))
   const [roomCode, setRoomCode] = useState(() => readRoomCode(channel.id))
   const [isConnecting, setIsConnecting] = useState(false)
@@ -231,7 +249,7 @@ export function VoiceRoomView({
       activeRoom.on(liveKit.RoomEvent.ActiveSpeakersChanged, refresh)
       activeRoom.on(liveKit.RoomEvent.Disconnected, onDisconnected)
 
-      const { serverUrl, token } = await fetchLiveKitVoiceCredentials(code, profileName)
+      const { serverUrl, token } = await fetchLiveKitVoiceCredentials(code, profileName, communityId, channel.id)
       if (!mountedRef.current) {
         roomRef.current = null
         await activeRoom.disconnect()

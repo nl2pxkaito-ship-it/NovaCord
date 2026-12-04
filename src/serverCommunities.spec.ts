@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   groupCommunityMembersByRole,
+  getCommunityInviteCode,
   isCommunity,
   isCommunityChatMessage,
   isMessageAttachment,
@@ -40,6 +41,14 @@ describe('shared community response validation', () => {
       ...validCommunity,
       roles: [{ ...validCommunity.roles[0], permissions: ['manage-everything'] }],
     })).toBe(false)
+  })
+})
+
+describe('community invite links', () => {
+  it('extracts an invite code from a raw code, a query link, or a path link', () => {
+    expect(getCommunityInviteCode('ABCD1234')).toBe('ABCD1234')
+    expect(getCommunityInviteCode('https://novacord.example/?invite=ABCD1234')).toBe('ABCD1234')
+    expect(getCommunityInviteCode('https://novacord.example/invite/ABCD1234?source=share')).toBe('ABCD1234')
   })
 })
 

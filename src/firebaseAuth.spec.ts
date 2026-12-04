@@ -228,7 +228,7 @@ describe('Firebase email verification', () => {
     vi.stubGlobal('fetch', fetchMock)
     const { fetchLiveKitVoiceCredentials } = await import('./firebaseAuth')
 
-    await expect(fetchLiveKitVoiceCredentials('room-name_12345678', 'Member')).resolves.toEqual({
+    await expect(fetchLiveKitVoiceCredentials('room-name_12345678', 'Member', 'community-id', 'voice-channel')).resolves.toEqual({
       serverUrl: 'wss://livekit.example.com',
       token: 'signed-livekit-token',
     })
@@ -236,7 +236,12 @@ describe('Firebase email verification', () => {
       'https://api.example.com/api/backend/voice-token',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ roomName: 'room-name_12345678', displayName: 'Member' }),
+        body: JSON.stringify({
+          roomName: 'room-name_12345678',
+          displayName: 'Member',
+          communityId: 'community-id',
+          channelId: 'voice-channel',
+        }),
       }),
     )
   })

@@ -1,4 +1,10 @@
 import { createRemoteJWKSet, importPKCS8, jwtVerify, SignJWT } from 'jose'
+import {
+  COMMUNITY_SOUND_CATALOG,
+  getCommunityBoostLevel,
+  getCommunityBoostLimits,
+  getNitroBoostQuota,
+} from '../../shared/communityBoosts'
 import { hasFreeNitroEntitlement, rootOwnerUid } from './ownerNitro'
 
 interface Env {
@@ -88,6 +94,10 @@ interface CommunityData extends Record<string, unknown> {
 interface CommunityRolePermissions {
   id: string
   permissions: string[]
+}
+
+interface CommunityRoleConfiguration extends CommunityRolePermissions {
+  name: string
 }
 
 interface PrivateAccountRow {
@@ -610,7 +620,18 @@ async function createVoiceToken(request: Request, env: Env): Promise<Response> {
   const data = await readJson(request)
   const roomName = typeof data.roomName === 'string' ? data.roomName.trim() : ''
   const displayName = typeof data.displayName === 'string' ? data.displayName.trim().slice(0, 48) : ''
+  const communityId = typeof data.communityId === 'string' ? data.communityId : ''
+  const channelId = typeof data.channelId === 'string' ? data.channelId : ''
   if (!liveKitRoomPattern.test(roomName)) throw new HttpError(400, 'Le code du salon vocal est invalide.')
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(communityId) || !/^[A-Za-z0-9_-]{1,80}$/.test(channelId)) {
+    throw new HttpError(400, 'Le serveur ou le salon vocal est invalide.')
+  }
+  const community = await getCommunity(env, communityId)
+  await requireCommunityPermission(env, user, community, 'joinVoice')
+  const communityData = parseCommunityJson(community.community_json)
+  const voiceChannel = (communityData.channels as Array<Record<string, unknown>>)
+    .find((channel) => channel.id === channelId && channel.type === 'voice')
+  if (!voiceChannel) throw new HttpError(404, 'Ce salon vocal n’existe pas.')
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(user.uid)))
   const metadata = `u_${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
   return response(await createLiveKitToken(env, crypto.randomUUID(), displayName, roomName, false, metadata))
@@ -675,7 +696,14 @@ const communityPermissions = new Set([
   'manageServer',
 ])
 
-function isCommunityData(value: unknown): value is CommunityData {
+function isCommunityImage(value: unknown, maximumLength: number): value is string {
+  return typeof value === 'string'
+    && value.length <= maximumLength
+    && /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)
+}
+
+function isCommunityData(value: unknown, maximumBoostLevel = 3): value is CommunityData {
+  const limits = getCommunityBoostLimits(maximumBoostLevel)
   if (!isRecord(value)
     || typeof value.id !== 'string'
     || !/^[A-Za-z0-9_-]{1,80}$/.test(value.id)
@@ -714,18 +742,27 @@ function isCommunityData(value: unknown): value is CommunityData {
       || typeof role.color !== 'string'
       || !/^#[0-9A-Fa-f]{6}$/.test(role.color)
       || !Array.isArray(role.permissions)
-      || !role.permissions.every((permission) => typeof permission === 'string' && communityPermissions.has(permission))) return false
+      || !role.permissions.every((permission) => typeof permission === 'string' && communityPermissions.has(permission))
+      || (role.icon !== undefined && (typeof role.icon !== 'string' || role.icon.length > 4))) return false
     roleIds.add(role.id)
   }
 
   if (value.description !== undefined && (typeof value.description !== 'string' || value.description.length > 300)) return false
   if (value.tag !== undefined && (typeof value.tag !== 'string' || !/^[A-Z0-9]{0,4}$/.test(value.tag))) return false
+  if (value.icon !== undefined && !isCommunityImage(value.icon, 25_000)) return false
+  if (value.serverBanner !== undefined && !isCommunityImage(value.serverBanner, 60_000)) return false
+  if (value.activeBoostLevel !== undefined
+    && (!Number.isInteger(value.activeBoostLevel)
+      || Number(value.activeBoostLevel) < 0
+      || Number(value.activeBoostLevel) > 3
+      || Number(value.activeBoostLevel) > maximumBoostLevel)) return false
+  if (value.serverBanner !== undefined && maximumBoostLevel < 3) return false
   if (value.ownerUid !== undefined && typeof value.ownerUid !== 'string') return false
   if (value.access !== undefined
     && (!isRecord(value.access) || typeof value.access.requireVerifiedEmail !== 'boolean')) return false
   if (value.emojis !== undefined && (
     !Array.isArray(value.emojis)
-    || value.emojis.length > 50
+    || value.emojis.length > limits.emojiLimit
     || !value.emojis.every((emoji) => isRecord(emoji)
       && typeof emoji.id === 'string'
       && /^[A-Za-z0-9_-]{1,80}$/.test(emoji.id)
@@ -737,7 +774,7 @@ function isCommunityData(value: unknown): value is CommunityData {
   )) return false
   if (value.stickers !== undefined && (
     !Array.isArray(value.stickers)
-    || value.stickers.length > 30
+    || value.stickers.length > limits.stickerLimit
     || !value.stickers.every((sticker) => {
       if (!isRecord(sticker)
         || typeof sticker.id !== 'string'
@@ -751,10 +788,10 @@ function isCommunityData(value: unknown): value is CommunityData {
       }
     })
   )) return false
-  const allowedSoundIds = new Set(['ping', 'boop', 'alert', 'win'])
+  const allowedSoundIds = new Set<string>(COMMUNITY_SOUND_CATALOG.map((sound) => sound.id))
   if (value.soundboard !== undefined && (
     !Array.isArray(value.soundboard)
-    || value.soundboard.length > allowedSoundIds.size
+    || value.soundboard.length > limits.soundboardSlots
     || !value.soundboard.every((sound) => typeof sound === 'string' && allowedSoundIds.has(sound))
   )) return false
   return true
@@ -797,6 +834,25 @@ async function requireCommunityPermission(
   if (!allowed) throw new HttpError(403, 'Tu n’as pas la permission nécessaire pour cette action.')
 }
 
+async function requireOneOfCommunityPermissions(
+  env: Env,
+  user: AuthenticatedUser,
+  community: CommunityRow,
+  permissions: readonly string[],
+): Promise<void> {
+  if (community.owner_uid === user.uid) return
+  const member = await env.DB.prepare(
+    'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+  ).bind(community.id, user.uid).first<{ role_ids_json: string }>()
+  if (!member) throw new HttpError(403, 'Tu ne fais pas partie de ce serveur.')
+  const communityData = parseCommunityJson(community.community_json)
+  const roles = communityData.roles as CommunityRolePermissions[]
+  const roleIds = parseRoleIds(member.role_ids_json)
+  if (!permissions.some((permission) => hasCommunityRolePermission(roles, roleIds, permission))) {
+    throw new HttpError(403, 'Tu n’as pas la permission nécessaire pour cette action.')
+  }
+}
+
 export function hasCommunityRolePermission(
   roles: readonly CommunityRolePermissions[],
   roleIds: readonly string[],
@@ -810,14 +866,61 @@ export function canAssignCommunityRoles(
   roles: readonly CommunityRolePermissions[],
   actorRoleIds: readonly string[],
   targetRoleIds: readonly string[],
+  existingTargetRoleIds: readonly string[] = [],
 ): boolean {
+  const actorPositions = roles
+    .map((role, index) => actorRoleIds.includes(role.id) ? index : -1)
+    .filter((index) => index >= 0)
+  if (actorPositions.length === 0) return false
+  const highestActorPosition = Math.min(...actorPositions)
   const actorPermissions = new Set(roles
     .filter((role) => actorRoleIds.includes(role.id))
     .flatMap((role) => role.permissions))
-  const targetPermissions = roles
-    .filter((role) => targetRoleIds.includes(role.id))
-    .flatMap((role) => role.permissions)
-  return targetPermissions.every((permission) => actorPermissions.has(permission))
+  const existingTargetRoles = new Set(existingTargetRoleIds)
+  const targetRoles = new Set(targetRoleIds)
+  return roles.every((role, index) => {
+    const wasAssigned = existingTargetRoles.has(role.id)
+    const willBeAssigned = targetRoles.has(role.id)
+    if (index <= highestActorPosition) return wasAssigned === willBeAssigned
+    if (!willBeAssigned || wasAssigned) return true
+    return role.permissions.every((permission) => actorPermissions.has(permission))
+  })
+}
+
+export function canManageCommunityRoleChanges(
+  existingRoles: readonly CommunityRoleConfiguration[],
+  nextRoles: readonly CommunityRoleConfiguration[],
+  actorRoleIds: readonly string[],
+): boolean {
+  const actorPositions = existingRoles
+    .map((role, index) => actorRoleIds.includes(role.id) ? index : -1)
+    .filter((index) => index >= 0)
+  if (actorPositions.length === 0) return false
+  const highestActorPosition = Math.min(...actorPositions)
+  const actorPermissions = new Set(existingRoles
+    .filter((role) => actorRoleIds.includes(role.id))
+    .flatMap((role) => role.permissions))
+  if (existingRoles.slice(0, highestActorPosition + 1).some((role, index) => nextRoles[index]?.id !== role.id)) {
+    return false
+  }
+  const nextById = new Map(nextRoles.map((role) => [role.id, role]))
+  const existingById = new Map(existingRoles.map((role) => [role.id, role]))
+  for (const [index, role] of nextRoles.entries()) {
+    const previous = existingById.get(role.id)
+    if (previous?.name === '@everyone' && role.name !== '@everyone') return false
+    if (previous && existingRoles.indexOf(previous) <= highestActorPosition) {
+      if (JSON.stringify(previous) !== JSON.stringify(role)) return false
+      continue
+    }
+    const grantedPermissions = role.permissions.filter((permission) => !previous?.permissions.includes(permission))
+    if (index <= highestActorPosition || !grantedPermissions.every((permission) => actorPermissions.has(permission))) {
+      return false
+    }
+  }
+  return existingRoles.every((role) => (
+    nextById.has(role.id)
+    || (role.name !== '@everyone' && existingRoles.indexOf(role) > highestActorPosition)
+  ))
 }
 
 function parseRoleIds(serialized: string): string[] {
@@ -1005,7 +1108,7 @@ function publicCommunity(community: Record<string, unknown>, ownerUid: string): 
 
 async function createCommunity(env: Env, user: AuthenticatedUser, data: Record<string, unknown>): Promise<Response> {
   const community = data.community
-  if (!isCommunityData(community)) throw new HttpError(400, 'Les paramètres du serveur sont invalides.')
+  if (!isCommunityData(community, 0)) throw new HttpError(400, 'Les paramètres du serveur sont invalides.')
   if (JSON.stringify(community).length > 100_000) throw new HttpError(413, 'Les paramètres du serveur sont trop volumineux.')
   const ownedCount = await env.DB.prepare(
     'SELECT COUNT(*) AS count FROM communities WHERE owner_uid = ?',
@@ -1033,12 +1136,118 @@ async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<s
   if (!isCommunityData(community)) throw new HttpError(400, 'Les paramètres du serveur sont invalides.')
   if (JSON.stringify(community).length > 100_000) throw new HttpError(413, 'Les paramètres du serveur sont trop volumineux.')
   const existing = await getCommunity(env, community.id)
-  await requireCommunityPermission(env, user, existing, 'manageServer')
-  await env.DB.prepare(
+  const existingData = parseCommunityJson(existing.community_json)
+  const existingRoles = existingData.roles as CommunityRoleConfiguration[]
+  const requestedRoles = community.roles as CommunityRoleConfiguration[]
+  const communityForStorage = { ...community }
+  delete communityForStorage.ownerUid
+  const everyoneRole = existingRoles.find((role) => role.name === '@everyone')
+  const requestedEveryoneRoles = requestedRoles.filter((role) => role.name === '@everyone')
+  if (everyoneRole && (
+    requestedEveryoneRoles.length !== 1
+    || requestedEveryoneRoles[0]?.id !== everyoneRole.id
+    || requestedRoles.at(-1)?.id !== everyoneRole.id
+  )) {
+    throw new HttpError(400, 'Le rôle @everyone doit rester présent et au bas de la hiérarchie.')
+  }
+  const authorizationCommunity = { ...community }
+  const authorizationExisting = { ...existingData }
+  delete authorizationCommunity.ownerUid
+  delete authorizationExisting.ownerUid
+  const existingChannels = Array.isArray(existingData.channels) ? existingData.channels : []
+  const rolesChanged = JSON.stringify(community.roles) !== JSON.stringify(existingData.roles)
+  const channelsChanged = JSON.stringify(community.channels) !== JSON.stringify(existingChannels)
+  const onlyRoleAndChannelChanges = JSON.stringify({
+    ...authorizationCommunity,
+    roles: authorizationExisting.roles,
+    channels: existingChannels,
+  }) === JSON.stringify(authorizationExisting)
+  const onlyChannelsAdded = channelsChanged
+    && community.channels.length > existingChannels.length
+    && existingChannels.every((channel, index) => (
+      JSON.stringify(channel) === JSON.stringify(community.channels[index])
+    ))
+
+  if (rolesChanged) {
+    await requireCommunityPermission(env, user, existing, 'manageRoles')
+    if (user.uid !== existing.owner_uid) {
+      const actor = await env.DB.prepare(
+        'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+      ).bind(community.id, user.uid).first<{ role_ids_json: string }>()
+      if (!canManageCommunityRoleChanges(
+        existingRoles,
+        requestedRoles,
+        parseRoleIds(actor?.role_ids_json ?? '[]'),
+      )) {
+        throw new HttpError(403, 'Tu ne peux gérer que les rôles situés sous ton rôle le plus élevé.')
+      }
+    }
+  }
+  if (channelsChanged && onlyChannelsAdded) {
+    await requireCommunityPermission(env, user, existing, 'createChannels')
+  }
+  if (!onlyRoleAndChannelChanges || (channelsChanged && !onlyChannelsAdded)) {
+    await requireCommunityPermission(env, user, existing, 'manageServer')
+  }
+
+  const boostCount = await env.DB.prepare(
+    'SELECT COUNT(*) AS count FROM community_boost_allocations WHERE community_id = ?',
+  ).bind(community.id).first<{ count: number }>()
+  const earnedLevel = getCommunityBoostLevel(boostCount?.count ?? 0)
+  const requestedLevel = typeof community.activeBoostLevel === 'number' ? community.activeBoostLevel : 0
+  const existingLevel = typeof existingData.activeBoostLevel === 'number' ? existingData.activeBoostLevel : 0
+  if (requestedLevel > earnedLevel && requestedLevel > existingLevel) {
+    throw new HttpError(403, 'Ce niveau de boosts n’est pas encore débloqué.')
+  }
+  const activeLevel = Math.min(requestedLevel, earnedLevel)
+  const limits = getCommunityBoostLimits(activeLevel)
+  const newEmojis = Array.isArray(community.emojis) ? community.emojis.length : 0
+  const oldEmojis = Array.isArray(existingData.emojis) ? existingData.emojis.length : 0
+  const newStickers = Array.isArray(community.stickers) ? community.stickers.length : 0
+  const oldStickers = Array.isArray(existingData.stickers) ? existingData.stickers.length : 0
+  const newSounds = Array.isArray(community.soundboard) ? community.soundboard.length : 0
+  const oldSounds = Array.isArray(existingData.soundboard) ? existingData.soundboard.length : 0
+  if ((newEmojis > limits.emojiLimit && newEmojis > oldEmojis)
+    || (newStickers > limits.stickerLimit && newStickers > oldStickers)
+    || (newSounds > limits.soundboardSlots && newSounds > oldSounds)) {
+    throw new HttpError(403, 'Un niveau de boosts supérieur est requis pour augmenter cette capacité.')
+  }
+  if (typeof community.serverBanner === 'string'
+    && community.serverBanner !== existingData.serverBanner
+    && activeLevel < 3) {
+    throw new HttpError(403, 'La bannière du serveur est débloquée au niveau 3 (14 boosts).')
+  }
+  const statements = [env.DB.prepare(
     'UPDATE communities SET community_json = ?, updated_at = ? WHERE id = ?',
-  ).bind(JSON.stringify(community), new Date().toISOString(), community.id).run()
+  ).bind(JSON.stringify(communityForStorage), new Date().toISOString(), community.id)]
+  if (rolesChanged) {
+    const nextRoleIds = new Set(requestedRoles.map((role) => role.id))
+    const removedRoleIds = existingRoles
+      .filter((role) => !nextRoleIds.has(role.id))
+      .map((role) => role.id)
+    if (removedRoleIds.length > 0) {
+      const placeholders = removedRoleIds.map(() => '?').join(', ')
+      statements.push(env.DB.prepare(
+        `UPDATE community_members
+         SET role_ids_json = CASE
+           WHEN json_valid(role_ids_json) THEN COALESCE((
+             SELECT json_group_array(assigned_role.value)
+             FROM json_each(community_members.role_ids_json) AS assigned_role
+             WHERE assigned_role.value NOT IN (${placeholders})
+           ), '[]')
+           ELSE '[]'
+         END
+         WHERE community_id = ?
+           AND (NOT json_valid(role_ids_json) OR EXISTS (
+             SELECT 1 FROM json_each(community_members.role_ids_json) AS assigned_role
+             WHERE assigned_role.value IN (${placeholders})
+           ))`,
+      ).bind(...removedRoleIds, community.id, ...removedRoleIds))
+    }
+  }
+  await env.DB.batch(statements)
   await logCommunityAction(env, community.id, user.uid, 'settings-updated', 'Paramètres du serveur modifiés.')
-  return response({ community: publicCommunity(community, existing.owner_uid) })
+  return response({ community: publicCommunity(communityForStorage, existing.owner_uid) })
 }
 
 async function deleteCommunity(env: Env, user: AuthenticatedUser, data: Record<string, unknown>): Promise<Response> {
@@ -1329,6 +1538,58 @@ async function createCommunityInvite(
   return response({ invite })
 }
 
+async function getUserBoostQuota(env: Env, user: AuthenticatedUser): Promise<number> {
+  const freeNitro = await hasFreeNitroEntitlement(user.uid, user.idToken, env.FIREBASE_PROJECT_ID)
+  const subscription = await env.DB.prepare(
+    'SELECT plan, status, current_period_end FROM nitro_subscriptions WHERE firebase_uid = ?',
+  ).bind(user.uid).first<{ plan: string | null; status: string | null; current_period_end: number | null }>()
+  const paidPlan = subscription?.plan
+    && (subscription.status === 'active' || subscription.status === 'trialing')
+    && (subscription.current_period_end === null || subscription.current_period_end * 1000 > Date.now())
+    ? subscription.plan
+    : null
+  return getNitroBoostQuota(paidPlan, freeNitro)
+}
+
+async function getCommunityBoostStatus(
+  env: Env,
+  user: AuthenticatedUser,
+  communityId: string,
+): Promise<{
+  boosted: boolean
+  boostCount: number
+  count: number
+  available: number
+  spent: number
+  total: number
+}> {
+  const total = await getUserBoostQuota(env, user)
+  await env.DB.prepare(
+    'DELETE FROM community_boost_allocations WHERE firebase_uid = ? AND slot > ?',
+  ).bind(user.uid, total).run()
+  const [mine, community, spent] = await Promise.all([
+    env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM community_boost_allocations WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(communityId, user.uid).first<{ count: number }>(),
+    env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM community_boost_allocations WHERE community_id = ?',
+    ).bind(communityId).first<{ count: number }>(),
+    env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM community_boost_allocations WHERE firebase_uid = ?',
+    ).bind(user.uid).first<{ count: number }>(),
+  ])
+  const boostCount = mine?.count ?? 0
+  const spentCount = spent?.count ?? 0
+  return {
+    boosted: boostCount > 0,
+    boostCount,
+    count: community?.count ?? 0,
+    available: Math.max(0, total - spentCount),
+    spent: spentCount,
+    total,
+  }
+}
+
 async function communityAction(request: Request, env: Env): Promise<Response> {
   const user = await authenticate(request, env)
   let data: Record<string, unknown>
@@ -1354,7 +1615,7 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
   if (action === 'send-message') return sendCommunityMessage(env, user, community, data)
   if (action === 'create-invite') return createCommunityInvite(env, user, data)
   if (action === 'list-members') {
-    await requireCommunityPermission(env, user, community, 'viewChannels')
+    await requireOneOfCommunityPermissions(env, user, community, ['viewChannels', 'manageRoles'])
     const members = await env.DB.prepare(
       'SELECT firebase_uid, display_name, username, role_ids_json, joined_at FROM community_members WHERE community_id = ? ORDER BY joined_at ASC',
     ).bind(communityId).all<CommunityMemberRow>()
@@ -1391,20 +1652,25 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     const communityData = parseCommunityJson(community.community_json)
     const roles = communityData.roles as CommunityRolePermissions[]
     const validRoles = new Set(roles.map((role) => role.id))
-    if (roleIds.some((roleId) => !validRoles.has(roleId))) throw new HttpError(400, 'Un rôle sélectionné n’existe pas.')
+    if (roleIds.some((roleId) => !validRoles.has(roleId)) || new Set(roleIds).size !== roleIds.length) {
+      throw new HttpError(400, 'Un rôle sélectionné n’existe pas ou a été dupliqué.')
+    }
+    const target = await env.DB.prepare(
+      'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(communityId, targetUid).first<{ role_ids_json: string }>()
+    if (!target) throw new HttpError(404, 'Ce membre est introuvable.')
     if (community.owner_uid !== user.uid) {
       const actor = await env.DB.prepare(
         'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
       ).bind(communityId, user.uid).first<{ role_ids_json: string }>()
       const actorRoleIds = parseRoleIds(actor?.role_ids_json ?? '[]')
-      if (!canAssignCommunityRoles(roles, actorRoleIds, roleIds)) {
-        throw new HttpError(403, 'Tu ne peux pas attribuer des permissions supérieures aux tiennes.')
+      if (!canAssignCommunityRoles(roles, actorRoleIds, roleIds, parseRoleIds(target.role_ids_json))) {
+        throw new HttpError(403, 'Tu ne peux pas modifier des rôles à ta hauteur ou supérieurs, ni attribuer des permissions supérieures aux tiennes.')
       }
     }
-    const result = await env.DB.prepare(
+    await env.DB.prepare(
       'UPDATE community_members SET role_ids_json = ? WHERE community_id = ? AND firebase_uid = ?',
     ).bind(JSON.stringify(roleIds), communityId, targetUid).run()
-    if (!result.meta.changes) throw new HttpError(404, 'Ce membre est introuvable.')
     await logCommunityAction(env, communityId, user.uid, 'member-roles-updated', 'Rôles du membre modifiés.', targetUid)
     return response({ updated: true })
   }
@@ -1462,31 +1728,49 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     await requireCommunityPermission(env, user, community, 'viewChannels')
     if (action === 'toggle-boost') {
       if (data.boosted === true) {
-        const freeNitro = await hasFreeNitroEntitlement(user.uid, user.idToken, env.FIREBASE_PROJECT_ID)
-        const subscription = await env.DB.prepare(
-          "SELECT plan, status, current_period_end FROM nitro_subscriptions WHERE firebase_uid = ?",
-        ).bind(user.uid).first<{ plan: string | null; status: string | null; current_period_end: number | null }>()
-        const paidNitro = Boolean(subscription?.plan
-          && (subscription.status === 'active' || subscription.status === 'trialing')
-          && (subscription.current_period_end === null || subscription.current_period_end * 1000 > Date.now()))
-        if (!freeNitro && !paidNitro) throw new HttpError(403, 'Un abonnement Nitro actif est requis pour booster ce serveur.')
+        const quota = await getUserBoostQuota(env, user)
+        if (quota === 0) throw new HttpError(403, 'Un abonnement Nitro actif est requis pour booster ce serveur.')
         await env.DB.prepare(
-          'INSERT OR IGNORE INTO community_boosts (community_id, firebase_uid, created_at) VALUES (?, ?, ?)',
-        ).bind(communityId, user.uid, new Date().toISOString()).run()
+          'DELETE FROM community_boost_allocations WHERE firebase_uid = ? AND slot > ?',
+        ).bind(user.uid, quota).run()
+        const allocation = await env.DB.prepare(`
+          WITH candidate(slot) AS (VALUES (1), (2), (3))
+          INSERT INTO community_boost_allocations (firebase_uid, slot, community_id, created_at)
+          SELECT ?, candidate.slot, ?, ?
+          FROM candidate
+          WHERE candidate.slot <= ?
+            AND NOT EXISTS (
+              SELECT 1
+              FROM community_boost_allocations existing
+              WHERE existing.firebase_uid = ? AND existing.slot = candidate.slot
+            )
+          ORDER BY candidate.slot
+          LIMIT 1
+        `).bind(user.uid, communityId, new Date().toISOString(), quota, user.uid).run()
+        if (!allocation.meta.changes) {
+          throw new HttpError(409, 'Tous tes boosts Nitro sont déjà attribués. Retire-en un avant de continuer.')
+        }
+        await logCommunityAction(env, communityId, user.uid, 'boost-updated', 'Boost ajouté.')
+      } else if (data.boosted === false) {
+        const removed = await env.DB.prepare(`
+          DELETE FROM community_boost_allocations
+          WHERE firebase_uid = ? AND community_id = ?
+            AND slot = (
+              SELECT slot
+              FROM community_boost_allocations
+              WHERE firebase_uid = ? AND community_id = ?
+              ORDER BY slot DESC
+              LIMIT 1
+            )
+        `).bind(user.uid, communityId, user.uid, communityId).run()
+        if (removed.meta.changes) {
+          await logCommunityAction(env, communityId, user.uid, 'boost-updated', 'Boost retiré.')
+        }
       } else {
-        await env.DB.prepare(
-          'DELETE FROM community_boosts WHERE community_id = ? AND firebase_uid = ?',
-        ).bind(communityId, user.uid).run()
+        throw new HttpError(400, 'Le nombre de boosts à attribuer est invalide.')
       }
-      await logCommunityAction(env, communityId, user.uid, 'boost-updated', data.boosted === true ? 'Boost ajouté.' : 'Boost retiré.')
     }
-    const [boost, total] = await Promise.all([
-      env.DB.prepare('SELECT firebase_uid FROM community_boosts WHERE community_id = ? AND firebase_uid = ?')
-        .bind(communityId, user.uid).first(),
-      env.DB.prepare('SELECT COUNT(*) AS count FROM community_boosts WHERE community_id = ?')
-        .bind(communityId).first<{ count: number }>(),
-    ])
-    return response({ boosted: Boolean(boost), count: total?.count ?? 0 })
+    return response(await getCommunityBoostStatus(env, user, communityId))
   }
   throw new HttpError(400, 'Action serveur inconnue.')
 }
