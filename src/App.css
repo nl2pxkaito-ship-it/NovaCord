@@ -327,9 +327,12 @@ button { border: 0; color: inherit; background: none; }
 .community-invite-heading { padding-right:34px; }
 .community-invite-heading h2 { margin:0 0 7px;font-size:17px;line-height:1.3; }
 .community-invite-heading p { margin:0 0 20px;color:#b9bbc4;font-size:12px; }
-.community-invite-search { height:40px;flex:0 0 auto;padding:0 10px;border:1px solid rgba(255,255,255,.1);border-radius:8px;background:#303138;display:flex;align-items:center;gap:10px;color:#b9bbc4; }
-.community-invite-search input { width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:#f0f1f3;font-size:12px; }
-.community-invite-search input::placeholder { color:#aeb0b9; }
+.community-invite-dialog .community-invite-search { box-sizing:border-box;height:40px;flex:0 0 40px;padding:0 12px;border:1px solid rgba(255,255,255,.1);border-radius:8px;background:#303138;display:flex;align-items:center;gap:10px;color:#b9bbc4; }
+.community-invite-dialog .community-invite-search:focus-within { border-color:#8473ef;box-shadow:0 0 0 2px rgba(132,115,239,.16); }
+.community-invite-dialog .community-invite-search > svg { flex:0 0 auto; }
+.community-invite-dialog .community-invite-search input { width:0;min-width:0;height:100%;flex:1;padding:0;border:0;border-radius:0;outline:0;background:transparent;color:#f0f1f3;font-size:12px; }
+.community-invite-dialog .community-invite-search input:focus { border:0;outline:0; }
+.community-invite-dialog .community-invite-search input::placeholder { color:#aeb0b9; }
 .community-invite-permission-note { margin:9px 0 12px;color:#e5c15d;display:flex;align-items:center;gap:7px;font-size:10px; }
 .community-invite-friends { min-height:0;flex:1;overflow-y:auto;overscroll-behavior:contain; }
 .community-invite-friend { min-height:48px;padding:4px 0;display:flex;align-items:center;gap:10px; }
