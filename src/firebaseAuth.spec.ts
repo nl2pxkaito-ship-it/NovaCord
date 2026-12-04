@@ -256,4 +256,15 @@ describe('Firebase email verification', () => {
     expect(formatLiveKitVoiceError({ code: 'functions/not-found', message: 'not found' }))
       .toBe('not found')
   })
+
+  it('explains camera device failures in French', async () => {
+    const { formatLiveKitCameraError } = await import('./firebaseAuth')
+
+    expect(formatLiveKitCameraError(new Error('Requested device not found')))
+      .toContain('Aucune caméra')
+    expect(formatLiveKitCameraError({ name: 'NotAllowedError', message: 'Permission denied' }))
+      .toContain('accès à la caméra est refusé')
+    expect(formatLiveKitCameraError({ name: 'NotReadableError', message: 'Track start failed' }))
+      .toContain('autre application')
+  })
 })

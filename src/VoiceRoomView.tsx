@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Camera, Copy, Mic, MicOff, MonitorUp, PhoneOff, Plus, Volume2, X } from 'lucide-react'
 import type { Room, Track } from 'livekit-client'
-import { fetchLiveKitVoiceCredentials, formatLiveKitVoiceError } from './firebaseAuth'
+import { fetchLiveKitVoiceCredentials, formatLiveKitCameraError, formatLiveKitVoiceError } from './firebaseAuth'
 import { COMMUNITY_SOUND_CATALOG } from '../shared/communityBoosts'
 
 type VoiceChannel = { id: string; name: string }
@@ -325,7 +325,7 @@ export function VoiceRoomView({
       setCameraEnabled(!cameraEnabled)
       refreshRoom(room)
     } catch (cameraError) {
-      setError(cameraError instanceof Error ? cameraError.message : 'Impossible de démarrer la caméra.')
+      setError(formatLiveKitCameraError(cameraError))
     }
   }
 

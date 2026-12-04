@@ -370,6 +370,25 @@ export function formatLiveKitVoiceError(error: unknown): string {
   return message || 'Impossible de rejoindre le vocal.'
 }
 
+export function formatLiveKitCameraError(error: unknown): string {
+  const message = formatLiveKitVoiceError(error)
+  const name = typeof error === 'object' && error !== null && 'name' in error && typeof error.name === 'string'
+    ? error.name
+    : ''
+  const details = `${name} ${message}`.toLowerCase()
+
+  if (details.includes('requested device not found') || details.includes('notfounderror') || details.includes('devicesnotfounderror')) {
+    return 'Aucune caméra n’a été détectée. Vérifie qu’elle est branchée et active, puis réessaie.'
+  }
+  if (details.includes('notallowederror') || details.includes('permissiondeniederror') || details.includes('permission denied')) {
+    return 'L’accès à la caméra est refusé. Autorise-le dans les paramètres du navigateur, puis réessaie.'
+  }
+  if (details.includes('notreadableerror') || details.includes('trackstarterror')) {
+    return 'La caméra est peut-être utilisée par une autre application. Ferme-la puis réessaie.'
+  }
+  return message === 'Impossible de rejoindre le vocal.' ? 'Impossible de démarrer la caméra.' : message
+}
+
 export async function submitFirebaseModerationAction(input: {
   targetUid: string
   action: 'warning' | 'suspend' | 'expire-warning'
