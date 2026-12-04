@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { canAssignCommunityRoles, canManageCommunityRoleChanges, hasCommunityRolePermission } from './firebaseBackend'
+import {
+  canAssignCommunityRoles,
+  canManageCommunityMemberRoleTarget,
+  canManageCommunityRoleChanges,
+  hasCommunityRolePermission,
+} from './firebaseBackend'
 
 const roles = [
   { id: 'admin', permissions: ['settings.manage', 'roles.manage', 'channels.view'] },
@@ -23,6 +28,12 @@ describe('shared community role authorization', () => {
     expect(canAssignCommunityRoles(roles, ['moderator'], ['moderator'], ['moderator'])).toBe(true)
     expect(canAssignCommunityRoles(roles, ['moderator'], ['admin'], ['admin'])).toBe(true)
     expect(canAssignCommunityRoles(roles, ['moderator'], ['everyone'], ['admin'])).toBe(false)
+  })
+
+  it('allows the owner to assign roles to themselves without making the owner target editable by others', () => {
+    expect(canManageCommunityMemberRoleTarget('owner', 'owner', 'owner')).toBe(true)
+    expect(canManageCommunityMemberRoleTarget('moderator', 'owner', 'owner')).toBe(false)
+    expect(canManageCommunityMemberRoleTarget('moderator', 'owner', 'moderator')).toBe(true)
   })
 
   it('lets role managers edit only roles below their highest role', () => {

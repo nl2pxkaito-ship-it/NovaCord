@@ -91,14 +91,13 @@ describe('community member role groups', () => {
     { id: 'everyone', name: '@everyone', color: '#aeb2bf', permissions: ['viewChannels'] },
   ]
 
-  it('groups members once under their highest listed role and keeps the owner separate', () => {
-    const groups = groupCommunityMembersByRole(members, roles, 'owner')
+  it('groups everyone by role without a separate owner category', () => {
+    const groups = groupCommunityMembersByRole(members, roles)
 
     expect(groups.map((group) => [group.name, group.members.map((member) => member.uid)])).toEqual([
-      ['Propriétaire', ['owner']],
       ['Administrateur', ['admin']],
       ['Modérateur', ['moderator']],
-      ['Membres', ['member']],
+      ['Membres', ['owner', 'member']],
     ])
   })
 })

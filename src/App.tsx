@@ -304,6 +304,10 @@ function messageTime(isoTime: string): string {
   return Number.isNaN(date.getTime()) ? '…' : date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
 }
 
+function ServerOwnerBadge() {
+  return <span className="server-owner-badge" title="Owner de ce serveur">OWNER</span>
+}
+
 function CommunityMemberGroups({
   members,
   roles,
@@ -325,7 +329,7 @@ function CommunityMemberGroups({
   currentName: string
   onSelect: (uid: string) => void
 }) {
-  const groups = groupCommunityMembersByRole(members, roles, ownerUid)
+  const groups = groupCommunityMembersByRole(members, roles)
   if (!groups.length) return <p className="server-member-empty">Aucun membre à afficher.</p>
 
   return (
@@ -360,14 +364,17 @@ function CommunityMemberGroups({
                   backgroundColor={communityColor}
                 />
                 <span className="server-member-details">
-                  <strong style={nicknameTextStyle(
-                    memberProfile?.nameStyle ?? (isSelf ? currentAppearance.nameStyle : 'normal'),
-                    memberProfile?.nameColor ?? (isSelf ? currentAppearance.nameColor : undefined),
-                    memberProfile?.nameSize ?? (isSelf ? currentAppearance.nameSize : 26),
-                    memberProfile?.nameWeight ?? (isSelf ? currentAppearance.nameWeight : 800),
-                    memberProfile?.nameEffect ?? (isSelf ? currentAppearance.nameEffect : 'none'),
-                    memberProfile?.nameGradientEnd ?? (isSelf ? currentAppearance.nameGradientEnd : '#ff8cb4'),
-                  )}>{name}</strong>
+                  <span className="server-member-name-line">
+                    <strong style={nicknameTextStyle(
+                      memberProfile?.nameStyle ?? (isSelf ? currentAppearance.nameStyle : 'normal'),
+                      memberProfile?.nameColor ?? (isSelf ? currentAppearance.nameColor : undefined),
+                      memberProfile?.nameSize ?? (isSelf ? currentAppearance.nameSize : 26),
+                      memberProfile?.nameWeight ?? (isSelf ? currentAppearance.nameWeight : 800),
+                      memberProfile?.nameEffect ?? (isSelf ? currentAppearance.nameEffect : 'none'),
+                      memberProfile?.nameGradientEnd ?? (isSelf ? currentAppearance.nameGradientEnd : '#ff8cb4'),
+                    )}>{name}</strong>
+                    {member.uid === ownerUid && <ServerOwnerBadge />}
+                  </span>
                   {memberRoles.length > 0 && (
                     <span className="server-member-role-badges">
                       {memberRoles.map((role) => (
@@ -488,14 +495,17 @@ function ServerMemberProfileDialog({
             className="server-member-profile-avatar"
             backgroundColor={communityColor}
           />
-          <h2 id="server-member-profile-name" style={nicknameTextStyle(
-            memberProfile?.nameStyle ?? (isSelf ? currentAppearance.nameStyle : 'normal'),
-            memberProfile?.nameColor ?? (isSelf ? currentAppearance.nameColor : undefined),
-            memberProfile?.nameSize ?? (isSelf ? currentAppearance.nameSize : 26),
-            memberProfile?.nameWeight ?? (isSelf ? currentAppearance.nameWeight : 800),
-            memberProfile?.nameEffect ?? (isSelf ? currentAppearance.nameEffect : 'none'),
-            memberProfile?.nameGradientEnd ?? (isSelf ? currentAppearance.nameGradientEnd : '#ff8cb4'),
-          )}>{name}</h2>
+          <div className="server-member-profile-name">
+            <h2 id="server-member-profile-name" style={nicknameTextStyle(
+              memberProfile?.nameStyle ?? (isSelf ? currentAppearance.nameStyle : 'normal'),
+              memberProfile?.nameColor ?? (isSelf ? currentAppearance.nameColor : undefined),
+              memberProfile?.nameSize ?? (isSelf ? currentAppearance.nameSize : 26),
+              memberProfile?.nameWeight ?? (isSelf ? currentAppearance.nameWeight : 800),
+              memberProfile?.nameEffect ?? (isSelf ? currentAppearance.nameEffect : 'none'),
+              memberProfile?.nameGradientEnd ?? (isSelf ? currentAppearance.nameGradientEnd : '#ff8cb4'),
+            )}>{name}</h2>
+            {member.uid === communityOwnerUid && <ServerOwnerBadge />}
+          </div>
           <span className="server-member-profile-handle">@{handle}</span>
           <p className="server-member-profile-server">{communityName}</p>
           {about && <p className="server-member-profile-about">{about}</p>}
@@ -509,7 +519,7 @@ function ServerMemberProfileDialog({
               ))
               : <small>Aucun rôle attribué.</small>}
           </div>
-          {canManageRoles && member.uid !== communityOwnerUid && (
+          {canManageRoles && (member.uid !== communityOwnerUid || member.uid === currentUid) && (
             <div className="server-member-role-actions">
               <button
                 type="button"
@@ -3075,6 +3085,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                               memberProfile?.nameEffect,
                               memberProfile?.nameGradientEnd,
                             )}>{author}</strong>
+                            {message.senderUid === activeCommunity.ownerUid && <ServerOwnerBadge />}
                             <time>{messageTime(message.createdAt)}</time>
                           </div>
                           {message.text && <p>{renderCommunityInviteText(message.text, inviteLink)}</p>}
@@ -4336,7 +4347,7 @@ function ServerSettingsView({
     isOwner || normalizeCommunityPermissions(role.permissions).every((permission) => currentPermissions.has(permission))
   )
   const canAssignRoleToMember = (member: CommunityMember, role: Role) => {
-    if (member.uid === community.ownerUid || role.name === '@everyone') return false
+    if (role.name === '@everyone' || (member.uid === community.ownerUid && !isOwner)) return false
     const roleIndex = community.roles.findIndex((item) => item.id === role.id)
     const isAssigned = member.roleIds.includes(role.id)
     return isOwner || (
@@ -4513,7 +4524,7 @@ function ServerSettingsView({
 
   const toggleMemberRole = (member: CommunityMember, assigned: boolean) => {
     if (!selectedRole || !canAssignSelectedRole || (!assigned && !canGrantRoleToMember(selectedRole))
-      || member.uid === community.ownerUid) return
+      || (member.uid === community.ownerUid && !isOwner)) return
     const roleIds = assigned
       ? [...member.roleIds, selectedRole.id]
       : member.roleIds.filter((id) => id !== selectedRole.id)
@@ -4889,7 +4900,7 @@ function ServerSettingsView({
                                 {!collapsed && options.map((permission) => {
                                   const checked = normalizedSelectedRolePermissions.includes(permission.key)
                                   const inheritedFrom = isOwner
-                                    ? ['Propriétaire']
+                                    ? ['OWNER']
                                     : community.roles.filter((role) => (
                                       currentRoleIds.has(role.id) && hasCommunityPermission(role.permissions, permission.key)
                                     )).map((role) => role.name)
@@ -4918,7 +4929,7 @@ function ServerSettingsView({
                             return <label className="role-member-row" key={member.uid}>
                               <span className="role-member-avatar">{member.displayName.slice(0, 1).toUpperCase()}</span>
                               <span><b>{member.displayName}</b><small>@{member.username}</small></span>
-                              {member.uid === community.ownerUid && <small className="role-owner-label">Propriétaire</small>}
+                              {member.uid === community.ownerUid && <ServerOwnerBadge />}
                               <input type="checkbox" checked={assigned} disabled={!canAssignRoleToMember(member, selectedRole) || actionLoading} onChange={(event) => toggleMemberRole(member, event.target.checked)} aria-label={`${assigned ? 'Retirer' : 'Attribuer'} ${selectedRole.name} à ${member.displayName}`} />
                             </label>
                           })}
@@ -4952,15 +4963,18 @@ function ServerSettingsView({
                     backgroundColor={community.color}
                   />
                   <div>
-                    <strong style={nicknameTextStyle(
-                      memberProfiles[member.uid]?.nameStyle ?? 'normal',
-                      memberProfiles[member.uid]?.nameColor,
-                      memberProfiles[member.uid]?.nameSize,
-                      memberProfiles[member.uid]?.nameWeight,
-                      memberProfiles[member.uid]?.nameEffect,
-                      memberProfiles[member.uid]?.nameGradientEnd,
-                    )}>{memberProfiles[member.uid]?.name ?? member.displayName}</strong>
-                    <small>@{memberProfiles[member.uid]?.handle ?? member.username} · {member.uid === community.ownerUid ? 'Propriétaire' : member.uid.slice(0, 12)}</small>
+                    <span className="server-member-name-line">
+                      <strong style={nicknameTextStyle(
+                        memberProfiles[member.uid]?.nameStyle ?? 'normal',
+                        memberProfiles[member.uid]?.nameColor,
+                        memberProfiles[member.uid]?.nameSize,
+                        memberProfiles[member.uid]?.nameWeight,
+                        memberProfiles[member.uid]?.nameEffect,
+                        memberProfiles[member.uid]?.nameGradientEnd,
+                      )}>{memberProfiles[member.uid]?.name ?? member.displayName}</strong>
+                      {member.uid === community.ownerUid && <ServerOwnerBadge />}
+                    </span>
+                    <small>@{memberProfiles[member.uid]?.handle ?? member.username} · {member.uid.slice(0, 12)}</small>
                     <span className="server-member-assigned-roles">
                       {community.roles.filter((role) => role.name !== '@everyone' && member.roleIds.includes(role.id)).map((role) => (
                         <span className="server-member-role-chip" key={role.id} style={{ color: role.color, '--role-color': role.color } as CSSProperties}>
@@ -4969,7 +4983,7 @@ function ServerSettingsView({
                       ))}
                     </span>
                   </div>
-                  {canManageMembers && member.uid !== community.ownerUid && <div className="server-member-role-list">
+                  {canManageMembers && (member.uid !== community.ownerUid || isOwner) && <div className="server-member-role-list">
                     <small>Rôles du membre · coche pour attribuer</small>
                     {community.roles.map((role) => <label key={role.id}><input type="checkbox" disabled={actionLoading || !canAssignRoleToMember(member, role)} checked={member.roleIds.includes(role.id)} onChange={(event) => {
                       const roleIds = event.target.checked ? [...member.roleIds, role.id] : member.roleIds.filter((id) => id !== role.id)

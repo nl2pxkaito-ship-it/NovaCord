@@ -134,7 +134,9 @@ button { border: 0; color: inherit; background: none; }
 .server-member-sidebar .server-member-sidebar-row { min-height:34px;gap:7px; }
 .server-member-sidebar .server-member-sidebar-avatar { width:26px;height:26px;font-size:8px; }
 .server-member-details { min-width:0;flex:1;display:grid;gap:3px; }
-.server-member-details > strong { overflow:hidden;font-size:10px;text-overflow:ellipsis;white-space:nowrap; }
+.server-member-name-line { min-width:0;display:flex;align-items:center;gap:6px; }
+.server-member-details > .server-member-name-line > strong { min-width:0;overflow:hidden;font-size:10px;text-overflow:ellipsis;white-space:nowrap; }
+.server-owner-badge { width:max-content;max-width:100%;flex:0 0 auto;padding:2px 5px;border:1px solid rgba(239,185,84,.24);border-radius:4px;background:rgba(239,185,84,.1);color:#e4bf70;font-size:7px;font-weight:900;letter-spacing:.08em;line-height:1.2; }
 .server-member-role-badges { min-width:0;display:flex;flex-wrap:wrap;gap:3px; }
 .server-member-role-badges small,.server-member-role-chip { max-width:100%;padding:2px 5px;border-radius:5px;background:color-mix(in srgb,var(--role-color) 15%,transparent);display:inline-flex;align-items:center;gap:3px;color:var(--role-color);font-size:8px;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .server-member-role-badges i,.server-member-role-chip i { font-style:normal; }
@@ -261,7 +263,8 @@ button { border: 0; color: inherit; background: none; }
 .server-member-profile-close:hover { background:rgba(0,0,0,.6); }
 .server-member-profile-content { position:relative;padding:0 17px 17px; }
 .server-member-profile-avatar { width:76px;height:76px;margin-top:-42px;border:5px solid var(--panel);border-radius:50%;background:#5d5064; }
-.server-member-profile h2 { margin:10px 0 2px;font-size:19px;font-weight:900; }
+.server-member-profile-name { min-width:0;display:flex;align-items:center;gap:8px; }
+.server-member-profile-name h2 { min-width:0;margin:10px 0 2px;overflow:hidden;font-size:19px;font-weight:900;text-overflow:ellipsis;white-space:nowrap; }
 .server-member-profile-handle { color:var(--muted);font-size:10px; }
 .server-member-profile-server { margin:12px 0 0;padding-top:10px;border-top:1px solid rgba(255,255,255,.1);color:var(--muted);font-size:9px;font-weight:700; }
 .server-member-profile-about { margin:7px 0 0;font-size:10px;line-height:1.5;overflow-wrap:anywhere; }
@@ -1652,8 +1655,7 @@ button { border: 0; color: inherit; background: none; }
 .role-member-avatar { width:28px;height:28px;border-radius:9px;background:linear-gradient(145deg,#7458cf,#32284b);display:grid;place-items:center;color:#eee8ff;font-size:10px;font-weight:800; }
 .role-member-row > span:nth-child(2) { min-width:0;display:grid;gap:4px; }
 .role-member-row > span:nth-child(2) b { overflow:hidden;color:#e4e0eb;font-size:9px;text-overflow:ellipsis;white-space:nowrap; }
-.role-member-row > span:nth-child(2) small,.role-owner-label { overflow:hidden;color:#918d9c;font-size:8px;text-overflow:ellipsis;white-space:nowrap; }
-.role-owner-label { padding:5px 7px;border-radius:6px;background:rgba(239,185,84,.08);color:#dbbd82!important; }
+.role-member-row > span:nth-child(2) small { overflow:hidden;color:#918d9c;font-size:8px;text-overflow:ellipsis;white-space:nowrap; }
 .settings-access-denied { min-height:100%;padding:32px;display:grid;place-content:center;color:#e4def5;font-size:13px;text-align:center; }
 @media (max-width: 900px) {
   .roles-editor { grid-template-columns:minmax(0,1fr); }

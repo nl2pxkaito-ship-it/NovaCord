@@ -931,6 +931,14 @@ export function canAssignCommunityRoles(
   })
 }
 
+export function canManageCommunityMemberRoleTarget(
+  actorUid: string,
+  ownerUid: string,
+  targetUid: string,
+): boolean {
+  return targetUid !== ownerUid || actorUid === ownerUid
+}
+
 export function canManageCommunityRoleChanges(
   existingRoles: readonly CommunityRoleConfiguration[],
   nextRoles: readonly CommunityRoleConfiguration[],
@@ -1792,7 +1800,10 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     const roleIds = Array.isArray(rawRoleIds)
       ? rawRoleIds.filter((roleId): roleId is string => typeof roleId === 'string')
       : null
-    if (!targetUid || targetUid === community.owner_uid || !Array.isArray(rawRoleIds) || !roleIds
+    if (!targetUid
+      || !canManageCommunityMemberRoleTarget(user.uid, community.owner_uid, targetUid)
+      || !Array.isArray(rawRoleIds)
+      || !roleIds
       || roleIds.length !== rawRoleIds.length) {
       throw new HttpError(400, 'Les rôles du membre sont invalides.')
     }
