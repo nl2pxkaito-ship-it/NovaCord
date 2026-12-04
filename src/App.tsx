@@ -372,7 +372,7 @@ function CommunityMemberGroups({
                     <strong style={nicknameTextStyle(
                       memberProfile?.nameStyle ?? (isSelf ? currentAppearance.nameStyle : 'normal'),
                       memberProfile?.nameColor ?? (isSelf ? currentAppearance.nameColor : undefined),
-                      memberProfile?.nameSize ?? (isSelf ? currentAppearance.nameSize : 26),
+                      11,
                       memberProfile?.nameWeight ?? (isSelf ? currentAppearance.nameWeight : 800),
                       memberProfile?.nameEffect ?? (isSelf ? currentAppearance.nameEffect : 'none'),
                       memberProfile?.nameGradientEnd ?? (isSelf ? currentAppearance.nameGradientEnd : '#ff8cb4'),
@@ -632,9 +632,9 @@ const badgeCatalog: { id: BadgeId; icon: string; image?: string; name: string; d
   { id: 'eco', icon: '🍃', image: '/badges/eco.png', name: 'Éco-responsable', description: 'Attribué automatiquement dans cette simulation.' },
   { id: 'verified', icon: '🛡️', image: '/badges/verified.png', name: 'Vérifié', description: 'Attribué par le propriétaire ou un détenteur du badge Owner.' },
   { id: 'moderator', icon: '🔨', image: '/badges/moderator.png', name: 'Modérateur', description: 'Attribué par un Owner ou un Manager Staff.' },
-  { id: 'manager-staff', icon: '🧭', name: 'Manager Staff', description: 'Attribué par un Owner; gère les badges Admin, Modérateur et Support.' },
-  { id: 'admin', icon: '🛡️', name: 'Admin', description: 'Badge de l’équipe d’administration NovaCord.' },
-  { id: 'support', icon: '🎧', name: 'Support', description: 'Badge de l’équipe de support NovaCord.' },
+  { id: 'manager-staff', icon: '🧭', image: '/badges/manager-staff.png', name: 'Manager Staff', description: 'Attribué par un Owner; gère les badges Admin, Modérateur et Support.' },
+  { id: 'admin', icon: '🛡️', image: '/badges/admin.png', name: 'Admin', description: 'Badge de l’équipe d’administration NovaCord.' },
+  { id: 'support', icon: '🎧', image: '/badges/support.png', name: 'Support', description: 'Badge de l’équipe de support NovaCord.' },
   { id: 'owner', icon: '👑', image: '/badges/owner.png', name: 'Owner', description: 'Badge global attribué par le propriétaire; il donne accès au panneau Owner et au serveur officiel.' },
 ]
 
