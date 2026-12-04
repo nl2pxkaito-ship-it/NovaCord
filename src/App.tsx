@@ -24,6 +24,7 @@ import {
   fetchFirebaseCommunityInvites,
   fetchFirebaseCommunityMessages,
   fetchFirebaseCommunityMembers,
+  fetchFirebaseCommunityPermissionContext,
   downloadFirebaseMessageAttachment,
   joinFirebaseCommunity,
   fetchFirebaseStaffAccountDetails,
@@ -97,6 +98,14 @@ import {
   getCommunityBoostLimits,
 } from '../shared/communityBoosts'
 import {
+  COMMUNITY_PERMISSION_DEFINITIONS,
+  COMMUNITY_PERMISSION_GROUPS,
+  hasCommunityPermission,
+  normalizeCommunityPermissions,
+  type CommunityPermission as CustomCommunityPermission,
+  type CommunityPermissionGroupId,
+} from '../shared/communityPermissions'
+import {
   groupCommunityMembersByRole,
   type Community as SharedCommunity,
   type CommunityAuditLog,
@@ -107,7 +116,6 @@ import {
   type CommunityInvite,
   type CommunityMember,
   type MessageAttachment,
-  type CommunityPermission,
   type CommunityRole,
   getCommunityInviteCode,
 } from './serverCommunities'
@@ -256,7 +264,7 @@ function ProfileAvatar({
   return <span className={classes} style={style}>{content}</span>
 }
 type Channel = CommunityChannel
-type Permission = CommunityPermission
+type Permission = CustomCommunityPermission
 type Role = CommunityRole
 type Community = SharedCommunity
 type ChatMessage = CommunityChatMessage
@@ -758,29 +766,52 @@ function isBadgeId(value: unknown): value is BadgeId {
   return typeof value === 'string' && badgeCatalog.some((badge) => badge.id === value)
 }
 
-const permissionOptions: { key: Permission; label: string; description: string }[] = [
-  { key: 'viewChannels', label: 'Voir les salons', description: 'Accéder aux salons du serveur.' },
-  { key: 'sendMessages', label: 'Envoyer des messages', description: 'Écrire dans les salons textuels.' },
-  { key: 'createChannels', label: 'Créer des salons', description: 'Ajouter des salons textuels ou vocaux.' },
-  { key: 'manageRoles', label: 'Gérer les rôles et les membres', description: 'Modifier les rôles situés sous votre niveau et les attribuer aux membres.' },
-  { key: 'joinVoice', label: 'Rejoindre les vocaux', description: 'Obtenir un accès sécurisé aux salons vocaux du serveur.' },
-  { key: 'manageServer', label: 'Gérer le serveur', description: 'Modifier les paramètres du serveur.' },
-]
+const permissionOptions = COMMUNITY_PERMISSION_DEFINITIONS.map(({ id, group, label, description }) => ({
+  key: id,
+  group,
+  label,
+  description,
+}))
 
-const permissionGroups: {
-  id: string
-  label: string
-  description: string
-  icon: typeof Shield
-  keys: Permission[]
-}[] = [
-  { id: 'general', label: 'Permissions générales', description: 'Accès de base au serveur.', icon: Shield, keys: ['viewChannels'] },
-  { id: 'server', label: 'Gestion du serveur', description: 'Paramètres et administration du serveur.', icon: Settings, keys: ['manageServer'] },
-  { id: 'members', label: 'Gestion des membres', description: 'Attribution des rôles et hiérarchie.', icon: Users, keys: ['manageRoles'] },
-  { id: 'channels', label: 'Gestion des salons', description: 'Création des salons du serveur.', icon: Hash, keys: ['createChannels'] },
-  { id: 'text', label: 'Permissions textuelles', description: 'Actions dans les salons textuels.', icon: MessageCircle, keys: ['sendMessages'] },
-  { id: 'voice', label: 'Permissions vocales', description: 'Accès aux salons vocaux.', icon: Volume2, keys: ['joinVoice'] },
-  { id: 'advanced', label: 'Permissions avancées', description: 'Capacités avancées actuellement prises en charge.', icon: SlidersHorizontal, keys: [] },
+const permissionGroupIcons: Record<CommunityPermissionGroupId, typeof Shield> = {
+  access: Shield,
+  administration: Settings,
+  channels: Hash,
+  moderation: Ban,
+  text: MessageCircle,
+  voice: Volume2,
+  logs: Inbox,
+  customization: Palette,
+}
+
+const permissionGroups = COMMUNITY_PERMISSION_GROUPS.map(({ id, label, description }) => ({
+  id,
+  label,
+  description,
+  icon: permissionGroupIcons[id],
+  keys: permissionOptions.filter((permission) => permission.group === id).map((permission) => permission.key),
+}))
+
+const memberListPermissionIds: Permission[] = [
+  'members.view',
+  'roles.manage',
+  'permissions.manage',
+  'members.manage',
+]
+const serverSettingsPermissionIds: Permission[] = [
+  'channels.manage',
+  'roles.manage',
+  'permissions.manage',
+  'members.view',
+  'members.manage',
+  'settings.manage',
+  'invites.manage',
+  'moderation.kick',
+  'moderation.ban',
+  'moderation.bans.view',
+  'moderation.unban',
+  'logs.activity.view',
+  'customization.manage',
 ]
 
 function readCommunities(key: string): Community[] {
@@ -1077,6 +1108,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     members: CommunityMember[]
     error: string
   } | null>(null)
+  const [serverPermissionContextResult, setServerPermissionContextResult] = useState<{
+    communityId: string
+    roleIds: string[]
+    permissions: Permission[]
+    error: string
+  } | null>(null)
   const [selectedServerMemberUid, setSelectedServerMemberUid] = useState('')
   const [serverMemberProfiles, setServerMemberProfiles] = useState<Record<string, FirebasePublicProfile>>({})
   const [serverMessageError, setServerMessageError] = useState('')
@@ -1294,21 +1331,28 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     : emptyCommunityMembers
   const serverMembersError = serverMembersResult?.communityId === activeCommunityId ? serverMembersResult.error : ''
   const selectedServerMember = serverMembers.find((member) => member.uid === selectedServerMemberUid)
-  const currentServerMember = serverMembers.find((member) => member.uid === firebaseUid)
-  const currentServerRoleIds = new Set(currentServerMember?.roleIds ?? [])
+  const serverPermissionContext = serverPermissionContextResult?.communityId === activeCommunityId
+    ? serverPermissionContextResult
+    : null
+  const currentServerRoleIds = new Set(serverPermissionContext?.roleIds ?? [])
   const currentHighestServerRoleIndex = activeCommunity?.roles.findIndex((role) => currentServerRoleIds.has(role.id)) ?? -1
-  const currentServerPermissions = new Set<Permission>(activeCommunity?.roles
-    .filter((role) => currentServerRoleIds.has(role.id))
-    .flatMap((role) => role.permissions) ?? [])
+  const currentServerPermissions = new Set<Permission>(serverPermissionContext?.permissions ?? [])
   const isActiveCommunityOwner = activeCommunity?.ownerUid === firebaseUid
-  const canCreateCommunityChannels = Boolean(isActiveCommunityOwner || currentServerPermissions.has('createChannels'))
-  const canManageServerRoles = Boolean(isActiveCommunityOwner || currentServerPermissions.has('manageRoles'))
+  const canViewCommunityMembers = Boolean(isActiveCommunityOwner
+    || memberListPermissionIds.some((permission) => currentServerPermissions.has(permission)))
+  const canViewCommunityChannels = Boolean(isActiveCommunityOwner || currentServerPermissions.has('channels.view'))
+  const canSendCommunityMessages = Boolean(isActiveCommunityOwner || currentServerPermissions.has('messages.send'))
+  const canJoinCommunityVoice = Boolean(isActiveCommunityOwner || currentServerPermissions.has('voice.join'))
+  const canAccessCommunitySettings = Boolean(isActiveCommunityOwner
+    || serverSettingsPermissionIds.some((permission) => currentServerPermissions.has(permission)))
+  const canCreateCommunityChannels = Boolean(isActiveCommunityOwner || currentServerPermissions.has('channels.manage'))
+  const canManageServerRoles = Boolean(isActiveCommunityOwner || currentServerPermissions.has('members.manage'))
   const assignableServerRoles = activeCommunity?.roles.filter((role) => (
     role.name !== '@everyone'
     && !selectedServerMember?.roleIds.includes(role.id)
     && (isActiveCommunityOwner || (
       activeCommunity?.roles.findIndex((item) => item.id === role.id) > currentHighestServerRoleIndex
-      && role.permissions.every((permission) => currentServerPermissions.has(permission))
+      && normalizeCommunityPermissions(role.permissions).every((permission) => currentServerPermissions.has(permission))
     ))
   )) ?? []
   const activeMessages = activeChannel ? messages[activeChannel.id] ?? emptyChatMessages : emptyChatMessages
@@ -1649,16 +1693,36 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   useEffect(() => {
     if (!activeCommunityId) return
     let active = true
-    void fetchFirebaseCommunityMembers(activeCommunityId).then((members) => {
-      if (active) setServerMembersResult({ communityId: activeCommunityId, members, error: '' })
-    }, (error: unknown) => {
-      console.error('Impossible de charger les membres du serveur.', error)
-      if (active) setServerMembersResult({
-        communityId: activeCommunityId,
-        members: [],
-        error: error instanceof Error ? error.message : 'Impossible de charger les membres.',
-      })
-    })
+    void (async () => {
+      let context: Awaited<ReturnType<typeof fetchFirebaseCommunityPermissionContext>>
+      try {
+        context = await fetchFirebaseCommunityPermissionContext(activeCommunityId)
+      } catch (error) {
+        console.error('Impossible de charger les permissions du serveur.', error)
+        if (!active) return
+        const message = error instanceof Error ? error.message : 'Impossible de charger les permissions du serveur.'
+        setServerPermissionContextResult({ communityId: activeCommunityId, roleIds: [], permissions: [], error: message })
+        setServerMembersResult({ communityId: activeCommunityId, members: [], error: message })
+        return
+      }
+      if (!active) return
+      setServerPermissionContextResult({ communityId: activeCommunityId, ...context, error: '' })
+      if (!context.permissions.some((permission) => memberListPermissionIds.includes(permission))) {
+        setServerMembersResult({ communityId: activeCommunityId, members: [], error: '' })
+        return
+      }
+      try {
+        const members = await fetchFirebaseCommunityMembers(activeCommunityId)
+        if (active) setServerMembersResult({ communityId: activeCommunityId, members, error: '' })
+      } catch (error) {
+        console.error('Impossible de charger les membres du serveur.', error)
+        if (active) setServerMembersResult({
+          communityId: activeCommunityId,
+          members: [],
+          error: error instanceof Error ? error.message : 'Impossible de charger les membres.',
+        })
+      }
+    })()
     return () => { active = false }
   }, [activeCommunityId])
 
@@ -1956,7 +2020,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [profileCreatedAt, currentTime])
 
   useEffect(() => {
-    if (!hasNitroFeature(nitroPlan, 'scheduledMessages') || !scheduledMessages.length) return
+    if (!canSendCommunityMessages || !hasNitroFeature(nitroPlan, 'scheduledMessages') || !scheduledMessages.length) return
     const nextSendAt = Math.min(...scheduledMessages.map((message) => message.sendAt))
     const delay = Math.max(0, Math.min(nextSendAt - Date.now(), 24 * 60 * 60 * 1000))
     const timer = window.setTimeout(() => {
@@ -1981,7 +2045,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       }
     }, delay)
     return () => window.clearTimeout(timer)
-  }, [nitroPlan, scheduledMessages])
+  }, [canSendCommunityMessages, nitroPlan, scheduledMessages])
 
   const visibleFriends = useMemo(() => (
     displayFriends.filter((friend) =>
@@ -2022,7 +2086,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       channels: channelPresets[communityTemplate].map((channel) => ({ ...channel, id: crypto.randomUUID() })),
       roles: [
         { id: crypto.randomUUID(), name: 'Administrateur', color: '#f0b232', permissions: permissionOptions.map((permission) => permission.key) },
-        { id: crypto.randomUUID(), name: '@everyone', color: '#aeb2bf', permissions: ['viewChannels', 'sendMessages', 'joinVoice'] },
+        { id: crypto.randomUUID(), name: '@everyone', color: '#aeb2bf', permissions: ['channels.view', 'members.view', 'messages.send', 'voice.join'] },
       ],
       soundboard: COMMUNITY_SOUND_CATALOG.slice(0, 4).map((sound) => sound.id),
     }
@@ -2365,6 +2429,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   const sendMessage = async () => {
     const text = draft.trim()
+    if (!canSendCommunityMessages) {
+      setServerMessageError('Tu n’as pas la permission d’envoyer des messages dans ce serveur.')
+      return
+    }
     if ((!text && !selectedFile) || !activeCommunity || !activeChannel || activeChannel.type !== 'text' || isSendingServerMessage) return
     setIsSendingServerMessage(true)
     setServerMessageError('')
@@ -2535,24 +2603,21 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           </button>
           {showCommunityMenu && activeCommunity && view !== 'friends' && view !== 'dm' && (
             <div className="community-menu" role="menu" aria-label={`Actions pour ${activeCommunity.name}`}>
-              <button role="menuitem" onClick={() => { setShowCommunityMenu(false); openCommunityInviteDialog() }}>
+              {currentServerPermissions.has('invites.manage') && <button role="menuitem" onClick={() => { setShowCommunityMenu(false); openCommunityInviteDialog() }}>
                 <Send size={15} /> Inviter des amis
-              </button>
-              <div className="community-menu-separator" role="separator" />
-              <button role="menuitem" onClick={() => { setView('serverSettings'); setShowCommunityMenu(false) }}>
+              </button>}
+              {canAccessCommunitySettings && <button role="menuitem" onClick={() => { setView('serverSettings'); setShowCommunityMenu(false) }}>
                 <Settings size={15} /> Paramètres du serveur
-              </button>
-              <div className="community-menu-separator" role="separator" />
-              <button role="menuitem" onClick={() => { setNewChannelType('text'); setDialog('channel'); setShowCommunityMenu(false) }}>
+              </button>}
+              {canCreateCommunityChannels && <button role="menuitem" onClick={() => { setNewChannelType('text'); setDialog('channel'); setShowCommunityMenu(false) }}>
                 <Hash size={15} /> Créer un salon textuel
-              </button>
-              <button role="menuitem" onClick={() => { setNewChannelType('voice'); setDialog('channel'); setShowCommunityMenu(false) }}>
+              </button>}
+              {canCreateCommunityChannels && <button role="menuitem" onClick={() => { setNewChannelType('voice'); setDialog('channel'); setShowCommunityMenu(false) }}>
                 <Volume2 size={15} /> Créer un salon vocal
-              </button>
-              <div className="community-menu-separator" role="separator" />
-              <button className="danger" role="menuitem" onClick={deleteActiveCommunity}>
+              </button>}
+              {isActiveCommunityOwner && <button className="danger" role="menuitem" onClick={deleteActiveCommunity}>
                 <Trash2 size={15} /> Supprimer le serveur
-              </button>
+              </button>}
             </div>
           )}
         </div>
@@ -2591,34 +2656,37 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             </div>
           ) : activeCommunity ? (
             <>
-              <div className="channel-group">
-                <div className="group-label"><ChevronDown size={13} /> SALONS TEXTUELS {canCreateCommunityChannels && <button aria-label="Créer un salon textuel" onClick={() => { setNewChannelType('text'); setDialog('channel') }}><Plus size={14} /></button>}</div>
-                {textChannels.map((channel) => (
-                  <button
-                    key={channel.id}
-                    className={`channel ${activeChannelId === channel.id && view === 'home' ? 'active' : ''}`}
-                    onClick={() => { setActiveChannelId(channel.id); setView('home'); setMobileSidebarOpen(false) }}
-                  >
-                    <Hash size={16} /><span>{channel.name}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="channel-group voices">
-                <div className="group-label"><ChevronDown size={13} /> SALONS VOCAUX {canCreateCommunityChannels && <button aria-label="Créer un salon vocal" onClick={() => { setNewChannelType('voice'); setDialog('channel') }}><Plus size={14} /></button>}</div>
-                {voiceChannels.map((channel) => (
-                  <div className="voice-room" key={channel.id}>
-                    <button className={activeChannelId === channel.id && view === 'voice' ? 'active' : ''} onClick={() => { setActiveChannelId(channel.id); setView('voice'); setMobileSidebarOpen(false) }}>
-                      <Volume2 size={16} /> {channel.name}
+              {canViewCommunityChannels ? <>
+                <div className="channel-group">
+                  <div className="group-label"><ChevronDown size={13} /> SALONS TEXTUELS {canCreateCommunityChannels && <button aria-label="Créer un salon textuel" onClick={() => { setNewChannelType('text'); setDialog('channel') }}><Plus size={14} /></button>}</div>
+                  {textChannels.map((channel) => (
+                    <button
+                      key={channel.id}
+                      className={`channel ${activeChannelId === channel.id && view === 'home' ? 'active' : ''}`}
+                      onClick={() => { setActiveChannelId(channel.id); setView('home'); setMobileSidebarOpen(false) }}
+                    >
+                      <Hash size={16} /><span>{channel.name}</span>
                     </button>
-                    {joinedVoiceChannelId === channel.id && (
-                      <div className="voice-user"><span>{profile.name.slice(0, 2).toUpperCase()}</span><Mic size={12} /></div>
-                    )}
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
 
-              <div className={`channel-group server-member-sidebar ${view === 'voice' ? 'voice-member-sidebar' : ''}`}>
+                <div className="channel-group voices">
+                  <div className="group-label"><ChevronDown size={13} /> SALONS VOCAUX {canCreateCommunityChannels && <button aria-label="Créer un salon vocal" onClick={() => { setNewChannelType('voice'); setDialog('channel') }}><Plus size={14} /></button>}</div>
+                  {voiceChannels.map((channel) => (
+                    <div className="voice-room" key={channel.id}>
+                      <button disabled={!canJoinCommunityVoice} className={activeChannelId === channel.id && view === 'voice' ? 'active' : ''} onClick={() => { setActiveChannelId(channel.id); setView('voice'); setMobileSidebarOpen(false) }}>
+                        <Volume2 size={16} /> {channel.name}
+                      </button>
+                      {joinedVoiceChannelId === channel.id && (
+                        <div className="voice-user"><span>{profile.name.slice(0, 2).toUpperCase()}</span><Mic size={12} /></div>
+                      )}
+                    </div>
+                  ))}
+                  {!canJoinCommunityVoice && <p className="server-member-error">Ton rôle ne permet pas de rejoindre les salons vocaux.</p>}
+                </div>
+              </> : <p className="server-member-error">Ton rôle ne permet pas de consulter les salons.</p>}
+
+              {canViewCommunityMembers && <div className={`channel-group server-member-sidebar ${view === 'voice' ? 'voice-member-sidebar' : ''}`}>
                 <div className="group-label"><Users size={13} /> MEMBRES <span>{serverMembers.length}</span></div>
                 {serverMembersError && <p className="server-member-error" role="alert">{serverMembersError}</p>}
                 <CommunityMemberGroups
@@ -2632,7 +2700,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                   currentName={profile.name}
                   onSelect={setSelectedServerMemberUid}
                 />
-              </div>
+              </div>}
             </>
           ) : (
             <div className="empty-sidebar">
@@ -2870,11 +2938,13 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             presenceStatus={presenceStatus}
             onClose={() => setView(activeCommunityId ? 'home' : 'friends')}
           />
-        ) : view === 'serverSettings' && activeCommunity ? (
+        ) : view === 'serverSettings' && activeCommunity && canAccessCommunitySettings ? (
           <ServerSettingsView
             key={activeCommunity.id}
             community={activeCommunity}
             currentUid={firebaseUid}
+            currentRoleIds={[...currentServerRoleIds]}
+            currentPermissions={[...currentServerPermissions]}
             memberProfiles={serverMemberProfiles}
             currentAvatar={profileAppearance.avatar}
             syncError={communitySyncError}
@@ -2894,22 +2964,27 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onDelete={deleteActiveCommunity}
             onCreateChannel={(type) => { setNewChannelType(type); setDialog('channel') }}
           />
+        ) : view === 'serverSettings' && activeCommunity ? (
+          <div className="settings-access-denied" role="alert">Tu n’as aucune permission donnant accès aux paramètres de ce serveur.</div>
         ) : view === 'voice' && activeCommunity && activeChannel?.type === 'voice' ? (
-          <Suspense fallback={<div className="voice-loading">Chargement des fonctions vocales…</div>}>
-            <VoiceRoomView
-              key={activeChannel.id}
-              channel={activeChannel}
-              communityId={activeCommunity.id}
-              profileName={profile.name}
-              participantAvatars={voiceAvatars}
-              availableSounds={activeCommunity.soundboard}
-              muted={isMuted}
-              onJoin={() => setJoinedVoiceChannelId(activeChannel.id)}
-              onLeave={() => setJoinedVoiceChannelId('')}
-              onToggleMute={() => setIsMuted((current) => !current)}
-            />
-          </Suspense>
+          canJoinCommunityVoice
+            ? <Suspense fallback={<div className="voice-loading">Chargement des fonctions vocales…</div>}>
+              <VoiceRoomView
+                key={activeChannel.id}
+                channel={activeChannel}
+                communityId={activeCommunity.id}
+                profileName={profile.name}
+                participantAvatars={voiceAvatars}
+                availableSounds={activeCommunity.soundboard}
+                muted={isMuted}
+                onJoin={() => setJoinedVoiceChannelId(activeChannel.id)}
+                onLeave={() => setJoinedVoiceChannelId('')}
+                onToggleMute={() => setIsMuted((current) => !current)}
+              />
+            </Suspense>
+            : <div className="settings-access-denied" role="alert">Tu n’as pas la permission de rejoindre les salons vocaux de ce serveur.</div>
         ) : view === 'home' && activeCommunity && activeChannel?.type === 'text' ? (
+          canViewCommunityChannels ? (
           <>
             <header className="topbar">
               <div className="channel-heading">
@@ -2963,8 +3038,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                           fallback={author.slice(0, 2).toUpperCase()}
                           className="avatar message-avatar"
                           backgroundColor={activeCommunity.color}
-                          onClick={() => setSelectedServerMemberUid(message.senderUid)}
-                          label={`Voir le profil de ${author}`}
+                          onClick={canViewCommunityMembers ? () => setSelectedServerMemberUid(message.senderUid) : undefined}
+                          label={canViewCommunityMembers ? `Voir le profil de ${author}` : author}
                         />
                         <div className="message-body">
                           <div className="message-meta">
@@ -2988,7 +3063,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                   })}
                 </div>
 
-                <div className="composer-wrap">
+                {canSendCommunityMessages ? <div className="composer-wrap">
                   <div className="composer">
                     <button className="add-button" aria-label="Joindre un fichier" onClick={() => fileInputRef.current?.click()}><Plus size={18} /></button>
                     <input
@@ -3034,7 +3109,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                       <button aria-label="Annuler le message programmé" onClick={() => setScheduledMessages((current) => current.filter((scheduled) => scheduled.id !== message.id))}><X size={13} /></button>
                     </div>
                   ))}
-                </div>
+                </div> : <p className="server-message-error" role="status">Tu n’as pas la permission d’envoyer des messages dans ce salon.</p>}
               </div>
 
               {aiOpen && (
@@ -3052,24 +3127,27 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
               <aside className="right-panel server-member-panel">
                 <div className="right-tabs">
-                  <button className="active">Membres <b>{serverMembers.length}</b></button>
+                  <button className="active">Membres {canViewCommunityMembers && <b>{serverMembers.length}</b>}</button>
                 </div>
                 {serverMembersError && <p className="server-member-error" role="alert">{serverMembersError}</p>}
-                <CommunityMemberGroups
-                  members={serverMembers}
-                  roles={activeCommunity.roles}
-                  profiles={serverMemberProfiles}
-                  ownerUid={activeCommunity.ownerUid}
-                  communityColor={activeCommunity.color}
-                  currentUid={firebaseUid}
-                  currentAppearance={profileAppearance}
-                  currentName={profile.name}
-                  onSelect={setSelectedServerMemberUid}
-                />
-                <button className="manage-server-button" onClick={() => setView('serverSettings')}><Settings size={14} /> Paramètres du serveur</button>
+                {canViewCommunityMembers
+                  ? <CommunityMemberGroups
+                    members={serverMembers}
+                    roles={activeCommunity.roles}
+                    profiles={serverMemberProfiles}
+                    ownerUid={activeCommunity.ownerUid}
+                    communityColor={activeCommunity.color}
+                    currentUid={firebaseUid}
+                    currentAppearance={profileAppearance}
+                    currentName={profile.name}
+                    onSelect={setSelectedServerMemberUid}
+                  />
+                  : <p className="server-member-error">Ton rôle ne permet pas de consulter la liste des membres.</p>}
+                {canAccessCommunitySettings && <button className="manage-server-button" onClick={() => setView('serverSettings')}><Settings size={14} /> Paramètres du serveur</button>}
               </aside>
             </div>
           </>
+          ) : <div className="settings-access-denied" role="alert">Tu n’as pas la permission de consulter les messages de ce serveur.</div>
         ) : (
           <EmptyWorkspace onCreate={openCommunityDialog} />
         )}
@@ -4118,6 +4196,8 @@ const builtInCommunitySounds = COMMUNITY_SOUND_CATALOG
 function ServerSettingsView({
   community,
   currentUid,
+  currentRoleIds: viewerRoleIds,
+  currentPermissions: viewerPermissionIds,
   memberProfiles,
   currentAvatar,
   syncError,
@@ -4132,6 +4212,8 @@ function ServerSettingsView({
 }: {
   community: Community
   currentUid: string
+  currentRoleIds: string[]
+  currentPermissions: readonly Permission[]
   memberProfiles: Record<string, FirebasePublicProfile>
   currentAvatar: string
   syncError: string
@@ -4151,6 +4233,8 @@ function ServerSettingsView({
   const [roleIcon, setRoleIcon] = useState('')
   const [roleSearch, setRoleSearch] = useState('')
   const [roleMemberSearch, setRoleMemberSearch] = useState('')
+  const [permissionSearch, setPermissionSearch] = useState('')
+  const [collapsedPermissionGroups, setCollapsedPermissionGroups] = useState<string[]>([])
   const [roleEditorTab, setRoleEditorTab] = useState<'permissions' | 'members'>('permissions')
   const [draggedRoleId, setDraggedRoleId] = useState('')
   const [members, setMembers] = useState<CommunityMember[]>([])
@@ -4175,26 +4259,81 @@ function ServerSettingsView({
   const selectedRole = community.roles.find((role) => role.id === selectedRoleId)
   const hasPremiumRoles = hasNitroFeature(nitroPlan, 'premiumRoles')
   const isOwner = community.ownerUid === currentUid
-  const currentMember = members.find((member) => member.uid === currentUid)
-  const currentRoleIds = new Set(currentMember?.roleIds ?? [])
-  const currentPermissions = new Set(community.roles
-    .filter((role) => currentRoleIds.has(role.id))
-    .flatMap((role) => role.permissions))
-  const canManageServer = isOwner || currentPermissions.has('manageServer')
-  const canManageRoles = isOwner || currentPermissions.has('manageRoles')
+  const currentRoleIds = new Set(viewerRoleIds)
+  const currentPermissions = new Set(viewerPermissionIds)
+  const canViewMembers = isOwner || memberListPermissionIds.some((permission) => currentPermissions.has(permission))
+  const canManageServerSettings = isOwner || currentPermissions.has('settings.manage')
+  const canCustomizeServer = isOwner || currentPermissions.has('customization.manage')
+  const canManageRoles = isOwner || currentPermissions.has('roles.manage')
+  const canManagePermissions = isOwner || currentPermissions.has('permissions.manage')
+  const canManageMembers = isOwner || currentPermissions.has('members.manage')
+  const canManageInvites = isOwner || currentPermissions.has('invites.manage')
+  const canKickMembers = isOwner || currentPermissions.has('moderation.kick')
+  const canBanMembers = isOwner || currentPermissions.has('moderation.ban')
+  const canViewBans = isOwner || currentPermissions.has('moderation.bans.view')
+  const canUnbanMembers = isOwner || currentPermissions.has('moderation.unban')
+  const canViewAuditLogs = isOwner || currentPermissions.has('logs.activity.view')
+  const canManageChannels = isOwner || currentPermissions.has('channels.manage')
+  const canViewBoostStatus = isOwner || currentPermissions.has('channels.view')
   const highestCurrentRoleIndex = community.roles.findIndex((role) => currentRoleIds.has(role.id))
   const canManageRoleAt = (role: Role) => {
     const roleIndex = community.roles.findIndex((item) => item.id === role.id)
-    return isOwner || (canManageRoles && roleIndex > highestCurrentRoleIndex)
+    return isOwner || (role.name !== '@everyone' && canManageRoles && roleIndex > highestCurrentRoleIndex)
+  }
+  const canManageRolePermissionsAt = (role: Role) => {
+    const roleIndex = community.roles.findIndex((item) => item.id === role.id)
+    return isOwner || (role.name !== '@everyone' && canManagePermissions && roleIndex > highestCurrentRoleIndex)
   }
   const canCreateRoles = isOwner || canManageRoles
-  const canCreateChannels = isOwner || currentPermissions.has('createChannels')
+  const canCreateChannels = canManageChannels
   const selectedRoleIndex = community.roles.findIndex((role) => role.id === selectedRoleId)
   const canManageSelectedRole = selectedRole ? canManageRoleAt(selectedRole) : false
+  const canManageSelectedRolePermissions = selectedRole ? canManageRolePermissionsAt(selectedRole) : false
   const canAssignSelectedRole = Boolean(selectedRole && selectedRole.name !== '@everyone'
-    && (isOwner || (canManageRoles && selectedRoleIndex > highestCurrentRoleIndex)))
+    && (isOwner || (canManageMembers && selectedRoleIndex > highestCurrentRoleIndex)))
+  const canGrantRoleToMember = (role: Role) => (
+    isOwner || normalizeCommunityPermissions(role.permissions).every((permission) => currentPermissions.has(permission))
+  )
+  const canAssignRoleToMember = (member: CommunityMember, role: Role) => {
+    if (member.uid === community.ownerUid || role.name === '@everyone') return false
+    const roleIndex = community.roles.findIndex((item) => item.id === role.id)
+    const isAssigned = member.roleIds.includes(role.id)
+    return isOwner || (
+      canManageMembers
+      && roleIndex > highestCurrentRoleIndex
+      && (isAssigned || canGrantRoleToMember(role))
+    )
+  }
+  const canAccessSection = (section: ServerSettingsSection) => {
+    if (isOwner) return true
+    switch (section) {
+      case 'overview': return currentPermissions.has('channels.view') || canManageServerSettings
+      case 'profile':
+      case 'emojis':
+      case 'stickers':
+      case 'soundboard': return canCustomizeServer
+      case 'boosts': return canViewBoostStatus
+      case 'roles': return canManageRoles || canManagePermissions
+      case 'members': return canViewMembers
+      case 'invites': return canManageInvites
+      case 'access': return canManageServerSettings
+      case 'audit': return canViewAuditLogs
+      case 'bans': return canViewBans || canUnbanMembers
+    }
+  }
+  const visibleSettingsGroups = serverSettingsGroups
+    .map((group) => ({ ...group, sections: group.sections.filter((section) => canAccessSection(section.id)) }))
+    .filter((group) => group.sections.length > 0)
   const visibleRoles = community.roles.filter((role) => (
     `${role.name} ${role.id}`.toLocaleLowerCase().includes(roleSearch.trim().toLocaleLowerCase())
+  ))
+  const normalizedSelectedRolePermissions = selectedRole
+    ? normalizeCommunityPermissions(selectedRole.permissions)
+    : []
+  const filteredPermissionOptions = permissionOptions.filter((permission) => (
+    `${permission.label} ${permission.key} ${permission.description}`
+      .toLocaleLowerCase()
+      .includes(permissionSearch.trim().toLocaleLowerCase())
   ))
   const visibleRoleMembers = members.filter((member) => (
     `${member.displayName} ${member.username}`.toLocaleLowerCase().includes(roleMemberSearch.trim().toLocaleLowerCase())
@@ -4213,28 +4352,28 @@ function ServerSettingsView({
     void (async () => {
       try {
         const [loadedMembers, boostStatus] = await Promise.all([
-          fetchFirebaseCommunityMembers(community.id),
-          fetchFirebaseCommunityBoostStatus(community.id),
+          canViewMembers ? fetchFirebaseCommunityMembers(community.id) : Promise.resolve([]),
+          canViewBoostStatus ? fetchFirebaseCommunityBoostStatus(community.id) : Promise.resolve({
+            boosted: false,
+            boostCount: 0,
+            count: 0,
+            available: 0,
+            spent: 0,
+            total: 0,
+          }),
         ])
         if (!active) return
         setMembers(loadedMembers)
         setBoostStatus(boostStatus)
-        const viewer = loadedMembers.find((member) => member.uid === currentUid)
-        const viewerRoles = new Set(viewer?.roleIds ?? [])
-        const viewerPermissions = new Set(community.roles
-          .filter((role) => viewerRoles.has(role.id))
-          .flatMap((role) => role.permissions))
-        if (community.ownerUid === currentUid || viewerPermissions.has('manageServer')) {
-          const [loadedInvites, loadedBans, loadedLogs] = await Promise.all([
-            fetchFirebaseCommunityInvites(community.id),
-            fetchFirebaseCommunityBans(community.id),
-            fetchFirebaseCommunityAuditLogs(community.id),
-          ])
-          if (!active) return
-          setInvites(loadedInvites)
-          setBans(loadedBans)
-          setAuditLogs(loadedLogs)
-        }
+        const [loadedInvites, loadedBans, loadedLogs] = await Promise.all([
+          canManageInvites ? fetchFirebaseCommunityInvites(community.id) : Promise.resolve([]),
+          canViewBans || canUnbanMembers ? fetchFirebaseCommunityBans(community.id) : Promise.resolve([]),
+          canViewAuditLogs ? fetchFirebaseCommunityAuditLogs(community.id) : Promise.resolve([]),
+        ])
+        if (!active) return
+        setInvites(loadedInvites)
+        setBans(loadedBans)
+        setAuditLogs(loadedLogs)
         setSettingsError('')
       } catch (error) {
         console.error('Impossible de charger les paramètres partagés du serveur.', error)
@@ -4244,7 +4383,16 @@ function ServerSettingsView({
       }
     })()
     return () => { active = false }
-  }, [community.id, community.ownerUid, currentUid, community.roles])
+  }, [
+    canManageInvites,
+    canUnbanMembers,
+    canViewAuditLogs,
+    canViewBans,
+    canViewBoostStatus,
+    canViewMembers,
+    community.id,
+    community.ownerUid,
+  ])
 
   const update = (changes: Partial<Community>) => onUpdate({ ...community, ...changes })
   const updateMemberList = (change: (current: CommunityMember[]) => CommunityMember[]) => {
@@ -4271,13 +4419,13 @@ function ServerSettingsView({
     const insertionIndex = isOwner
       ? (everyoneIndex === -1 ? community.roles.length : everyoneIndex)
       : Math.max(0, highestCurrentRoleIndex + 1)
-    const permissions: Permission[] = isOwner || currentPermissions.has('viewChannels') ? ['viewChannels'] : []
+    const permissions: Permission[] = isOwner || currentPermissions.has('channels.view') ? ['channels.view'] : []
     const role: Role = {
       id: crypto.randomUUID(),
       name,
       color: hasPremiumRoles ? roleColor : '#9b86ff',
       ...(hasPremiumRoles && roleIcon.trim() ? { icon: roleIcon.trim() } : {}),
-      permissions,
+      permissions: canManagePermissions ? permissions : [],
     }
     const roles = [...community.roles]
     roles.splice(insertionIndex, 0, role)
@@ -4288,6 +4436,12 @@ function ServerSettingsView({
 
   const updateSelectedRole = (updated: Role) => {
     if (canManageRoleAt(updated)) update({ roles: community.roles.map((role) => role.id === updated.id ? updated : role) })
+  }
+
+  const updateCommunityRolePermissions = (updated: Role) => {
+    if (canManageRolePermissionsAt(updated)) {
+      update({ roles: community.roles.map((role) => role.id === updated.id ? updated : role) })
+    }
   }
 
   const removeRole = (roleId: string) => {
@@ -4317,7 +4471,8 @@ function ServerSettingsView({
   }
 
   const toggleMemberRole = (member: CommunityMember, assigned: boolean) => {
-    if (!selectedRole || !canAssignSelectedRole || member.uid === community.ownerUid) return
+    if (!selectedRole || !canAssignSelectedRole || (!assigned && !canGrantRoleToMember(selectedRole))
+      || member.uid === community.ownerUid) return
     const roleIds = assigned
       ? [...member.roleIds, selectedRole.id]
       : member.roleIds.filter((id) => id !== selectedRole.id)
@@ -4329,14 +4484,20 @@ function ServerSettingsView({
 
   const canGrantPermission = (permission: Permission) => isOwner || currentPermissions.has(permission)
   const updateRolePermissions = (keys: readonly Permission[], enabled: boolean) => {
-    if (!selectedRole || !canManageSelectedRole) return
-    const permissions = new Set(selectedRole.permissions)
+    if (!selectedRole || !canManageSelectedRolePermissions) return
+    const permissions = new Set(normalizedSelectedRolePermissions)
     if (enabled) {
       keys.filter(canGrantPermission).forEach((permission) => permissions.add(permission))
     } else {
       keys.forEach((permission) => permissions.delete(permission))
     }
-    updateSelectedRole({ ...selectedRole, permissions: [...permissions] })
+    updateCommunityRolePermissions({ ...selectedRole, permissions: [...permissions] })
+  }
+  const resetSelectedRolePermissions = () => {
+    if (!selectedRole || !canManageSelectedRolePermissions) return
+    const everyone = community.roles.find((role) => role.name === '@everyone')
+    const permissions = normalizeCommunityPermissions(everyone?.permissions ?? []).filter(canGrantPermission)
+    updateCommunityRolePermissions({ ...selectedRole, permissions })
   }
 
   const createInvite = () => runAction(async () => {
@@ -4376,7 +4537,7 @@ function ServerSettingsView({
         <div className="server-settings-sidebar-heading"><Settings size={15} /><span>Paramètres du serveur</span></div>
         <p className="server-settings-nav-label">{community.name}</p>
         <nav aria-label="Paramètres du serveur">
-          {serverSettingsGroups.map((group) => (
+          {visibleSettingsGroups.map((group) => (
             <section className="server-settings-nav-group" key={group.label}>
               <p>{group.label}</p>
               {group.sections.map((section) => (
@@ -4405,13 +4566,13 @@ function ServerSettingsView({
           </header>
           {(syncError || settingsError) && <p className="server-settings-error" role="alert">{syncError || settingsError}</p>}
           {dataLoading && <p className="server-settings-note" role="status">Chargement des données partagées…</p>}
-          {!dataLoading && !canManageServer && ['invites', 'audit', 'bans'].includes(selectedSection)
-            && <p className="server-settings-note">Cette rubrique est réservée aux membres autorisés à gérer le serveur.</p>}
+          {!dataLoading && !canAccessSection(selectedSection)
+            && <p className="server-settings-note" role="alert">Ton rôle ne permet pas d’accéder à cette rubrique.</p>}
 
-          {selectedSection === 'overview' && (
+          {selectedSection === 'overview' && canAccessSection('overview') && (
             <section className="server-settings-card">
-              <div className="server-settings-card-heading"><div><h2>Général</h2><p>Informations partagées et salons de ce serveur.</p></div><b>{community.channels.length} salons · {members.length} membres</b></div>
-              <label className="server-name-field"><span>Nom du serveur</span><input disabled={!canManageServer} value={community.name} maxLength={50} onChange={(event) => update({ name: event.target.value })} /></label>
+              <div className="server-settings-card-heading"><div><h2>Général</h2><p>Informations partagées et salons de ce serveur.</p></div><b>{community.channels.length} salons{canViewMembers ? ` · ${members.length} membres` : ''}</b></div>
+              <label className="server-name-field"><span>Nom du serveur</span><input disabled={!canManageServerSettings} value={community.name} maxLength={50} onChange={(event) => update({ name: event.target.value })} /></label>
               <div className="server-channel-actions">
                 <button disabled={!canCreateChannels} onClick={() => onCreateChannel('text')}><Hash size={15} /> Ajouter un salon textuel</button>
                 <button disabled={!canCreateChannels} onClick={() => onCreateChannel('voice')}><Volume2 size={15} /> Ajouter un salon vocal</button>
@@ -4419,7 +4580,7 @@ function ServerSettingsView({
             </section>
           )}
 
-          {selectedSection === 'profile' && (
+          {selectedSection === 'profile' && canAccessSection('profile') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Profil de la communauté</h2><p>Définis le texte et le tag qui identifient le serveur dans NovaCord.</p></div></div>
               <div className="community-profile-images">
@@ -4429,13 +4590,13 @@ function ServerSettingsView({
                   </div>
                   <div><strong>Icône du serveur</strong><small>Disponible pour tous les serveurs, sans boost.</small></div>
                   <label className="server-settings-action">Choisir une image
-                    <input type="file" accept="image/*" disabled={!canManageServer || actionLoading} onChange={(event) => {
+                    <input type="file" accept="image/*" disabled={!canCustomizeServer || actionLoading} onChange={(event) => {
                       const file = event.target.files?.[0]
                       event.target.value = ''
                       changeCommunityImage('icon', file)
                     }} />
                   </label>
-                  {community.icon && <button className="server-image-remove" disabled={!canManageServer || actionLoading} onClick={() => update({ icon: undefined })}>Supprimer</button>}
+                  {community.icon && <button className="server-image-remove" disabled={!canCustomizeServer || actionLoading} onClick={() => update({ icon: undefined })}>Supprimer</button>}
                 </article>
                 <article>
                   {community.serverBanner
@@ -4446,22 +4607,22 @@ function ServerSettingsView({
                     <small>{activeBoostLevel >= 3 ? 'Débloquée au niveau 3.' : 'Débloquée au niveau 3, à partir de 14 boosts.'}</small>
                   </div>
                   <label className="server-settings-action">Choisir une image
-                    <input type="file" accept="image/*" disabled={!canManageServer || actionLoading || activeBoostLevel < 3} onChange={(event) => {
+                    <input type="file" accept="image/*" disabled={!canCustomizeServer || actionLoading || activeBoostLevel < 3} onChange={(event) => {
                       const file = event.target.files?.[0]
                       event.target.value = ''
                       changeCommunityImage('serverBanner', file)
                     }} />
                   </label>
-                  {community.serverBanner && <button className="server-image-remove" disabled={!canManageServer || actionLoading} onClick={() => update({ serverBanner: undefined })}>Supprimer</button>}
+                  {community.serverBanner && <button className="server-image-remove" disabled={!canCustomizeServer || actionLoading} onClick={() => update({ serverBanner: undefined })}>Supprimer</button>}
                 </article>
               </div>
-              <label className="server-settings-field"><span>Description</span><textarea disabled={!canManageServer} maxLength={300} value={community.description ?? ''} onChange={(event) => update({ description: event.target.value })} /></label>
-              <label className="server-settings-field"><span>Tag (4 caractères maximum)</span><input disabled={!canManageServer} maxLength={4} value={community.tag ?? ''} onChange={(event) => update({ tag: event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} /></label>
+              <label className="server-settings-field"><span>Description</span><textarea disabled={!canCustomizeServer} maxLength={300} value={community.description ?? ''} onChange={(event) => update({ description: event.target.value })} /></label>
+              <label className="server-settings-field"><span>Tag (4 caractères maximum)</span><input disabled={!canCustomizeServer} maxLength={4} value={community.tag ?? ''} onChange={(event) => update({ tag: event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} /></label>
               <p className="server-settings-note">Le tag est enregistré avec le serveur; chaque membre choisit séparément de l’afficher sur son profil.</p>
             </section>
           )}
 
-          {selectedSection === 'boosts' && (
+          {selectedSection === 'boosts' && canAccessSection('boosts') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading">
                 <div>
@@ -4493,7 +4654,7 @@ function ServerSettingsView({
                         <span>{tier.requiredBoosts} boosts requis</span>
                       </div>
                       <ul>{tier.perks.map((perk) => <li key={perk}>{perk}</li>)}</ul>
-                      {canManageServer
+                      {canManageServerSettings
                         ? <button disabled={actionLoading || !unlocked || activated} onClick={() => update({ activeBoostLevel: tier.level })}>
                           {activated ? 'Niveau activé' : unlocked ? 'Activer ce niveau' : `Encore ${missingBoosts} boost${missingBoosts === 1 ? '' : 's'} nécessaire${missingBoosts === 1 ? '' : 's'}`}
                         </button>
@@ -4510,10 +4671,10 @@ function ServerSettingsView({
             </section>
           )}
 
-          {selectedSection === 'emojis' && (
+          {selectedSection === 'emojis' && canAccessSection('emojis') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Émojis personnalisés</h2><p>Les émojis texte sont partagés avec les membres. Les fichiers d’image ne sont pas activés.</p></div><b>{community.emojis?.length ?? 0} / {communityBoostLimits.emojiLimit}</b></div>
-              {canManageServer && <form className="server-settings-inline-form" onSubmit={(event) => {
+              {canCustomizeServer && <form className="server-settings-inline-form" onSubmit={(event) => {
                 event.preventDefault()
                 const name = emojiName.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_')
                 if (!name || !emojiValue.trim() || (community.emojis?.length ?? 0) >= communityBoostLimits.emojiLimit) return
@@ -4526,15 +4687,15 @@ function ServerSettingsView({
                 <button disabled={!emojiName.trim() || !emojiValue.trim()}><Plus size={15} /> Ajouter</button>
               </form>}
               <div className="server-settings-list">
-                {(community.emojis ?? []).map((emoji) => <article key={emoji.id}><strong>{emoji.value}</strong><span>:{emoji.name}:</span>{canManageServer && <button onClick={() => update({ emojis: community.emojis?.filter((item) => item.id !== emoji.id) })}>Supprimer</button>}</article>)}
+                {(community.emojis ?? []).map((emoji) => <article key={emoji.id}><strong>{emoji.value}</strong><span>:{emoji.name}:</span>{canCustomizeServer && <button onClick={() => update({ emojis: community.emojis?.filter((item) => item.id !== emoji.id) })}>Supprimer</button>}</article>)}
               </div>
             </section>
           )}
 
-          {selectedSection === 'stickers' && (
+          {selectedSection === 'stickers' && canAccessSection('stickers') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Autocollants</h2><p>Ajoute des images publiques sécurisées en HTTPS; les fichiers importés ne sont pas stockés.</p></div><b>{community.stickers?.length ?? 0} / {communityBoostLimits.stickerLimit}</b></div>
-              {canManageServer && <form className="server-settings-inline-form" onSubmit={(event) => {
+              {canCustomizeServer && <form className="server-settings-inline-form" onSubmit={(event) => {
                 event.preventDefault()
                 const name = stickerName.trim()
                 let urlIsSecure = false
@@ -4549,17 +4710,17 @@ function ServerSettingsView({
                 <button disabled={!stickerName.trim() || !stickerUrl.trim()}><Plus size={15} /> Ajouter</button>
               </form>}
               <div className="server-settings-list">
-                {(community.stickers ?? []).map((sticker) => <article key={sticker.id}><img className="server-sticker-preview" src={sticker.url} alt="" /><span>{sticker.name}</span>{canManageServer && <button onClick={() => update({ stickers: community.stickers?.filter((item) => item.id !== sticker.id) })}>Supprimer</button>}</article>)}
+                {(community.stickers ?? []).map((sticker) => <article key={sticker.id}><img className="server-sticker-preview" src={sticker.url} alt="" /><span>{sticker.name}</span>{canCustomizeServer && <button onClick={() => update({ stickers: community.stickers?.filter((item) => item.id !== sticker.id) })}>Supprimer</button>}</article>)}
               </div>
             </section>
           )}
 
-          {selectedSection === 'soundboard' && (
+          {selectedSection === 'soundboard' && canAccessSection('soundboard') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Soundboard du serveur</h2><p>Choisis les sons intégrés que les membres peuvent diffuser dans un salon vocal.</p></div><b>{configuredCommunitySounds.length} / {communityBoostLimits.soundboardSlots}</b></div>
               {builtInCommunitySounds.map((sound) => {
                 const enabled = configuredCommunitySounds.includes(sound.id)
-                return <label className="permission-option" key={sound.id}><span><b>{sound.label}</b><small>Son intégré NovaCord</small></span><input type="checkbox" disabled={!canManageServer || (!enabled && configuredCommunitySounds.length >= communityBoostLimits.soundboardSlots)} checked={enabled} onChange={() => update({ soundboard: enabled
+                return <label className="permission-option" key={sound.id}><span><b>{sound.label}</b><small>Son intégré NovaCord</small></span><input type="checkbox" disabled={!canCustomizeServer || (!enabled && configuredCommunitySounds.length >= communityBoostLimits.soundboardSlots)} checked={enabled} onChange={() => update({ soundboard: enabled
                   ? configuredCommunitySounds.filter((id) => id !== sound.id)
                   : [...configuredCommunitySounds, sound.id] })} /></label>
               })}
@@ -4567,7 +4728,7 @@ function ServerSettingsView({
             </section>
           )}
 
-          {selectedSection === 'roles' && (
+          {selectedSection === 'roles' && canAccessSection('roles') && (
             <section className="server-settings-card roles-card">
               <div className="roles-page-heading">
                 <div><h2>Rôles</h2><p>Organisez les rôles, leurs permissions et leurs membres.</p></div>
@@ -4638,9 +4799,9 @@ function ServerSettingsView({
                     </header>
                     <nav className="role-editor-tabs" aria-label="Édition du rôle">
                       <button type="button" className={roleEditorTab === 'permissions' ? 'selected' : ''} onClick={() => setRoleEditorTab('permissions')}><Shield size={14} /> Permissions</button>
-                      <button type="button" className={roleEditorTab === 'members' ? 'selected' : ''} onClick={() => setRoleEditorTab('members')}><Users size={14} /> Membres <span>{selectedRoleMemberCount}</span></button>
+                      {canViewMembers && <button type="button" className={roleEditorTab === 'members' ? 'selected' : ''} onClick={() => setRoleEditorTab('members')}><Users size={14} /> Membres <span>{selectedRoleMemberCount}</span></button>}
                     </nav>
-                    {roleEditorTab === 'permissions' ? (
+                    {roleEditorTab === 'permissions' || !canViewMembers ? (
                       <>
                         <div className="role-edit-fields">
                           <label>Nom du rôle<input value={selectedRole.name} maxLength={32} disabled={!canManageSelectedRole || selectedRole.name === '@everyone'} onChange={(event) => {
@@ -4654,33 +4815,56 @@ function ServerSettingsView({
                             : <span className="premium-role-note">Nécessite Nitro</span>}</label>
                         </div>
                         <div className="role-permission-toolbar">
-                          <div><h4>Permissions</h4><p>Les modifications sont vérifiées et enregistrées par le Worker.</p></div>
+                          <div>
+                            <h4>Permissions <small>{normalizedSelectedRolePermissions.length} / {permissionOptions.length} activées</small></h4>
+                            <p>Enregistrement automatique. Le Worker vérifie chaque modification.</p>
+                          </div>
                           <span>
-                            <button type="button" disabled={!canManageSelectedRole} onClick={() => updateRolePermissions(permissionOptions.map((item) => item.key), true)}><Check size={14} /> Tout activer</button>
-                            <button type="button" disabled={!canManageSelectedRole} onClick={() => updateRolePermissions(permissionOptions.map((item) => item.key), false)}>Tout désactiver</button>
+                            <button type="button" disabled={!canManageSelectedRolePermissions} onClick={() => updateRolePermissions(permissionOptions.map((item) => item.key), true)}><Check size={14} /> Tout activer</button>
+                            <button type="button" disabled={!canManageSelectedRolePermissions} onClick={() => updateRolePermissions(permissionOptions.map((item) => item.key), false)}>Tout désactiver</button>
+                            <button type="button" disabled={!canManageSelectedRolePermissions} title="Reprendre les permissions de @everyone" onClick={resetSelectedRolePermissions}><RotateCcw size={13} /> Réinitialiser</button>
                           </span>
                         </div>
-                        {!isOwner && canManageSelectedRole && <p className="role-hierarchy-note">Vous pouvez uniquement accorder les permissions que vous possédez déjà.</p>}
+                        {!isOwner && canManageSelectedRolePermissions && <p className="role-hierarchy-note">Vous pouvez uniquement accorder les permissions que vous possédez déjà. Celles de vos autres rôles se cumulent.</p>}
+                        <label className="roles-search permission-search"><Search size={15} /><input value={permissionSearch} onChange={(event) => setPermissionSearch(event.target.value)} placeholder="Rechercher une permission…" aria-label="Rechercher une permission" /></label>
                         <div className="permission-category-grid">
                           {permissionGroups.map((group) => {
                             const Icon = group.icon
-                            const options = permissionOptions.filter((permission) => group.keys.includes(permission.key))
-                            const allEnabled = options.length > 0 && options.every((permission) => selectedRole.permissions.includes(permission.key))
+                            const options = filteredPermissionOptions.filter((permission) => permission.group === group.id)
+                            if (!options.length) return null
+                            const allEnabled = options.every((permission) => normalizedSelectedRolePermissions.includes(permission.key))
+                            const collapsed = collapsedPermissionGroups.includes(group.id)
                             return (
                               <section className="permission-category" key={group.id}>
-                                <header><span><Icon size={15} /><span><b>{group.label}</b><small>{group.description}</small></span></span>
-                                  {options.length > 0 && <button type="button" disabled={!canManageSelectedRole} onClick={() => updateRolePermissions(group.keys, !allEnabled)}>{allEnabled ? 'Tout désactiver' : 'Tout activer'}</button>}
+                                <header>
+                                  <button type="button" className="permission-category-collapse" aria-expanded={!collapsed} onClick={() => setCollapsedPermissionGroups((current) => (
+                                    collapsed ? current.filter((id) => id !== group.id) : [...current, group.id]
+                                  ))}>
+                                    <Icon size={15} /><span><b>{group.label}</b><small>{group.description}</small></span>
+                                    <ChevronDown size={14} />
+                                  </button>
+                                  {!collapsed && <button type="button" className="permission-category-bulk" disabled={!canManageSelectedRolePermissions} onClick={() => updateRolePermissions(options.map((permission) => permission.key), !allEnabled)}>{allEnabled ? 'Tout désactiver' : 'Tout activer'}</button>}
                                 </header>
-                                {options.length > 0 ? options.map((permission) => {
-                                  const checked = selectedRole.permissions.includes(permission.key)
+                                {!collapsed && options.map((permission) => {
+                                  const checked = normalizedSelectedRolePermissions.includes(permission.key)
+                                  const inheritedFrom = isOwner
+                                    ? ['Propriétaire']
+                                    : community.roles.filter((role) => (
+                                      currentRoleIds.has(role.id) && hasCommunityPermission(role.permissions, permission.key)
+                                    )).map((role) => role.name)
                                   return <label className="role-permission-option" key={permission.key}>
-                                    <span><b>{permission.label}</b><small>{permission.description}</small></span>
-                                    <input type="checkbox" disabled={!canManageSelectedRole || (!checked && !canGrantPermission(permission.key))} checked={checked} onChange={() => updateRolePermissions([permission.key], !checked)} />
+                                    <span>
+                                      <b>{permission.label}</b>
+                                      <small>{permission.description}</small>
+                                      {inheritedFrom.length > 0 && <small className="role-permission-inherited">Vous la possédez via : {inheritedFrom.join(', ')}</small>}
+                                    </span>
+                                    <input type="checkbox" disabled={!canManageSelectedRolePermissions || (!checked && !canGrantPermission(permission.key))} checked={checked} onChange={() => updateRolePermissions([permission.key], !checked)} />
                                   </label>
-                                }) : <p className="role-unsupported-permission">Aucune permission avancée distincte n’est actuellement prise en charge par NovaCord.</p>}
+                                })}
                               </section>
                             )
                           })}
+                          {!filteredPermissionOptions.length && <p className="roles-empty">Aucune permission ne correspond à cette recherche.</p>}
                         </div>
                       </>
                     ) : (
@@ -4694,12 +4878,12 @@ function ServerSettingsView({
                               <span className="role-member-avatar">{member.displayName.slice(0, 1).toUpperCase()}</span>
                               <span><b>{member.displayName}</b><small>@{member.username}</small></span>
                               {member.uid === community.ownerUid && <small className="role-owner-label">Propriétaire</small>}
-                              <input type="checkbox" checked={assigned} disabled={!canAssignSelectedRole || actionLoading || member.uid === community.ownerUid} onChange={(event) => toggleMemberRole(member, event.target.checked)} aria-label={`${assigned ? 'Retirer' : 'Attribuer'} ${selectedRole.name} à ${member.displayName}`} />
+                              <input type="checkbox" checked={assigned} disabled={!canAssignRoleToMember(member, selectedRole) || actionLoading} onChange={(event) => toggleMemberRole(member, event.target.checked)} aria-label={`${assigned ? 'Retirer' : 'Attribuer'} ${selectedRole.name} à ${member.displayName}`} />
                             </label>
                           })}
                           {!visibleRoleMembers.length && <p className="roles-empty">{dataLoading ? 'Chargement des membres…' : 'Aucun membre ne correspond à cette recherche.'}</p>}
                         </div>
-                        {!canAssignSelectedRole && selectedRole.name !== '@everyone' && <p className="role-hierarchy-note">Vous devez posséder « Gérer les rôles » et avoir un rôle supérieur pour attribuer ce rôle.</p>}
+                        {!canAssignSelectedRole && selectedRole.name !== '@everyone' && <p className="role-hierarchy-note">Vous devez posséder « Gérer les rôles des membres » et avoir un rang supérieur pour attribuer ce rôle.</p>}
                       </section>
                     )}
                   </div>
@@ -4708,7 +4892,7 @@ function ServerSettingsView({
             </section>
           )}
 
-          {selectedSection === 'members' && (
+          {selectedSection === 'members' && canAccessSection('members') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Membres du serveur</h2><p>Les rôles et actions sont appliqués par le Worker.</p></div><b>{members.length} membres</b></div>
               <div className="server-settings-list">
@@ -4744,9 +4928,9 @@ function ServerSettingsView({
                       ))}
                     </span>
                   </div>
-                  {canManageRoles && member.uid !== community.ownerUid && <div className="server-member-role-list">
+                  {canManageMembers && member.uid !== community.ownerUid && <div className="server-member-role-list">
                     <small>Rôles du membre · coche pour attribuer</small>
-                    {community.roles.map((role) => <label key={role.id}><input type="checkbox" disabled={actionLoading} checked={member.roleIds.includes(role.id)} onChange={(event) => {
+                    {community.roles.map((role) => <label key={role.id}><input type="checkbox" disabled={actionLoading || !canAssignRoleToMember(member, role)} checked={member.roleIds.includes(role.id)} onChange={(event) => {
                       const roleIds = event.target.checked ? [...member.roleIds, role.id] : member.roleIds.filter((id) => id !== role.id)
                       void runAction(async () => {
                         await updateFirebaseCommunityMemberRoles(community.id, member.uid, roleIds)
@@ -4754,33 +4938,33 @@ function ServerSettingsView({
                       })
                     }} />{role.name}</label>)}
                   </div>}
-                  {canManageServer && member.uid !== community.ownerUid && <div className="server-member-actions">
-                    <button disabled={actionLoading} onClick={() => void runAction(async () => {
+                  {(canKickMembers || canBanMembers) && member.uid !== community.ownerUid && <div className="server-member-actions">
+                    {canKickMembers && <button disabled={actionLoading} onClick={() => void runAction(async () => {
                       await kickFirebaseCommunityMember(community.id, member.uid)
                       updateMemberList((current) => current.filter((item) => item.uid !== member.uid))
-                    })}>Expulser</button>
-                    <button disabled={actionLoading} onClick={() => void runAction(async () => {
+                    })}>Expulser</button>}
+                    {canBanMembers && <button disabled={actionLoading} onClick={() => void runAction(async () => {
                       await banFirebaseCommunityMember(community.id, member.uid, 'Banni depuis les paramètres du serveur.')
                       updateMemberList((current) => current.filter((item) => item.uid !== member.uid))
-                      setBans(await fetchFirebaseCommunityBans(community.id))
-                    })}>Bannir</button>
+                      if (canViewBans || canUnbanMembers) setBans(await fetchFirebaseCommunityBans(community.id))
+                    })}>Bannir</button>}
                   </div>}
                 </article>)}
               </div>
             </section>
           )}
 
-          {selectedSection === 'invites' && (
+          {selectedSection === 'invites' && canAccessSection('invites') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Invitations</h2><p>Les liens expirent après 7 jours et peuvent être révoqués ici.</p></div></div>
-              {canManageServer && <button className="server-settings-action" disabled={actionLoading} onClick={() => void createInvite()}><Plus size={15} /> Créer une invitation</button>}
+              {canManageInvites && <button className="server-settings-action" disabled={actionLoading} onClick={() => void createInvite()}><Plus size={15} /> Créer une invitation</button>}
               <div className="server-settings-list">
                 {invites.map((invite) => <article key={invite.code}>
                   <strong>{invite.code}</strong><span>Expire le {new Date(invite.expires_at).toLocaleDateString('fr-FR')}</span><span>{invite.uses} utilisation(s) · {invite.max_uses >= 2_147_483_647 ? 'illimitée' : `max. ${invite.max_uses}`}</span>
                   <button disabled={actionLoading || invite.revoked === 1} onClick={() => void runAction(async () => {
                     await navigator.clipboard.writeText(invite.code)
                   })}><Copy size={13} /> Copier</button>
-                  {canManageServer && invite.revoked !== 1 && <button disabled={actionLoading} onClick={() => void runAction(async () => {
+                  {canManageInvites && invite.revoked !== 1 && <button disabled={actionLoading} onClick={() => void runAction(async () => {
                     await revokeFirebaseCommunityInvite(community.id, invite.code)
                     setInvites((current) => current.map((item) => item.code === invite.code ? { ...item, revoked: 1 } : item))
                   })}>Révoquer</button>}
@@ -4789,15 +4973,15 @@ function ServerSettingsView({
             </section>
           )}
 
-          {selectedSection === 'access' && (
+          {selectedSection === 'access' && canAccessSection('access') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Règles d’accès</h2><p>Les restrictions sont appliquées lors de l’utilisation d’une invitation.</p></div></div>
-              <label className="permission-option"><span><b>Exiger une adresse e-mail vérifiée</b><small>Les nouveaux membres doivent avoir confirmé leur adresse e-mail Firebase.</small></span><input type="checkbox" disabled={!canManageServer} checked={community.access?.requireVerifiedEmail ?? false} onChange={(event) => update({ access: { requireVerifiedEmail: event.target.checked } })} /></label>
+              <label className="permission-option"><span><b>Exiger une adresse e-mail vérifiée</b><small>Les nouveaux membres doivent avoir confirmé leur adresse e-mail Firebase.</small></span><input type="checkbox" disabled={!canManageServerSettings} checked={community.access?.requireVerifiedEmail ?? false} onChange={(event) => update({ access: { requireVerifiedEmail: event.target.checked } })} /></label>
               <p className="server-settings-note">Les invitations restent obligatoires pour rejoindre un serveur NovaCord.</p>
             </section>
           )}
 
-          {selectedSection === 'audit' && (
+          {selectedSection === 'audit' && canAccessSection('audit') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Journal du serveur</h2><p>Historique partagé des créations, changements de paramètres et actions de modération.</p></div></div>
               <div className="server-settings-list">
@@ -4807,14 +4991,14 @@ function ServerSettingsView({
             </section>
           )}
 
-          {selectedSection === 'bans' && (
+          {selectedSection === 'bans' && canAccessSection('bans') && (
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Membres bannis</h2><p>Les membres bannis ne peuvent plus rejoindre ce serveur.</p></div><b>{bans.length} bannissement(s)</b></div>
               <div className="server-settings-list">
-                {bans.map((ban) => <article key={ban.uid}><strong>{ban.uid.slice(0, 12)}…</strong><span>{ban.reason}</span><small>{new Date(ban.createdAt).toLocaleString('fr-FR')}</small><button disabled={actionLoading} onClick={() => void runAction(async () => {
+                {bans.map((ban) => <article key={ban.uid}><strong>{ban.uid.slice(0, 12)}…</strong><span>{ban.reason}</span><small>{new Date(ban.createdAt).toLocaleString('fr-FR')}</small>{canUnbanMembers && <button disabled={actionLoading} onClick={() => void runAction(async () => {
                   await unbanFirebaseCommunityMember(community.id, ban.uid)
                   setBans((current) => current.filter((item) => item.uid !== ban.uid))
-                })}>Débannir</button></article>)}
+                })}>Débannir</button>}</article>)}
                 {!bans.length && !dataLoading && <p className="server-settings-note">Aucun membre banni.</p>}
               </div>
             </section>

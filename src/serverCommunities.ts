@@ -1,12 +1,7 @@
 import { COMMUNITY_SOUND_CATALOG } from '../shared/communityBoosts'
+import { isStoredCommunityPermission, type StoredCommunityPermission } from '../shared/communityPermissions'
 
-export type CommunityPermission =
-  | 'viewChannels'
-  | 'sendMessages'
-  | 'createChannels'
-  | 'manageRoles'
-  | 'joinVoice'
-  | 'manageServer'
+export type CommunityPermission = StoredCommunityPermission
 
 export type CommunityChannel = { id: string; name: string; type: 'text' | 'voice' }
 export type CommunityRole = {
@@ -144,21 +139,12 @@ export type CommunityAuditLog = {
   createdAt: string
 }
 
-const permissions: CommunityPermission[] = [
-  'viewChannels',
-  'sendMessages',
-  'createChannels',
-  'manageRoles',
-  'joinVoice',
-  'manageServer',
-]
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function isCommunityPermission(value: unknown): value is CommunityPermission {
-  return permissions.some((permission) => permission === value)
+  return isStoredCommunityPermission(value)
 }
 
 function isHttpsUrl(value: string): boolean {

@@ -18,6 +18,7 @@ import {
 } from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
 import { ensureFirebasePublicProfile } from './socialMessaging'
+import { isCommunityPermission, type CommunityPermission } from '../shared/communityPermissions'
 import {
   isCommunity,
   isCommunityAuditLog,
@@ -54,6 +55,7 @@ export type FirebaseAccountStatus = {
 }
 export type LiveKitVoiceCredentials = { serverUrl: string; token: string }
 export type FirebaseStaffAccountDetails = { email: string; lastIp: string | null; ipUpdatedAt: string | null }
+export type FirebaseCommunityPermissionContext = { roleIds: string[]; permissions: CommunityPermission[] }
 
 export type FirebaseAuthSnapshot =
   | { status: 'signed-out' }
@@ -215,6 +217,21 @@ export async function fetchFirebaseCommunityMembers(communityId: string): Promis
     throw new Error('La liste des membres reçue est invalide.')
   }
   return result.members
+}
+
+export async function fetchFirebaseCommunityPermissionContext(
+  communityId: string,
+): Promise<FirebaseCommunityPermissionContext> {
+  const result = await requestCommunityAction('my-permissions', { communityId })
+  if (
+    !Array.isArray(result.roleIds)
+    || !result.roleIds.every((roleId) => typeof roleId === 'string')
+    || !Array.isArray(result.permissions)
+    || !result.permissions.every(isCommunityPermission)
+  ) {
+    throw new Error('Les permissions de ce serveur reçues sont invalides.')
+  }
+  return { roleIds: result.roleIds, permissions: result.permissions }
 }
 
 export async function fetchFirebaseCommunityMessages(

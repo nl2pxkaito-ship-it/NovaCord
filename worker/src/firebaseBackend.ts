@@ -5,6 +5,13 @@ import {
   getCommunityBoostLimits,
   getNitroBoostQuota,
 } from '../../shared/communityBoosts'
+import {
+  COMMUNITY_PERMISSION_DEFINITIONS,
+  hasCommunityPermission,
+  isStoredCommunityPermission,
+  normalizeCommunityPermissions,
+  type CommunityPermission,
+} from '../../shared/communityPermissions'
 import { hasFreeNitroEntitlement, rootOwnerUid } from './ownerNitro'
 
 interface Env {
@@ -93,11 +100,14 @@ interface CommunityData extends Record<string, unknown> {
 
 interface CommunityRolePermissions {
   id: string
+  name?: string
   permissions: string[]
 }
 
 interface CommunityRoleConfiguration extends CommunityRolePermissions {
   name: string
+  color?: string
+  icon?: string
 }
 
 interface PrivateAccountRow {
@@ -627,7 +637,7 @@ async function createVoiceToken(request: Request, env: Env): Promise<Response> {
     throw new HttpError(400, 'Le serveur ou le salon vocal est invalide.')
   }
   const community = await getCommunity(env, communityId)
-  await requireCommunityPermission(env, user, community, 'joinVoice')
+  await requireCommunityPermission(env, user, community, 'voice.join')
   const communityData = parseCommunityJson(community.community_json)
   const voiceChannel = (communityData.channels as Array<Record<string, unknown>>)
     .find((channel) => channel.id === channelId && channel.type === 'voice')
@@ -687,15 +697,6 @@ async function createDirectCallVoiceToken(request: Request, env: Env): Promise<R
   return response(await createLiveKitToken(env, crypto.randomUUID(), displayName, call.roomName, true))
 }
 
-const communityPermissions = new Set([
-  'viewChannels',
-  'sendMessages',
-  'createChannels',
-  'manageRoles',
-  'joinVoice',
-  'manageServer',
-])
-
 function isCommunityImage(value: unknown, maximumLength: number): value is string {
   return typeof value === 'string'
     && value.length <= maximumLength
@@ -742,7 +743,7 @@ function isCommunityData(value: unknown, maximumBoostLevel = 3): value is Commun
       || typeof role.color !== 'string'
       || !/^#[0-9A-Fa-f]{6}$/.test(role.color)
       || !Array.isArray(role.permissions)
-      || !role.permissions.every((permission) => typeof permission === 'string' && communityPermissions.has(permission))
+      || !role.permissions.every(isStoredCommunityPermission)
       || (role.icon !== undefined && (typeof role.icon !== 'string' || role.icon.length > 4))) return false
     roleIds.add(role.id)
   }
@@ -805,7 +806,20 @@ function parseCommunityJson(serialized: string): Record<string, unknown> {
     throw new HttpError(500, 'Les paramètres enregistrés du serveur sont illisibles.')
   }
   if (!isCommunityData(community)) throw new HttpError(500, 'Les paramètres enregistrés du serveur sont invalides.')
-  return community
+  return normalizeCommunityDataPermissions(community)
+}
+
+function normalizeCommunityDataPermissions(community: CommunityData): CommunityData {
+  const roles = community.roles
+  if (!Array.isArray(roles)) return community
+  return {
+    ...community,
+    roles: roles.map((role) => (
+      isRecord(role) && Array.isArray(role.permissions)
+        ? { ...role, permissions: normalizeCommunityPermissions(role.permissions) }
+        : role
+    )),
+  }
 }
 
 async function getCommunity(env: Env, communityId: string): Promise<CommunityRow> {
@@ -820,7 +834,7 @@ async function requireCommunityPermission(
   env: Env,
   user: AuthenticatedUser,
   community: CommunityRow,
-  permission: string,
+  permission: CommunityPermission,
 ): Promise<void> {
   if (community.owner_uid === user.uid) return
   const member = await env.DB.prepare(
@@ -838,7 +852,7 @@ async function requireOneOfCommunityPermissions(
   env: Env,
   user: AuthenticatedUser,
   community: CommunityRow,
-  permissions: readonly string[],
+  permissions: readonly CommunityPermission[],
 ): Promise<void> {
   if (community.owner_uid === user.uid) return
   const member = await env.DB.prepare(
@@ -853,13 +867,40 @@ async function requireOneOfCommunityPermissions(
   }
 }
 
+async function getCommunityPermissionContext(
+  env: Env,
+  user: AuthenticatedUser,
+  community: CommunityRow,
+): Promise<{ roleIds: string[]; permissions: CommunityPermission[] }> {
+  if (community.owner_uid === user.uid) {
+    return {
+      roleIds: [],
+      permissions: COMMUNITY_PERMISSION_DEFINITIONS.map(({ id }) => id),
+    }
+  }
+  const member = await env.DB.prepare(
+    'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+  ).bind(community.id, user.uid).first<{ role_ids_json: string }>()
+  if (!member) throw new HttpError(403, 'Tu ne fais pas partie de ce serveur.')
+  const communityData = parseCommunityJson(community.community_json)
+  const roleIds = parseRoleIds(member.role_ids_json)
+  const assignedRoleIds = new Set(roleIds)
+  const roles = communityData.roles as CommunityRolePermissions[]
+  const permissions = normalizeCommunityPermissions(roles
+    .filter((role) => assignedRoleIds.has(role.id))
+    .flatMap((role) => role.permissions))
+  return { roleIds, permissions }
+}
+
 export function hasCommunityRolePermission(
   roles: readonly CommunityRolePermissions[],
   roleIds: readonly string[],
-  permission: string,
+  permission: CommunityPermission,
 ): boolean {
   const assignedRoleIds = new Set(roleIds)
-  return roles.some((role) => assignedRoleIds.has(role.id) && role.permissions.includes(permission))
+  return roles.some((role) => (
+    assignedRoleIds.has(role.id) && hasCommunityPermission(role.permissions, permission)
+  ))
 }
 
 export function canAssignCommunityRoles(
@@ -875,15 +916,17 @@ export function canAssignCommunityRoles(
   const highestActorPosition = Math.min(...actorPositions)
   const actorPermissions = new Set(roles
     .filter((role) => actorRoleIds.includes(role.id))
-    .flatMap((role) => role.permissions))
+    .flatMap((role) => normalizeCommunityPermissions(role.permissions)))
   const existingTargetRoles = new Set(existingTargetRoleIds)
   const targetRoles = new Set(targetRoleIds)
+  const everyoneRole = roles.find((role) => role.name === '@everyone')
+  if (everyoneRole && existingTargetRoles.has(everyoneRole.id) !== targetRoles.has(everyoneRole.id)) return false
   return roles.every((role, index) => {
     const wasAssigned = existingTargetRoles.has(role.id)
     const willBeAssigned = targetRoles.has(role.id)
     if (index <= highestActorPosition) return wasAssigned === willBeAssigned
     if (!willBeAssigned || wasAssigned) return true
-    return role.permissions.every((permission) => actorPermissions.has(permission))
+    return normalizeCommunityPermissions(role.permissions).every((permission) => actorPermissions.has(permission))
   })
 }
 
@@ -899,7 +942,7 @@ export function canManageCommunityRoleChanges(
   const highestActorPosition = Math.min(...actorPositions)
   const actorPermissions = new Set(existingRoles
     .filter((role) => actorRoleIds.includes(role.id))
-    .flatMap((role) => role.permissions))
+    .flatMap((role) => normalizeCommunityPermissions(role.permissions)))
   if (existingRoles.slice(0, highestActorPosition + 1).some((role, index) => nextRoles[index]?.id !== role.id)) {
     return false
   }
@@ -907,12 +950,13 @@ export function canManageCommunityRoleChanges(
   const existingById = new Map(existingRoles.map((role) => [role.id, role]))
   for (const [index, role] of nextRoles.entries()) {
     const previous = existingById.get(role.id)
-    if (previous?.name === '@everyone' && role.name !== '@everyone') return false
+    if (previous?.name === '@everyone' && JSON.stringify(previous) !== JSON.stringify(role)) return false
     if (previous && existingRoles.indexOf(previous) <= highestActorPosition) {
       if (JSON.stringify(previous) !== JSON.stringify(role)) return false
       continue
     }
-    const grantedPermissions = role.permissions.filter((permission) => !previous?.permissions.includes(permission))
+    const grantedPermissions = normalizeCommunityPermissions(role.permissions)
+      .filter((permission) => !previous || !hasCommunityPermission(previous.permissions, permission))
     if (index <= highestActorPosition || !grantedPermissions.every((permission) => actorPermissions.has(permission))) {
       return false
     }
@@ -1107,8 +1151,9 @@ function publicCommunity(community: Record<string, unknown>, ownerUid: string): 
 }
 
 async function createCommunity(env: Env, user: AuthenticatedUser, data: Record<string, unknown>): Promise<Response> {
-  const community = data.community
-  if (!isCommunityData(community, 0)) throw new HttpError(400, 'Les paramètres du serveur sont invalides.')
+  const submittedCommunity = data.community
+  if (!isCommunityData(submittedCommunity, 0)) throw new HttpError(400, 'Les paramètres du serveur sont invalides.')
+  const community = normalizeCommunityDataPermissions(submittedCommunity)
   if (JSON.stringify(community).length > 100_000) throw new HttpError(413, 'Les paramètres du serveur sont trop volumineux.')
   const ownedCount = await env.DB.prepare(
     'SELECT COUNT(*) AS count FROM communities WHERE owner_uid = ?',
@@ -1132,8 +1177,9 @@ async function createCommunity(env: Env, user: AuthenticatedUser, data: Record<s
 }
 
 async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<string, unknown>): Promise<Response> {
-  const community = data.community
-  if (!isCommunityData(community)) throw new HttpError(400, 'Les paramètres du serveur sont invalides.')
+  const submittedCommunity = data.community
+  if (!isCommunityData(submittedCommunity)) throw new HttpError(400, 'Les paramètres du serveur sont invalides.')
+  const community = normalizeCommunityDataPermissions(submittedCommunity)
   if (JSON.stringify(community).length > 100_000) throw new HttpError(413, 'Les paramètres du serveur sont trop volumineux.')
   const existing = await getCommunity(env, community.id)
   const existingData = parseCommunityJson(existing.community_json)
@@ -1154,22 +1200,46 @@ async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<s
   const authorizationExisting = { ...existingData }
   delete authorizationCommunity.ownerUid
   delete authorizationExisting.ownerUid
-  const existingChannels = Array.isArray(existingData.channels) ? existingData.channels : []
   const rolesChanged = JSON.stringify(community.roles) !== JSON.stringify(existingData.roles)
-  const channelsChanged = JSON.stringify(community.channels) !== JSON.stringify(existingChannels)
-  const onlyRoleAndChannelChanges = JSON.stringify({
-    ...authorizationCommunity,
-    roles: authorizationExisting.roles,
-    channels: existingChannels,
-  }) === JSON.stringify(authorizationExisting)
-  const onlyChannelsAdded = channelsChanged
-    && community.channels.length > existingChannels.length
-    && existingChannels.every((channel, index) => (
-      JSON.stringify(channel) === JSON.stringify(community.channels[index])
-    ))
+  const changedFields = new Set([...Object.keys(authorizationExisting), ...Object.keys(authorizationCommunity)]
+    .filter((key) => JSON.stringify(authorizationExisting[key]) !== JSON.stringify(authorizationCommunity[key])))
+  const allowedFields = new Set([
+    'id',
+    'name',
+    'color',
+    'channels',
+    'roles',
+    'description',
+    'tag',
+    'icon',
+    'serverBanner',
+    'activeBoostLevel',
+    'emojis',
+    'stickers',
+    'soundboard',
+    'access',
+  ])
+  if ([...changedFields].some((key) => !allowedFields.has(key))) {
+    throw new HttpError(400, 'Un paramètre du serveur n’est pas reconnu.')
+  }
+  const roleStructureChanged = JSON.stringify(existingRoles.map(({ id, name, color, icon }) => ({ id, name, color, icon })))
+    !== JSON.stringify(requestedRoles.map(({ id, name, color, icon }) => ({ id, name, color, icon })))
+  const existingRolesById = new Map(existingRoles.map((role) => [role.id, role]))
+  const rolePermissionsChanged = requestedRoles.some((role) => {
+    const previous = existingRolesById.get(role.id)
+    const nextPermissions = normalizeCommunityPermissions(role.permissions).sort()
+    if (!previous) return nextPermissions.length > 0
+    return JSON.stringify(normalizeCommunityPermissions(previous.permissions).sort()) !== JSON.stringify(nextPermissions)
+  })
+  const channelsChanged = changedFields.has('channels')
 
+  if (roleStructureChanged) {
+    await requireCommunityPermission(env, user, existing, 'roles.manage')
+  }
+  if (rolePermissionsChanged) {
+    await requireCommunityPermission(env, user, existing, 'permissions.manage')
+  }
   if (rolesChanged) {
-    await requireCommunityPermission(env, user, existing, 'manageRoles')
     if (user.uid !== existing.owner_uid) {
       const actor = await env.DB.prepare(
         'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
@@ -1183,11 +1253,15 @@ async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<s
       }
     }
   }
-  if (channelsChanged && onlyChannelsAdded) {
-    await requireCommunityPermission(env, user, existing, 'createChannels')
+  if (channelsChanged) {
+    await requireCommunityPermission(env, user, existing, 'channels.manage')
   }
-  if (!onlyRoleAndChannelChanges || (channelsChanged && !onlyChannelsAdded)) {
-    await requireCommunityPermission(env, user, existing, 'manageServer')
+  if (['name', 'access', 'activeBoostLevel'].some((key) => changedFields.has(key))) {
+    await requireCommunityPermission(env, user, existing, 'settings.manage')
+  }
+  if (['color', 'description', 'tag', 'icon', 'serverBanner', 'emojis', 'stickers', 'soundboard']
+    .some((key) => changedFields.has(key))) {
+    await requireCommunityPermission(env, user, existing, 'customization.manage')
   }
 
   const boostCount = await env.DB.prepare(
@@ -1246,7 +1320,15 @@ async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<s
     }
   }
   await env.DB.batch(statements)
-  await logCommunityAction(env, community.id, user.uid, 'settings-updated', 'Paramètres du serveur modifiés.')
+  if (roleStructureChanged) {
+    await logCommunityAction(env, community.id, user.uid, 'roles-updated', 'La hiérarchie des rôles a été modifiée.')
+  }
+  if (rolePermissionsChanged) {
+    await logCommunityAction(env, community.id, user.uid, 'role-permissions-updated', 'Les permissions des rôles ont été modifiées.')
+  }
+  if ([...changedFields].some((key) => key !== 'roles' && key !== 'channels')) {
+    await logCommunityAction(env, community.id, user.uid, 'settings-updated', 'Paramètres du serveur modifiés.')
+  }
   return response({ community: publicCommunity(communityForStorage, existing.owner_uid) })
 }
 
@@ -1308,7 +1390,7 @@ async function listCommunityMessages(
 ): Promise<Response> {
   const channelId = typeof data.channelId === 'string' ? data.channelId : ''
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(channelId)) throw new HttpError(400, 'Identifiant de salon invalide.')
-  await requireCommunityPermission(env, user, community, 'viewChannels')
+  await requireCommunityPermission(env, user, community, 'channels.view')
   communityTextChannel(community, channelId)
   const rows = await env.DB.prepare(
     'SELECT id, sender_uid, author, message_text, attachments_json, created_at FROM community_messages WHERE community_id = ? AND channel_id = ? ORDER BY created_at DESC LIMIT 100',
@@ -1334,7 +1416,7 @@ async function sendCommunityMessage(
   const text = typeof data.text === 'string' ? data.text.trim() : ''
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(channelId)) throw new HttpError(400, 'Identifiant de salon invalide.')
   if (text.length > 2000) throw new HttpError(400, 'Un message ne peut pas dépasser 2 000 caractères.')
-  await requireCommunityPermission(env, user, community, 'sendMessages')
+  await requireCommunityPermission(env, user, community, 'messages.send')
   communityTextChannel(community, channelId)
   const attachments = await validateUploadedAttachments(env, data.attachmentIds, user, {
     type: 'server',
@@ -1412,7 +1494,7 @@ async function uploadAttachment(request: Request, env: Env): Promise<Response> {
       throw new HttpError(400, 'Le salon serveur est invalide.')
     }
     const community = await getCommunity(env, submittedCommunityId)
-    await requireCommunityPermission(env, user, community, 'sendMessages')
+    await requireCommunityPermission(env, user, community, 'messages.send')
     communityTextChannel(community, submittedChannelId)
     scopeType = 'server'
     communityId = community.id
@@ -1468,7 +1550,7 @@ async function downloadAttachment(request: Request, env: Env): Promise<Response>
       throw new HttpError(500, 'La destination de cette pièce jointe est invalide.')
     }
     const community = await getCommunity(env, attachment.community_id)
-    await requireCommunityPermission(env, user, community, 'viewChannels')
+    await requireCommunityPermission(env, user, community, 'channels.view')
     communityTextChannel(community, attachment.channel_id)
   }
   const object = await env.ATTACHMENTS.get(attachment.object_key)
@@ -1506,7 +1588,7 @@ async function createCommunityInvite(
 ): Promise<Response> {
   const communityId = typeof data.communityId === 'string' ? data.communityId : ''
   const community = await getCommunity(env, communityId)
-  await requireCommunityPermission(env, user, community, 'manageServer')
+  await requireCommunityPermission(env, user, community, 'invites.manage')
   const maxUses = data.maxUses === undefined ? 0 : data.maxUses
   const expiryHours = data.expiryHours === undefined ? 168 : data.expiryHours
   if (typeof maxUses !== 'number' || !Number.isInteger(maxUses) || maxUses < 0 || maxUses > 1000
@@ -1611,25 +1693,33 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(communityId)) throw new HttpError(400, 'Identifiant de serveur invalide.')
   const community = await getCommunity(env, communityId)
 
+  if (action === 'my-permissions') {
+    return response(await getCommunityPermissionContext(env, user, community))
+  }
   if (action === 'list-messages') return listCommunityMessages(env, user, community, data)
   if (action === 'send-message') return sendCommunityMessage(env, user, community, data)
   if (action === 'create-invite') return createCommunityInvite(env, user, data)
   if (action === 'list-members') {
-    await requireOneOfCommunityPermissions(env, user, community, ['viewChannels', 'manageRoles'])
+    await requireOneOfCommunityPermissions(env, user, community, [
+      'members.view',
+      'roles.manage',
+      'permissions.manage',
+      'members.manage',
+    ])
     const members = await env.DB.prepare(
       'SELECT firebase_uid, display_name, username, role_ids_json, joined_at FROM community_members WHERE community_id = ? ORDER BY joined_at ASC',
     ).bind(communityId).all<CommunityMemberRow>()
     return response({ members: members.results.map(toPublicCommunityMember) })
   }
   if (action === 'list-invites') {
-    await requireCommunityPermission(env, user, community, 'manageServer')
+    await requireCommunityPermission(env, user, community, 'invites.manage')
     const invites = await env.DB.prepare(
       'SELECT code, expires_at, max_uses, uses, revoked, created_at FROM community_invites WHERE community_id = ? ORDER BY created_at DESC LIMIT 100',
     ).bind(communityId).all<CommunityInviteRow>()
     return response({ invites: invites.results })
   }
   if (action === 'revoke-invite') {
-    await requireCommunityPermission(env, user, community, 'manageServer')
+    await requireCommunityPermission(env, user, community, 'invites.manage')
     const code = typeof data.code === 'string' ? data.code.toUpperCase() : ''
     const result = await env.DB.prepare(
       'UPDATE community_invites SET revoked = 1 WHERE community_id = ? AND code = ?',
@@ -1639,7 +1729,7 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     return response({ revoked: true })
   }
   if (action === 'update-member-roles') {
-    await requireCommunityPermission(env, user, community, 'manageRoles')
+    await requireCommunityPermission(env, user, community, 'members.manage')
     const targetUid = typeof data.targetUid === 'string' ? data.targetUid : ''
     const rawRoleIds = data.roleIds
     const roleIds = Array.isArray(rawRoleIds)
@@ -1675,7 +1765,7 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     return response({ updated: true })
   }
   if (action === 'kick-member') {
-    await requireCommunityPermission(env, user, community, 'manageServer')
+    await requireCommunityPermission(env, user, community, 'moderation.kick')
     const targetUid = typeof data.targetUid === 'string' ? data.targetUid : ''
     if (!targetUid || targetUid === community.owner_uid) throw new HttpError(400, 'Ce membre ne peut pas être expulsé.')
     const result = await env.DB.prepare(
@@ -1686,7 +1776,7 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     return response({ kicked: true })
   }
   if (action === 'ban-member') {
-    await requireCommunityPermission(env, user, community, 'manageServer')
+    await requireCommunityPermission(env, user, community, 'moderation.ban')
     const targetUid = typeof data.targetUid === 'string' ? data.targetUid : ''
     const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 300) : ''
     if (!targetUid || targetUid === community.owner_uid) throw new HttpError(400, 'Ce membre ne peut pas être banni.')
@@ -1701,14 +1791,14 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     return response({ banned: true })
   }
   if (action === 'list-bans') {
-    await requireCommunityPermission(env, user, community, 'manageServer')
+    await requireOneOfCommunityPermissions(env, user, community, ['moderation.bans.view', 'moderation.unban'])
     const bans = await env.DB.prepare(
       'SELECT firebase_uid AS uid, reason, actor_uid AS actorUid, created_at AS createdAt FROM community_bans WHERE community_id = ? ORDER BY created_at DESC LIMIT 500',
     ).bind(communityId).all<{ uid: string; reason: string; actorUid: string; createdAt: string }>()
     return response({ bans: bans.results })
   }
   if (action === 'unban-member') {
-    await requireCommunityPermission(env, user, community, 'manageServer')
+    await requireCommunityPermission(env, user, community, 'moderation.unban')
     const targetUid = typeof data.targetUid === 'string' ? data.targetUid : ''
     const result = await env.DB.prepare(
       'DELETE FROM community_bans WHERE community_id = ? AND firebase_uid = ?',
@@ -1718,14 +1808,14 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     return response({ unbanned: true })
   }
   if (action === 'list-audit') {
-    await requireCommunityPermission(env, user, community, 'manageServer')
+    await requireCommunityPermission(env, user, community, 'logs.activity.view')
     const logs = await env.DB.prepare(
       'SELECT id, actor_uid AS actorUid, action, target_uid AS targetUid, details, created_at AS createdAt FROM community_audit_logs WHERE community_id = ? ORDER BY created_at DESC LIMIT 200',
     ).bind(communityId).all<{ id: string; actorUid: string; action: string; targetUid: string | null; details: string; createdAt: string }>()
     return response({ logs: logs.results })
   }
   if (action === 'boost-status' || action === 'toggle-boost') {
-    await requireCommunityPermission(env, user, community, 'viewChannels')
+    await requireCommunityPermission(env, user, community, 'channels.view')
     if (action === 'toggle-boost') {
       if (data.boosted === true) {
         const quota = await getUserBoostQuota(env, user)

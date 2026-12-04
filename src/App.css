@@ -1563,24 +1563,29 @@ button { border: 0; color: inherit; background: none; }
 .role-edit-fields .premium-role-note { margin:0;align-self:center;font-size:8px; }
 .role-permission-toolbar { margin:18px 0 9px;display:flex;align-items:center;justify-content:space-between;gap:12px; }
 .role-permission-toolbar h4,.role-members-heading h4 { margin:0;color:#eeeaf6;font-size:12px; }
+.role-permission-toolbar h4 small { margin-left:6px;color:#aca3c3;font-size:8px;font-weight:600; }
 .role-permission-toolbar p,.role-members-heading p { margin:4px 0 0;color:#9793a4;font-size:9px; }
 .role-permission-toolbar > span { display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px; }
-.role-permission-toolbar button,.permission-category > header > button { min-height:29px;padding:0 8px;border:1px solid rgba(255,255,255,.08);border-radius:7px;background:rgba(255,255,255,.035);display:inline-flex;align-items:center;gap:5px;color:#c9c4d5;font-size:8px; }
-.role-permission-toolbar button:hover:not(:disabled),.permission-category > header > button:hover:not(:disabled) { border-color:rgba(158,132,255,.35);background:rgba(139,109,255,.1);color:white; }
-.role-permission-toolbar button:disabled,.permission-category > header > button:disabled { opacity:.4;cursor:not-allowed; }
+.role-permission-toolbar button,.permission-category-bulk { min-height:29px;padding:0 8px;border:1px solid rgba(255,255,255,.08);border-radius:7px;background:rgba(255,255,255,.035);display:inline-flex;align-items:center;gap:5px;color:#c9c4d5;font-size:8px; }
+.role-permission-toolbar button:hover:not(:disabled),.permission-category-bulk:hover:not(:disabled) { border-color:rgba(158,132,255,.35);background:rgba(139,109,255,.1);color:white; }
+.role-permission-toolbar button:disabled,.permission-category-bulk:disabled { opacity:.4;cursor:not-allowed; }
 .role-hierarchy-note { margin:8px 0;padding:8px 10px;border:1px solid rgba(161,136,255,.12);border-radius:8px;background:rgba(128,101,255,.055);color:#aaa1c1;font-size:9px;line-height:1.5; }
+.permission-search { margin:10px 0; }
 .permission-category-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px; }
 .permission-category { min-width:0;padding:10px;border:1px solid rgba(255,255,255,.065);border-radius:10px;background:rgba(255,255,255,.022); }
 .permission-category > header { min-height:33px;margin-bottom:4px;display:flex;align-items:center;justify-content:space-between;gap:8px; }
-.permission-category > header > span { min-width:0;display:flex;align-items:center;gap:8px;color:#b9a8ff; }
-.permission-category > header > span > span { min-width:0;display:grid;gap:3px; }
-.permission-category > header b { overflow:hidden;color:#e0dcea;font-size:9px;text-overflow:ellipsis;white-space:nowrap; }
-.permission-category > header small { color:#8f8b9b;font-size:8px; }
-.permission-category > header > button { flex:0 0 auto;min-height:25px;font-size:7px; }
+.permission-category-collapse { min-width:0;flex:1;padding:0;border:0;background:none;display:flex;align-items:center;gap:8px;color:#b9a8ff;text-align:left; }
+.permission-category-collapse > span { min-width:0;flex:1;display:grid;gap:3px; }
+.permission-category-collapse b { overflow:hidden;color:#e0dcea;font-size:9px;text-overflow:ellipsis;white-space:nowrap; }
+.permission-category-collapse small { color:#8f8b9b;font-size:8px; }
+.permission-category-collapse > svg:last-child { flex:0 0 auto;transition:transform .16s ease; }
+.permission-category-collapse[aria-expanded="false"] > svg:last-child { transform:rotate(-90deg); }
+.permission-category-bulk { flex:0 0 auto;min-height:25px;font-size:7px; }
 .role-permission-option { min-height:43px;padding:6px 0;border-top:1px solid rgba(255,255,255,.055);display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer; }
 .role-permission-option > span { min-width:0;display:grid;gap:4px; }
 .role-permission-option b { color:#d5d1df;font-size:9px;font-weight:600; }
 .role-permission-option small { color:#8f8b9a;font-size:8px;line-height:1.35; }
+.role-permission-option .role-permission-inherited { color:#b6a7ef; }
 .role-permission-option input,.role-member-row input { appearance:none;width:31px;height:18px;flex:0 0 auto;border:1px solid rgba(255,255,255,.13);border-radius:99px;background:#2c2a35;position:relative;cursor:pointer;transition:background .16s ease,border-color .16s ease; }
 .role-permission-option input::after,.role-member-row input::after { content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#c0bdc9;transition:transform .16s ease,background .16s ease; }
 .role-permission-option input:checked,.role-member-row input:checked { border-color:#936cff;background:linear-gradient(110deg,#7548ef,#a55cff); }
@@ -1598,6 +1603,7 @@ button { border: 0; color: inherit; background: none; }
 .role-member-row > span:nth-child(2) b { overflow:hidden;color:#e4e0eb;font-size:9px;text-overflow:ellipsis;white-space:nowrap; }
 .role-member-row > span:nth-child(2) small,.role-owner-label { overflow:hidden;color:#918d9c;font-size:8px;text-overflow:ellipsis;white-space:nowrap; }
 .role-owner-label { padding:5px 7px;border-radius:6px;background:rgba(239,185,84,.08);color:#dbbd82!important; }
+.settings-access-denied { min-height:100%;padding:32px;display:grid;place-content:center;color:#e4def5;font-size:13px;text-align:center; }
 @media (max-width: 900px) {
   .roles-editor { grid-template-columns:minmax(0,1fr); }
   .roles-list-items { max-height:280px; }
