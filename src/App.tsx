@@ -117,8 +117,10 @@ import {
   type CommunityMember,
   type MessageAttachment,
   type CommunityRole,
+  getCommunityInviteLink,
   getCommunityInviteCode,
 } from './serverCommunities'
+import CommunityInviteCard from './CommunityInviteCard'
 import './App.css'
 
 type View = 'friends' | 'dm' | 'home' | 'settings' | 'serverSettings' | 'voice'
@@ -126,6 +128,22 @@ type CommunityTemplate = 'custom' | 'gaming' | 'friends' | 'study' | 'school'
 type ProfileAppearance = FirebaseProfileAppearance & { avatar: string; bannerImage: string; bannerColor: string }
 
 const textZoomLevels = [100, 110, 120, 130, 140, 150]
+
+function renderCommunityInviteText(
+  text: string,
+  inviteLink: { code: string; url: string } | null,
+): ReactNode {
+  if (!inviteLink) return text
+  const index = text.indexOf(inviteLink.url)
+  if (index < 0) return text
+  return (
+    <>
+      {text.slice(0, index)}
+      <a className="community-invite-message-link" href={inviteLink.url}>{inviteLink.url}</a>
+      {text.slice(index + inviteLink.url.length)}
+    </>
+  )
+}
 
 function readTextZoom(key: string): number {
   const saved = localStorage.getItem(key)
@@ -2521,24 +2539,28 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setCommunitySyncError('')
   }
 
+  const joinCommunityFromCode = async (input: string) => {
+    const code = getCommunityInviteCode(input)
+    const community = await joinFirebaseCommunity(code, {
+      displayName: profile.name,
+      username: profile.handle,
+    })
+    setCommunities((current) => current.some((item) => item.id === community.id)
+      ? current.map((item) => item.id === community.id ? community : item)
+      : [...current, community])
+    setInviteCode('')
+    setInviteNotice(`Tu as rejoint « ${community.name} ».`)
+    setCommunitySyncError('')
+    const currentUrl = new URL(window.location.href)
+    currentUrl.searchParams.delete('invite')
+    window.history.replaceState(null, '', `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`)
+    selectCommunity(community)
+    setDialog(null)
+  }
+
   const joinCommunity = async () => {
-    const code = getCommunityInviteCode(inviteCode)
     try {
-      const community = await joinFirebaseCommunity(code, {
-        displayName: profile.name,
-        username: profile.handle,
-      })
-      setCommunities((current) => current.some((item) => item.id === community.id)
-        ? current.map((item) => item.id === community.id ? community : item)
-        : [...current, community])
-      setInviteCode('')
-      setInviteNotice(`Tu as rejoint « ${community.name} ».`)
-      setCommunitySyncError('')
-      const currentUrl = new URL(window.location.href)
-      currentUrl.searchParams.delete('invite')
-      window.history.replaceState(null, '', `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`)
-      selectCommunity(community)
-      setDialog(null)
+      await joinCommunityFromCode(inviteCode)
     } catch (error) {
       console.error('Impossible de rejoindre le serveur.', error)
       setInviteNotice(error instanceof Error ? error.message : 'Impossible de rejoindre ce serveur.')
@@ -2881,6 +2903,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onCloseProfile={() => setFriendProfileOpenUid('')}
             onDraftChange={setDmDraft}
             onSend={sendDirectMessage}
+            onJoinCommunity={async (code) => { await joinCommunityFromCode(code) }}
             onRemoveFriend={() => removeFriendFromProfile(activeDmFriend.id)}
             onToggleBlock={() => toggleBlockedUser(activeDmFriend.id)}
             onReport={(reason, details) => submitUserReport(activeDmFriend.id, reason, details)}
@@ -3024,6 +3047,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     const memberProfile = getServerMemberProfile(message.senderUid)
                     const isSelf = message.senderUid === firebaseUid
                     const author = memberProfile?.name ?? message.author
+                    const inviteLink = getCommunityInviteLink(message.text)
                     return (
                       <article className="message" key={message.id}>
                         <ProfileAvatar
@@ -3053,7 +3077,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                             )}>{author}</strong>
                             <time>{messageTime(message.createdAt)}</time>
                           </div>
-                          {message.text && <p>{message.text}</p>}
+                          {message.text && <p>{renderCommunityInviteText(message.text, inviteLink)}</p>}
+                          {inviteLink && (
+                            <CommunityInviteCard
+                              key={`invite-${message.id}-${inviteLink.code}`}
+                              code={inviteLink.code}
+                              onJoin={async (code) => { await joinCommunityFromCode(code) }}
+                            />
+                          )}
                           {message.attachments.map((attachment) => (
                             <MessageAttachmentView key={attachment.id} attachment={attachment} />
                           ))}
@@ -3479,6 +3510,7 @@ function DirectMessageView({
   onCloseProfile,
   onDraftChange,
   onSend,
+  onJoinCommunity,
   onRemoveFriend,
   onToggleBlock,
   onReport,
@@ -3505,6 +3537,7 @@ function DirectMessageView({
   onCloseProfile: () => void
   onDraftChange: (value: string) => void
   onSend: (file: File | null) => Promise<boolean>
+  onJoinCommunity: (code: string) => Promise<void>
   onRemoveFriend: () => Promise<void>
   onToggleBlock: () => Promise<void>
   onReport: (reason: UserReportReason, details: string) => Promise<void>
@@ -3731,6 +3764,7 @@ function DirectMessageView({
           {messages.map((message) => {
             const isFriendMessage = message.senderUid === friend.id
               || (message.senderUid !== currentUserId && message.author === friendName)
+            const inviteLink = getCommunityInviteLink(message.text)
             return (
             <article className="message" key={message.id}>
               {isFriendMessage ? (
@@ -3787,8 +3821,15 @@ function DirectMessageView({
                   <p className="dm-message-content">
                     {parseDirectMessageContent(message.text).map((part, index) => part.type === 'gif'
                       ? <img key={`gif-${index}`} className="dm-server-gif" src={part.url} alt="GIF de serveur" loading="lazy" referrerPolicy="no-referrer" />
-                      : <span key={`text-${index}`}>{part.value}</span>)}
+                      : <span key={`text-${index}`}>{renderCommunityInviteText(part.value, inviteLink)}</span>)}
                   </p>
+                )}
+                {inviteLink && (
+                  <CommunityInviteCard
+                    key={`invite-${message.id}-${inviteLink.code}`}
+                    code={inviteLink.code}
+                    onJoin={onJoinCommunity}
+                  />
                 )}
                 {message.attachments.map((attachment) => (
                   <MessageAttachmentView key={attachment.id} attachment={attachment} />

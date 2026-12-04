@@ -26,6 +26,7 @@ import {
   isCommunityChatMessage,
   isCommunityBoostStatus,
   isCommunityInvite,
+  isCommunityInvitePreview,
   isCommunityMember,
   isMessageAttachment,
   type Community,
@@ -34,6 +35,7 @@ import {
   type CommunityBoostStatus,
   type CommunityChatMessage,
   type CommunityInvite,
+  type CommunityInvitePreview,
   type CommunityMember,
   type MessageAttachment,
 } from './serverCommunities'
@@ -209,6 +211,15 @@ export async function joinFirebaseCommunity(
   profile: { displayName: string; username: string },
 ): Promise<Community> {
   return parseCommunityResult(await requestCommunityAction('join', { code, ...profile }))
+}
+
+export async function fetchFirebaseCommunityInvitePreview(code: string): Promise<CommunityInvitePreview> {
+  const normalizedCode = code.toUpperCase()
+  const result = await requestCommunityAction('preview-invite', { code: normalizedCode })
+  if (!isCommunityInvitePreview(result.preview) || result.preview.code !== normalizedCode) {
+    throw new Error('L’aperçu de cette invitation est invalide.')
+  }
+  return result.preview
 }
 
 export async function fetchFirebaseCommunityMembers(communityId: string): Promise<CommunityMember[]> {

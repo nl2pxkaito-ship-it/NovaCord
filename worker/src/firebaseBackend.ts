@@ -41,6 +41,7 @@ interface CommunityRow {
   id: string
   owner_uid: string
   community_json: string
+  created_at: string
 }
 
 interface CommunityMemberRow {
@@ -824,7 +825,7 @@ function normalizeCommunityDataPermissions(community: CommunityData): CommunityD
 
 async function getCommunity(env: Env, communityId: string): Promise<CommunityRow> {
   const community = await env.DB.prepare(
-    'SELECT id, owner_uid, community_json FROM communities WHERE id = ?',
+    'SELECT id, owner_uid, community_json, created_at FROM communities WHERE id = ?',
   ).bind(communityId).first<CommunityRow>()
   if (!community) throw new HttpError(404, 'Ce serveur n’existe pas.')
   return community
@@ -1350,7 +1351,13 @@ async function joinCommunity(
   const invite = await env.DB.prepare(
     'SELECT code, community_id, expires_at, max_uses, uses, revoked FROM community_invites WHERE code = ?',
   ).bind(code).first<CommunityInviteRow & { community_id: string }>()
-  if (!invite || invite.revoked || invite.uses >= invite.max_uses || Date.parse(invite.expires_at) <= Date.now()) {
+  if (
+    !invite
+    || invite.revoked
+    || invite.uses >= invite.max_uses
+    || !Number.isFinite(Date.parse(invite.expires_at))
+    || Date.parse(invite.expires_at) <= Date.now()
+  ) {
     throw new HttpError(404, 'Cette invitation est invalide, expirée ou complète.')
   }
   const banned = await env.DB.prepare(
@@ -1380,6 +1387,55 @@ async function joinCommunity(
   ).bind(invite.community_id, user.uid, profile.displayName, profile.username, JSON.stringify(roleIds), now).run()
   await logCommunityAction(env, invite.community_id, user.uid, 'member-joined', `${profile.displayName} a rejoint le serveur.`, user.uid)
   return response({ community: publicCommunity(community, communityRow.owner_uid) })
+}
+
+async function previewCommunityInvite(
+  env: Env,
+  user: AuthenticatedUser,
+  data: Record<string, unknown>,
+): Promise<Response> {
+  const code = typeof data.code === 'string' ? data.code.trim().toUpperCase() : ''
+  if (!/^[A-F0-9]{16}$/.test(code)) throw new HttpError(400, 'Le code d’invitation est invalide.')
+  const invite = await env.DB.prepare(
+    'SELECT code, community_id, expires_at, max_uses, uses, revoked FROM community_invites WHERE code = ?',
+  ).bind(code).first<CommunityInviteRow & { community_id: string }>()
+  if (
+    !invite
+    || invite.revoked
+    || invite.uses >= invite.max_uses
+    || !Number.isFinite(Date.parse(invite.expires_at))
+    || Date.parse(invite.expires_at) <= Date.now()
+  ) {
+    throw new HttpError(404, 'Cette invitation est invalide, expirée ou complète.')
+  }
+
+  const community = await getCommunity(env, invite.community_id)
+  const communityData = parseCommunityJson(community.community_json)
+  const [memberCount, membership, ban] = await Promise.all([
+    env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM community_members WHERE community_id = ?',
+    ).bind(community.id).first<{ count: number }>(),
+    env.DB.prepare(
+      'SELECT firebase_uid FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(community.id, user.uid).first(),
+    env.DB.prepare(
+      'SELECT firebase_uid FROM community_bans WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(community.id, user.uid).first(),
+  ])
+  return response({
+    preview: {
+      code,
+      communityId: community.id,
+      name: communityData.name,
+      color: communityData.color,
+      ...(typeof communityData.icon === 'string' ? { icon: communityData.icon } : {}),
+      ...(typeof communityData.serverBanner === 'string' ? { serverBanner: communityData.serverBanner } : {}),
+      memberCount: memberCount?.count ?? 0,
+      createdAt: community.created_at,
+      isMember: Boolean(membership),
+      isBanned: Boolean(ban),
+    },
+  })
 }
 
 async function listCommunityMessages(
@@ -1686,6 +1742,7 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
   if (action === 'list') return listCommunities(env, user)
   if (action === 'create') return createCommunity(env, user, data)
   if (action === 'join') return joinCommunity(env, user, data)
+  if (action === 'preview-invite') return previewCommunityInvite(env, user, data)
   if (action === 'update') return updateCommunity(env, user, data)
   if (action === 'delete') return deleteCommunity(env, user, data)
 

@@ -123,6 +123,19 @@ export type CommunityInvite = {
   created_at: string
 }
 
+export type CommunityInvitePreview = {
+  code: string
+  communityId: string
+  name: string
+  color: string
+  icon?: string
+  serverBanner?: string
+  memberCount: number
+  createdAt: string
+  isMember: boolean
+  isBanned: boolean
+}
+
 export type CommunityBan = {
   uid: string
   reason: string
@@ -262,6 +275,45 @@ export function getCommunityInviteCode(input: string): string {
   const queryCode = /[?&]invite=([^&#]+)/.exec(value)?.[1]
   if (queryCode) return queryCode
   return value.split('/').filter(Boolean).at(-1)?.split(/[?#]/, 1)[0] ?? ''
+}
+
+export function getCommunityInviteLink(text: string): { code: string; url: string } | null {
+  const links = text.match(/https?:\/\/[^\s<>"'`]+/gi) ?? []
+  for (const candidate of links) {
+    const url = candidate.replace(/[.,!?;:)\]]+$/, '')
+    const code = getCommunityInviteCode(url).toUpperCase()
+    if (/^[A-F0-9]{16}$/.test(code)) return { code, url }
+  }
+  return null
+}
+
+export function isCommunityInvitePreview(value: unknown): value is CommunityInvitePreview {
+  return isRecord(value)
+    && typeof value.code === 'string'
+    && /^[A-F0-9]{16}$/.test(value.code)
+    && typeof value.communityId === 'string'
+    && /^[A-Za-z0-9_-]{1,80}$/.test(value.communityId)
+    && typeof value.name === 'string'
+    && value.name.trim().length >= 2
+    && value.name.length <= 50
+    && typeof value.color === 'string'
+    && /^#[0-9A-Fa-f]{6}$/.test(value.color)
+    && (value.icon === undefined || (
+      typeof value.icon === 'string'
+      && value.icon.length <= 25_000
+      && /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(value.icon)
+    ))
+    && (value.serverBanner === undefined || (
+      typeof value.serverBanner === 'string'
+      && value.serverBanner.length <= 60_000
+      && /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(value.serverBanner)
+    ))
+    && Number.isInteger(value.memberCount)
+    && Number(value.memberCount) >= 0
+    && typeof value.createdAt === 'string'
+    && Number.isFinite(Date.parse(value.createdAt))
+    && typeof value.isMember === 'boolean'
+    && typeof value.isBanned === 'boolean'
 }
 
 export function isCommunityBoostStatus(value: unknown): value is CommunityBoostStatus {

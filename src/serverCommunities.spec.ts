@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   groupCommunityMembersByRole,
+  getCommunityInviteLink,
   getCommunityInviteCode,
   isCommunity,
   isCommunityChatMessage,
+  isCommunityInvitePreview,
   isMessageAttachment,
   type CommunityMember,
   type CommunityRole,
@@ -49,6 +51,30 @@ describe('community invite links', () => {
     expect(getCommunityInviteCode('ABCD1234')).toBe('ABCD1234')
     expect(getCommunityInviteCode('https://novacord.example/?invite=ABCD1234')).toBe('ABCD1234')
     expect(getCommunityInviteCode('https://novacord.example/invite/ABCD1234?source=share')).toBe('ABCD1234')
+  })
+
+  it('finds an invite URL in message text and ignores trailing punctuation', () => {
+    expect(getCommunityInviteLink('Rejoins-nous : https://novacord.example/?invite=ABCDEF0123456789.')).toEqual({
+      code: 'ABCDEF0123456789',
+      url: 'https://novacord.example/?invite=ABCDEF0123456789',
+    })
+    expect(getCommunityInviteLink('https://example.test/?invite=nope')).toBeNull()
+  })
+
+  it('validates preview metadata without accepting malformed image or count values', () => {
+    const preview = {
+      code: 'ABCDEF0123456789',
+      communityId: 'community-1',
+      name: 'Les créatifs',
+      color: '#806cff',
+      memberCount: 12,
+      createdAt: '2025-01-01T00:00:00.000Z',
+      isMember: false,
+      isBanned: false,
+    }
+    expect(isCommunityInvitePreview(preview)).toBe(true)
+    expect(isCommunityInvitePreview({ ...preview, memberCount: -1 })).toBe(false)
+    expect(isCommunityInvitePreview({ ...preview, icon: 'javascript:alert(1)' })).toBe(false)
   })
 })
 
