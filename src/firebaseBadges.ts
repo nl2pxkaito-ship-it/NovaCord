@@ -1,16 +1,9 @@
 import {
   collection,
-  doc,
-  getDocs,
-  limit,
   onSnapshot,
-  query,
-  runTransaction,
-  serverTimestamp,
-  where,
   type Unsubscribe,
 } from 'firebase/firestore'
-import { getFirebaseFirestore } from './firebaseAuth'
+import { assignFirebaseBadge, getFirebaseFirestore } from './firebaseAuth'
 
 export type BadgeId =
   | 'tenure'
@@ -25,6 +18,9 @@ export type BadgeId =
   | 'eco'
   | 'verified'
   | 'moderator'
+  | 'manager-staff'
+  | 'admin'
+  | 'support'
   | 'owner'
 
 const badgeIds = new Set<BadgeId>([
@@ -40,6 +36,9 @@ const badgeIds = new Set<BadgeId>([
   'eco',
   'verified',
   'moderator',
+  'manager-staff',
+  'admin',
+  'support',
   'owner',
 ])
 
@@ -71,33 +70,5 @@ export async function grantFirebaseBadge(targetPublicId: string, badgeId: BadgeI
     throw new Error('Saisis un identifiant public NovaCord à 18 chiffres.')
   }
   if (!badgeIds.has(badgeId)) throw new Error('Ce badge n’existe pas.')
-
-  const db = getFirebaseFirestore()
-  const matchingProfiles = await getDocs(query(
-    collection(db, 'users'),
-    where('publicId', '==', publicId),
-    limit(2),
-  ))
-  if (matchingProfiles.empty) {
-    throw new Error('Aucun profil ne correspond à cet identifiant public.')
-  }
-  if (matchingProfiles.size > 1) {
-    throw new Error('Cet identifiant public n’est pas unique.')
-  }
-
-  const targetProfile = matchingProfiles.docs[0]
-  const assignmentRef = doc(db, 'badgeAssignments', targetProfile.id)
-  await runTransaction(db, async (transaction) => {
-    const assignment = await transaction.get(assignmentRef)
-    const currentBadges = assignment.exists() ? assignment.data().badges : []
-    if (!Array.isArray(currentBadges) || !currentBadges.every(isBadgeId)) {
-      throw new Error('Une attribution de badge enregistrée dans Firestore est invalide.')
-    }
-
-    transaction.set(assignmentRef, {
-      publicId,
-      badges: [...new Set([...currentBadges, badgeId])],
-      updatedAt: serverTimestamp(),
-    })
-  })
+  await assignFirebaseBadge(publicId, badgeId)
 }

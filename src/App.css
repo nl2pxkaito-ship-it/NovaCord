@@ -189,6 +189,8 @@ button { border: 0; color: inherit; background: none; }
 .message { display:flex;gap:12px;padding:10px 8px;margin:0 -8px;border-radius:8px; }
 .message:hover { background:rgba(255,255,255,.018); }
 .light .message:hover { background:rgba(0,0,0,.018); }
+.message-system { background:rgba(128,108,255,.045); }
+.novacord-system-avatar { display:grid;place-items:center;border:1px solid rgba(184,170,255,.38);background:linear-gradient(145deg,#7865df,#ad5e9d);color:white;font-size:11px;font-weight:800; }
 .message-avatar { width:38px;height:38px;margin-top:1px; }
 .message-body { min-width:0;flex:1; }
 .message-meta { height:20px;display:flex;align-items:center;gap:8px; }
@@ -740,6 +742,16 @@ button { border: 0; color: inherit; background: none; }
 .badge-admin-submit { margin-top:2px; }
 .admin-notice,.admin-assignment { color:#bcbec7;font-size:10px;line-height:1.5;overflow-wrap:anywhere; }
 .badge-admin-panel code { color:#c1b6ff;font-size:9px; }
+.official-community-invite { display:grid;gap:7px;margin:12px 0;padding:12px;border:1px solid rgba(255,255,255,.09);border-radius:8px;background:rgba(255,255,255,.025); }
+.official-community-invite strong { font-size:10px; }
+.official-community-invite small { color:#aeb0b9;font-size:9px;line-height:1.5; }
+.official-community-invite button { min-height:32px;padding:0 10px;border-radius:6px;background:#343640;color:#e5e2ff;font-size:9px;font-weight:700; }
+.official-community-invite button:disabled { opacity:.5;cursor:not-allowed; }
+.global-community-search-results { display:grid;gap:7px;margin-top:12px; }
+.global-community-search-results article { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px;border:1px solid rgba(255,255,255,.08);border-radius:7px;background:rgba(0,0,0,.12); }
+.global-community-search-results article > span { min-width:0;display:grid;gap:4px; }
+.global-community-search-results article strong { font-size:10px; }
+.global-community-search-results article small { color:#aeb0b9;font-size:8px;overflow-wrap:anywhere; }
 .admin-assignment { padding-top:8px;border-top:1px solid rgba(255,255,255,.08); }
 .admin-known-profiles { display:grid;gap:5px;margin:14px 0; }
 .admin-known-profiles > strong { margin-bottom:3px;color:#d4d5dc;font-size:10px; }

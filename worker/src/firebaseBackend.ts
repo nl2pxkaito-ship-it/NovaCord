@@ -12,12 +12,14 @@ import {
   normalizeCommunityPermissions,
   type CommunityPermission,
 } from '../../shared/communityPermissions'
+import { canAssignStaffBadge, hasGlobalCommunityDeleteAccess } from '../../shared/staffBadgePolicy'
 import { hasFreeNitroEntitlement, rootOwnerUid } from './ownerNitro'
 
 interface Env {
   DB: D1Database
   ATTACHMENTS: R2Bucket
   FIREBASE_PROJECT_ID: string
+  APP_ORIGIN: string
   GOOGLE_SERVICE_ACCOUNT_JSON: string
   LIVEKIT_URL: string
   LIVEKIT_API_KEY: string
@@ -144,6 +146,12 @@ const firebaseJwks = createRemoteJWKSet(
   new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'),
 )
 const adminScope = 'https://www.googleapis.com/auth/cloud-platform'
+const officialCommunityId = 'novacord-official'
+const badgeIds = new Set([
+  'tenure', 'booster', 'nitro', 'exclusive', 'mutual', 'bot', 'partner',
+  'event', 'reactive', 'eco', 'verified', 'moderator', 'manager-staff',
+  'admin', 'support', 'owner',
+])
 const liveKitRoomPattern = /^[A-Za-z0-9_-]{16,64}$/
 const maxPrivateDataAgeMs = 30 * 24 * 60 * 60 * 1000
 let cachedAdminToken: { token: string; expiresAt: number } | null = null
@@ -371,6 +379,141 @@ async function getFirestoreDocument(
   }
   const document: unknown = await result.json()
   return isRecord(document) ? document as FirestoreDocument : null
+}
+
+async function getUserBadges(env: Env, uid: string): Promise<Set<string>> {
+  if (uid === rootOwnerUid) return new Set(['owner'])
+  const token = await getAdminAccessToken(env)
+  const document = await getFirestoreDocument(env, token, `badgeAssignments/${uid}`)
+  if (!document) return new Set()
+  const fields = firestoreFields(document.fields ?? {})
+  const badges = fields.badges
+  if (!Array.isArray(badges) || !badges.every((badge) => typeof badge === 'string' && badgeIds.has(badge))) {
+    throw new HttpError(500, 'Les badges du compte staff sont invalides.')
+  }
+  return new Set(badges)
+}
+
+async function requireGlobalCommunityManager(env: Env, user: AuthenticatedUser): Promise<Set<string>> {
+  const badges = await getUserBadges(env, user.uid)
+  if (!hasGlobalCommunityDeleteAccess([...badges])) {
+    throw new HttpError(403, 'Un badge Owner, Manager Staff, Admin, Modérateur ou Support est nécessaire.')
+  }
+  return badges
+}
+
+async function findUserByPublicId(
+  env: Env,
+  accessToken: string,
+  publicId: string,
+): Promise<{ uid: string; assignment: FirestoreDocument | null }> {
+  const projectPath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents`
+  const result = await fetch(`https://firestore.googleapis.com/v1/${projectPath}:runQuery`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'users' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'publicId' },
+            op: 'EQUAL',
+            value: { stringValue: publicId },
+          },
+        },
+        limit: 2,
+      },
+    }),
+  })
+  const body: unknown = await result.json().catch(() => null)
+  if (!result.ok || !Array.isArray(body)) {
+    console.error('Firestore public-profile search failed.', result.status)
+    throw new HttpError(502, 'Impossible de rechercher le profil cible.')
+  }
+  const documents = body.flatMap((entry) => (
+    isRecord(entry) && isRecord(entry.document) && typeof entry.document.name === 'string'
+      ? [entry.document as FirestoreDocument]
+      : []
+  ))
+  if (documents.length === 0) throw new HttpError(404, 'Aucun profil ne correspond à cet identifiant public.')
+  if (documents.length > 1) throw new HttpError(409, 'Cet identifiant public n’est pas unique.')
+  const documentName = documents[0].name ?? ''
+  const uid = documentName.split('/').at(-1) ?? ''
+  const userFields = firestoreFields(documents[0].fields ?? {})
+  if (!uid || userFields.publicId !== publicId) throw new HttpError(502, 'Le profil cible retourné par Firestore est invalide.')
+  return {
+    uid,
+    assignment: await getFirestoreDocument(env, accessToken, `badgeAssignments/${uid}`),
+  }
+}
+
+async function assignBadgeToProfile(request: Request, env: Env): Promise<Response> {
+  const user = await authenticate(request, env)
+  const data = await readJson(request)
+  const publicId = typeof data.targetPublicId === 'string' ? data.targetPublicId.trim() : ''
+  const badgeId = typeof data.badgeId === 'string' ? data.badgeId : ''
+  if (!/^\d{18}$/.test(publicId) || !badgeIds.has(badgeId)) {
+    throw new HttpError(400, 'Identifiant public ou badge invalide.')
+  }
+
+  const actorBadges = await getUserBadges(env, user.uid)
+  if (!canAssignStaffBadge([...actorBadges], badgeId)) {
+    throw new HttpError(403, 'Seul un Owner ou un Manager Staff autorisé peut attribuer ce badge.')
+  }
+
+  const accessToken = await getAdminAccessToken(env)
+  const target = await findUserByPublicId(env, accessToken, publicId)
+  if (target.uid === user.uid && user.uid !== rootOwnerUid) {
+    throw new HttpError(403, 'Tu ne peux pas t’attribuer toi-même un badge.')
+  }
+
+  const targetFields = target.assignment ? firestoreFields(target.assignment.fields ?? {}) : {}
+  const existingBadges = targetFields.badges ?? []
+  if (!Array.isArray(existingBadges) || !existingBadges.every((badge) => typeof badge === 'string' && badgeIds.has(badge))) {
+    throw new HttpError(500, 'Les badges du compte cible sont invalides.')
+  }
+  const updatedBadges = [...new Set([...existingBadges, badgeId])]
+  const documentPath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/badgeAssignments/${encodeURIComponent(target.uid)}`
+  const update = await fetch(`https://firestore.googleapis.com/v1/${documentPath}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      fields: {
+        publicId: { stringValue: publicId },
+        badges: { arrayValue: { values: updatedBadges.map((badge) => ({ stringValue: badge })) } },
+        updatedAt: { timestampValue: new Date().toISOString() },
+      },
+    }),
+  })
+  if (!update.ok) {
+    console.error('Firestore badge assignment failed.', update.status)
+    throw new HttpError(502, 'Impossible d’enregistrer le badge dans Firestore.')
+  }
+
+  const now = new Date().toISOString()
+  await env.DB.prepare(
+    'INSERT INTO global_staff_audit_logs (id, actor_uid, target_type, target_id, details, action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).bind(crypto.randomUUID(), user.uid, 'badge-assignment', target.uid, `Badge ${badgeId} attribué.`, 'badge-assigned', now).run()
+  if (badgeId === 'owner') {
+    const membership = await env.DB.prepare(
+      'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(officialCommunityId, target.uid).first<{ role_ids_json: string }>()
+    if (membership) {
+      const roleIds = parseRoleIds(membership.role_ids_json)
+      if (!roleIds.includes('official-owner')) {
+        await env.DB.prepare(
+          'UPDATE community_members SET role_ids_json = ? WHERE community_id = ? AND firebase_uid = ?',
+        ).bind(JSON.stringify([...roleIds, 'official-owner']), officialCommunityId, target.uid).run()
+      }
+    }
+  }
+  return response({ assigned: true })
 }
 
 async function getAccountStatus(request: Request, env: Env): Promise<Response> {
@@ -1155,6 +1298,156 @@ async function listCommunities(env: Env, user: AuthenticatedUser): Promise<Respo
   return response({ communities: rows.results.map((row) => publicCommunity(parseCommunityJson(row.community_json), row.owner_uid)) })
 }
 
+async function searchAllCommunities(env: Env, user: AuthenticatedUser, data: Record<string, unknown>): Promise<Response> {
+  await requireGlobalCommunityManager(env, user)
+  const query = typeof data.query === 'string' ? data.query.trim().slice(0, 80) : ''
+  if (query.length < 2) throw new HttpError(400, 'Saisis au moins deux caractères pour rechercher un serveur.')
+  const rows = await env.DB.prepare(
+    `SELECT owner_uid, community_json FROM communities
+     WHERE json_valid(community_json)
+       AND (instr(lower(json_extract(community_json, '$.name')), lower(?)) > 0
+         OR instr(lower(id), lower(?)) > 0)
+     ORDER BY created_at DESC LIMIT 50`,
+  ).bind(query, query).all<{ owner_uid: string; community_json: string }>()
+  return response({
+    communities: rows.results.map((row) => publicCommunity(parseCommunityJson(row.community_json), row.owner_uid)),
+  })
+}
+
+async function officialCommunityInvite(env: Env, user: AuthenticatedUser): Promise<Response> {
+  const badges = await getUserBadges(env, user.uid)
+  if (!badges.has('owner')) throw new HttpError(403, 'Le badge Owner est nécessaire pour accéder au lien officiel.')
+  const invite = await env.DB.prepare(
+    'SELECT code FROM community_invites WHERE community_id = ? AND revoked = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1',
+  ).bind(officialCommunityId, new Date().toISOString()).first<{ code: string }>()
+  if (!invite) throw new HttpError(503, 'Le lien du serveur officiel n’est pas disponible.')
+  return response({ code: invite.code })
+}
+
+async function sendInvitationSystemMessage(
+  env: Env,
+  user: AuthenticatedUser,
+  data: Record<string, unknown>,
+): Promise<Response> {
+  const communityId = typeof data.communityId === 'string' ? data.communityId : ''
+  const targetUid = typeof data.targetUid === 'string' ? data.targetUid.trim() : ''
+  const code = typeof data.inviteCode === 'string' ? data.inviteCode.trim().toUpperCase() : ''
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(communityId) || !targetUid || targetUid.length > 128 || targetUid === user.uid) {
+    throw new HttpError(400, 'Les informations d’invitation sont invalides.')
+  }
+  if (!/^[A-F0-9]{16}$/.test(code)) throw new HttpError(400, 'Le code d’invitation est invalide.')
+  const [community, membership, invite] = await Promise.all([
+    getCommunity(env, communityId),
+    env.DB.prepare(
+      'SELECT firebase_uid FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(communityId, user.uid).first(),
+    env.DB.prepare(
+      'SELECT code, community_id, created_by_uid, expires_at, max_uses, uses, revoked FROM community_invites WHERE code = ? AND community_id = ?',
+    ).bind(code, communityId).first<{
+      code: string
+      community_id: string
+      created_by_uid: string
+      expires_at: string
+      max_uses: number
+      uses: number
+      revoked: number
+    }>(),
+  ])
+  if (!membership) throw new HttpError(403, 'Tu dois être membre du serveur pour envoyer une invitation.')
+  if (
+    !invite
+    || invite.created_by_uid !== user.uid
+    || invite.revoked
+    || invite.uses >= invite.max_uses
+    || !Number.isFinite(Date.parse(invite.expires_at))
+    || Date.parse(invite.expires_at) <= Date.now()
+  ) {
+    throw new HttpError(404, 'Cette invitation est invalide, expirée ou complète.')
+  }
+  if (!env.APP_ORIGIN) throw new HttpError(503, 'Le domaine public de NovaCord n’est pas configuré.')
+
+  const accessToken = await getAdminAccessToken(env)
+  const [senderFriendship, recipientFriendship, senderBlock, recipientBlock, senderProfile] = await Promise.all([
+    getFirestoreDocument(env, accessToken, `users/${user.uid}/friends/${targetUid}`),
+    getFirestoreDocument(env, accessToken, `users/${targetUid}/friends/${user.uid}`),
+    getFirestoreDocument(env, accessToken, `users/${user.uid}/blocked/${targetUid}`),
+    getFirestoreDocument(env, accessToken, `users/${targetUid}/blocked/${user.uid}`),
+    getFirestoreDocument(env, accessToken, `users/${user.uid}`),
+  ])
+  if (!senderFriendship || !recipientFriendship) {
+    throw new HttpError(403, 'Cette invitation automatique est réservée à tes amis.')
+  }
+  if (senderBlock || recipientBlock) throw new HttpError(403, 'Cette invitation ne peut pas être envoyée à cette personne.')
+
+  const conversationId = user.uid < targetUid ? `${user.uid}__${targetUid}` : `${targetUid}__${user.uid}`
+  const conversationMembers = [user.uid, targetUid].sort()
+  const conversation = await getFirestoreDocument(env, accessToken, `conversations/${conversationId}`)
+  if (conversation) {
+    const conversationFields = firestoreFields(conversation.fields ?? {})
+    const members = conversationFields.members
+    if (!Array.isArray(members) || members.length !== 2 || !members.includes(user.uid) || !members.includes(targetUid)) {
+      throw new HttpError(409, 'La conversation privée ne correspond pas à ces deux comptes.')
+    }
+    const lastMessageAt = typeof conversationFields.lastMessageAt === 'string'
+      ? Date.parse(conversationFields.lastMessageAt)
+      : Number.NaN
+    if (Number.isFinite(lastMessageAt) && Date.now() - lastMessageAt < 1000) {
+      throw new HttpError(429, 'Attends une seconde avant d’envoyer un autre message à cette personne.')
+    }
+  }
+
+  const projectPath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents`
+  const conversationName = `${projectPath}/conversations/${encodeURIComponent(conversationId)}`
+  const messageId = crypto.randomUUID()
+  const sentAt = new Date().toISOString()
+  const inviteUrl = `${env.APP_ORIGIN.replace(/\/+$/, '')}/?invite=${encodeURIComponent(code)}`
+  const senderFields = firestoreFields(senderProfile?.fields ?? {})
+  const senderName = typeof senderFields.nickname === 'string' ? senderFields.nickname.slice(0, 32) : 'un ami'
+  const communityName = String(parseCommunityJson(community.community_json).name)
+  const text = `${senderName} t’invite à rejoindre « ${communityName} » sur NovaCord : ${inviteUrl}`
+  const fields = {
+    senderUid: { stringValue: 'novacord-system' },
+    author: { stringValue: 'NovaCord' },
+    text: { stringValue: text },
+    sentAt: { timestampValue: sentAt },
+  }
+  const writes = [
+    {
+      update: {
+        name: conversationName,
+        fields: {
+          members: { arrayValue: { values: conversationMembers.map((uid) => ({ stringValue: uid })) } },
+          ...(conversation ? {} : { createdAt: { timestampValue: sentAt } }),
+          lastMessageAt: { timestampValue: sentAt },
+        },
+      },
+      updateMask: { fieldPaths: conversation ? ['members', 'lastMessageAt'] : ['members', 'createdAt', 'lastMessageAt'] },
+      currentDocument: { exists: Boolean(conversation) },
+    },
+    {
+      update: {
+        name: `${conversationName}/messages/${encodeURIComponent(messageId)}`,
+        fields,
+      },
+      currentDocument: { exists: false },
+    },
+  ]
+  const result = await fetch(`https://firestore.googleapis.com/v1/${projectPath}:commit`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ writes }),
+  })
+  if (!result.ok) {
+    console.error('Firestore system invitation message failed.', result.status)
+    throw new HttpError(502, 'NovaCord n’a pas pu envoyer le message d’invitation.')
+  }
+  await logCommunityAction(env, communityId, user.uid, 'invite-message-sent', 'Invitation automatique envoyée.', targetUid)
+  return response({ sent: true })
+}
+
 function publicCommunity(community: Record<string, unknown>, ownerUid: string): Record<string, unknown> {
   return { ...community, ownerUid }
 }
@@ -1165,8 +1458,8 @@ async function createCommunity(env: Env, user: AuthenticatedUser, data: Record<s
   const community = normalizeCommunityDataPermissions(submittedCommunity)
   if (JSON.stringify(community).length > 100_000) throw new HttpError(413, 'Les paramètres du serveur sont trop volumineux.')
   const ownedCount = await env.DB.prepare(
-    'SELECT COUNT(*) AS count FROM communities WHERE owner_uid = ?',
-  ).bind(user.uid).first<{ count: number }>()
+    'SELECT COUNT(*) AS count FROM communities WHERE owner_uid = ? AND id != ?',
+  ).bind(user.uid, officialCommunityId).first<{ count: number }>()
   if ((ownedCount?.count ?? 0) >= 20) throw new HttpError(429, 'Tu as atteint la limite de 20 serveurs créés.')
   const exists = await env.DB.prepare('SELECT id FROM communities WHERE id = ?').bind(community.id).first()
   if (exists) throw new HttpError(409, 'Ce serveur existe déjà.')
@@ -1344,8 +1637,15 @@ async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<s
 async function deleteCommunity(env: Env, user: AuthenticatedUser, data: Record<string, unknown>): Promise<Response> {
   const communityId = typeof data.communityId === 'string' ? data.communityId : ''
   const community = await getCommunity(env, communityId)
-  if (community.owner_uid !== user.uid) throw new HttpError(403, 'Seul le propriétaire peut supprimer ce serveur.')
-  await env.DB.prepare('DELETE FROM communities WHERE id = ?').bind(communityId).run()
+  if (community.owner_uid !== user.uid) await requireGlobalCommunityManager(env, user)
+  const communityName = String(parseCommunityJson(community.community_json).name)
+  const now = new Date().toISOString()
+  await env.DB.batch([
+    env.DB.prepare(
+      'INSERT INTO global_staff_audit_logs (id, actor_uid, target_type, target_id, details, action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).bind(crypto.randomUUID(), user.uid, 'community', communityId, `Serveur « ${communityName} » supprimé.`, 'community-deleted', now),
+    env.DB.prepare('DELETE FROM communities WHERE id = ?').bind(communityId),
+  ])
   return response({ deleted: true })
 }
 
@@ -1374,17 +1674,35 @@ async function joinCommunity(
   if (banned) throw new HttpError(403, 'Tu es banni de ce serveur.')
   const communityRow = await getCommunity(env, invite.community_id)
   const community = parseCommunityJson(communityRow.community_json)
+  const userBadges = invite.community_id === officialCommunityId
+    ? await getUserBadges(env, user.uid)
+    : new Set<string>()
+  if (invite.community_id === officialCommunityId && !userBadges.has('owner')) {
+    throw new HttpError(403, 'Seuls les comptes portant le badge Owner peuvent rejoindre le serveur officiel.')
+  }
   const existingMembership = await env.DB.prepare(
-    'SELECT firebase_uid FROM community_members WHERE community_id = ? AND firebase_uid = ?',
-  ).bind(invite.community_id, user.uid).first()
-  if (existingMembership) return response({ community: publicCommunity(community, communityRow.owner_uid) })
+    'SELECT firebase_uid, role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+  ).bind(invite.community_id, user.uid).first<{ firebase_uid: string; role_ids_json: string }>()
+  if (existingMembership) {
+    if (invite.community_id === officialCommunityId && userBadges.has('owner')) {
+      const currentRoleIds = parseRoleIds(existingMembership.role_ids_json)
+      if (!currentRoleIds.includes('official-owner')) {
+        await env.DB.prepare(
+          'UPDATE community_members SET role_ids_json = ? WHERE community_id = ? AND firebase_uid = ?',
+        ).bind(JSON.stringify([...currentRoleIds, 'official-owner']), invite.community_id, user.uid).run()
+      }
+    }
+    return response({ community: publicCommunity(community, communityRow.owner_uid) })
+  }
   const access = isRecord(community.access) ? community.access : {}
   if (access.requireVerifiedEmail === true && !user.emailVerified) {
     throw new HttpError(403, 'Une adresse e-mail vérifiée est requise pour rejoindre ce serveur.')
   }
   const profile = memberProfile(data, user.uid)
   const defaultRole = (community.roles as Array<Record<string, unknown>>).find((role) => role.name === '@everyone')
-  const roleIds = defaultRole && typeof defaultRole.id === 'string' ? [defaultRole.id] : []
+  const roleIds = invite.community_id === officialCommunityId && userBadges.has('owner')
+    ? ['official-owner']
+    : defaultRole && typeof defaultRole.id === 'string' ? [defaultRole.id] : []
   const now = new Date().toISOString()
   const inviteUse = await env.DB.prepare(
     'UPDATE community_invites SET uses = uses + 1 WHERE code = ? AND community_id = ? AND revoked = 0 AND uses < max_uses AND expires_at > ?',
@@ -1748,6 +2066,9 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
   }
   const action = typeof data.action === 'string' ? data.action : ''
   if (action === 'list') return listCommunities(env, user)
+  if (action === 'search-all') return searchAllCommunities(env, user, data)
+  if (action === 'official-invite') return officialCommunityInvite(env, user)
+  if (action === 'send-invite-message') return sendInvitationSystemMessage(env, user, data)
   if (action === 'create') return createCommunity(env, user, data)
   if (action === 'join') return joinCommunity(env, user, data)
   if (action === 'preview-invite') return previewCommunityInvite(env, user, data)
@@ -2016,6 +2337,7 @@ export async function handleFirebaseBackend(
     '/api/backend/voice-token': createVoiceToken,
     '/api/backend/direct-call-voice-token': createDirectCallVoiceToken,
     '/api/backend/community': handleCommunityBackend,
+    '/api/backend/assign-badge': assignBadgeToProfile,
   }
   const route = routes[pathname]
   if (!route) return null

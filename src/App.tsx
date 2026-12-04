@@ -13,6 +13,7 @@ import EmailVerificationView from './EmailVerificationView'
 import { AccountSettingsExtras, AccountStatusSection } from './AccountSettingsExtras'
 import {
   fetchFirebaseAccountStatus,
+  fetchFirebaseOfficialCommunityInvite,
   banFirebaseCommunityMember,
   createFirebaseCommunity,
   createFirebaseCommunityInvite,
@@ -25,6 +26,7 @@ import {
   fetchFirebaseCommunityMessages,
   fetchFirebaseCommunityMembers,
   fetchFirebaseCommunityPermissionContext,
+  searchFirebaseCommunities,
   downloadFirebaseMessageAttachment,
   joinFirebaseCommunity,
   fetchFirebaseStaffAccountDetails,
@@ -35,6 +37,7 @@ import {
   setFirebaseCommunityBoost,
   signOutFirebase,
   sendFirebaseCommunityMessage,
+  sendFirebaseCommunityInviteMessage,
   submitFirebaseModerationAction,
   unbanFirebaseCommunityMember,
   uploadFirebaseMessageAttachment,
@@ -44,6 +47,7 @@ import {
   type FirebaseAuthSnapshot,
 } from './firebaseAuth'
 import { grantFirebaseBadge, subscribeFirebaseBadgeAssignments, type BadgeId } from './firebaseBadges'
+import { hasGlobalCommunityDeleteAccess } from '../shared/staffBadgePolicy'
 import {
   acceptFirebaseFriendRequest,
   addFirebaseProfileFrame,
@@ -627,8 +631,11 @@ const badgeCatalog: { id: BadgeId; icon: string; image?: string; name: string; d
   { id: 'reactive', icon: '💖', image: '/badges/reactive.png', name: 'Super réactif', description: 'Attribué automatiquement après 50 messages.' },
   { id: 'eco', icon: '🍃', image: '/badges/eco.png', name: 'Éco-responsable', description: 'Attribué automatiquement dans cette simulation.' },
   { id: 'verified', icon: '🛡️', image: '/badges/verified.png', name: 'Vérifié', description: 'Attribué par le propriétaire ou un détenteur du badge Owner.' },
-  { id: 'moderator', icon: '🔨', image: '/badges/moderator.png', name: 'Modérateur', description: 'Attribué par le propriétaire ou un détenteur du badge Owner à l’aide de l’ID public.' },
-  { id: 'owner', icon: '👑', image: '/badges/owner.png', name: 'Owner', description: 'Attribué par le propriétaire ou un détenteur du badge Owner; il permet d’attribuer tous les badges.' },
+  { id: 'moderator', icon: '🔨', image: '/badges/moderator.png', name: 'Modérateur', description: 'Attribué par un Owner ou un Manager Staff.' },
+  { id: 'manager-staff', icon: '🧭', name: 'Manager Staff', description: 'Attribué par un Owner; gère les badges Admin, Modérateur et Support.' },
+  { id: 'admin', icon: '🛡️', name: 'Admin', description: 'Badge de l’équipe d’administration NovaCord.' },
+  { id: 'support', icon: '🎧', name: 'Support', description: 'Badge de l’équipe de support NovaCord.' },
+  { id: 'owner', icon: '👑', image: '/badges/owner.png', name: 'Owner', description: 'Badge global attribué par le propriétaire; il donne accès au panneau Owner et au serveur officiel.' },
 ]
 
 function BadgeMark({ image, fallback, className }: {
@@ -1397,6 +1404,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const dmFriendBadges = new Set<BadgeId>(activeDmFriend ? badgeAssignments[activeDmFriend.id] ?? [] : [])
   if (activeDmFriend?.id === OWNER_FIREBASE_UID) dmFriendBadges.add('owner')
   const hasStaffAccess = isOwner || currentBadges.has('moderator')
+  const canManageBadges = isOwner || currentBadges.has('owner')
+  const canManageStaffBadges = currentBadges.has('manager-staff')
+  const canDeleteAnyServer = hasGlobalCommunityDeleteAccess([...currentBadges]) || isOwner
   const incomingCall = incomingCalls.find((call) => call.callerUid !== activeDmFriend?.id)
   const getServerMemberProfile = (uid: string) => serverMemberProfiles[uid]
   const earnedBadges = new Set<BadgeId>(currentBadges)
@@ -2240,14 +2250,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setCommunityInvitePendingId(friend.id)
     setCommunityInviteNotice('')
     try {
-      await sendFirebaseDirectMessage(
-        firebaseUid,
-        friend.id,
-        profile.name,
-        `Rejoins ${activeCommunity.name} sur NovaCord : ${communityInviteLink}`,
-      )
+      const inviteCode = new URL(communityInviteLink).searchParams.get('invite') ?? ''
+      await sendFirebaseCommunityInviteMessage(activeCommunity.id, inviteCode, friend.id)
       setCommunityInviteSentIds((current) => [...current, friend.id])
-      setCommunityInviteNotice(`Invitation envoyée à ${friend.name}.`)
+      setCommunityInviteNotice(`Invitation envoyée par NovaCord à ${friend.name}.`)
       setCommunityInviteNoticeType('success')
     } catch (error) {
       console.error(`Impossible d’envoyer une invitation à ${friend.name}.`, error)
@@ -2547,6 +2553,26 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setView('home')
     setShowCommunityMenu(false)
     setCommunitySyncError('')
+  }
+
+  const deleteAnyCommunity = async (communityId: string) => {
+    const pendingTimer = communitySaveTimers.current.get(communityId)
+    if (pendingTimer !== undefined) window.clearTimeout(pendingTimer)
+    communitySaveTimers.current.delete(communityId)
+    await communitySaveQueues.current.get(communityId)?.catch(() => undefined)
+    try {
+      await deleteFirebaseCommunity(communityId)
+    } catch (error) {
+      console.error('Impossible de supprimer le serveur partagé.', error)
+      throw error
+    }
+    setCommunities((current) => current.filter((community) => community.id !== communityId))
+    if (activeCommunityId === communityId) {
+      setActiveCommunityId('')
+      setActiveChannelId('')
+      setView('friends')
+      setShowCommunityMenu(false)
+    }
   }
 
   const joinCommunityFromCode = async (input: string) => {
@@ -2958,7 +2984,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             profileId={profileId}
             publicId={publicProfileId}
             isOwner={isOwner}
-            canManageBadges={isOwner || currentBadges.has('owner')}
+            canManageBadges={canManageBadges}
+            canManageStaffBadges={canManageStaffBadges}
+            canDeleteAnyServer={canDeleteAnyServer}
+            onDeleteAnyCommunity={deleteAnyCommunity}
             earnedBadges={earnedBadges}
             onAssignBadge={grantFirebaseBadge}
             boostedServerIds={boostedServerIds}
@@ -3775,10 +3804,13 @@ function DirectMessageView({
           {messages.map((message) => {
             const isFriendMessage = message.senderUid === friend.id
               || (message.senderUid !== currentUserId && message.author === friendName)
+            const isSystemMessage = message.senderUid === 'novacord-system'
             const inviteLink = getCommunityInviteLink(message.text)
             return (
-            <article className="message" key={message.id}>
-              {isFriendMessage ? (
+            <article className={`message${isSystemMessage ? ' message-system' : ''}`} key={message.id}>
+              {isSystemMessage ? (
+                <div className="avatar message-avatar novacord-system-avatar" aria-label="Message automatique de NovaCord">NC</div>
+              ) : isFriendMessage ? (
                 <button
                   type="button"
                   className="dm-friend-avatar-trigger avatar message-avatar"
@@ -3816,7 +3848,7 @@ function DirectMessageView({
               )}
               <div className="message-body">
                 <div className="message-meta">
-                  <strong style={nicknameTextStyle(
+                  <strong style={isSystemMessage ? { color: '#b8aaff' } : nicknameTextStyle(
                     isFriendMessage ? friendAppearance?.nameStyle ?? 'normal' : currentAppearance.nameStyle,
                     isFriendMessage ? friendAppearance?.nameColor : currentAppearance.nameColor,
                     13,
@@ -5113,6 +5145,9 @@ function SettingsView({
   publicId,
   isOwner,
   canManageBadges,
+  canManageStaffBadges,
+  canDeleteAnyServer,
+  onDeleteAnyCommunity,
   earnedBadges,
   onAssignBadge,
   boostedServerIds,
@@ -5160,6 +5195,9 @@ function SettingsView({
   publicId: string
   isOwner: boolean
   canManageBadges: boolean
+  canManageStaffBadges: boolean
+  canDeleteAnyServer: boolean
+  onDeleteAnyCommunity: (communityId: string) => Promise<void>
   earnedBadges: Set<BadgeId>
   onAssignBadge: (targetPublicId: string, badgeId: BadgeId) => Promise<void>
   boostedServerIds: string[]
@@ -5206,11 +5244,61 @@ function SettingsView({
   const [activeProfileSection, setActiveProfileSection] = useState('profile-section-main')
   const [activeAccountSection, setActiveAccountSection] = useState('account-info')
   const [settingsCategory, setSettingsCategory] = useState<'account' | 'display' | 'privacy' | 'messaging' | 'notifications'>('account')
-  const [adminTargetId, setAdminTargetId] = useState(publicId)
-  const [adminBadgeId, setAdminBadgeId] = useState<BadgeId>('verified')
+  const [adminTargetId, setAdminTargetId] = useState(() => isOwner ? publicId : '')
+  const [adminBadgeId, setAdminBadgeId] = useState<BadgeId>('admin')
+  const [staffBadgeId, setStaffBadgeId] = useState<BadgeId>('admin')
   const [adminNotice, setAdminNotice] = useState('')
+  const [officialInviteCode, setOfficialInviteCode] = useState('')
+  const [officialInviteError, setOfficialInviteError] = useState('')
+  const [officialInviteNotice, setOfficialInviteNotice] = useState('')
+  const [communitySearch, setCommunitySearch] = useState('')
+  const [communitySearchResults, setCommunitySearchResults] = useState<Community[]>([])
+  const [communitySearchError, setCommunitySearchError] = useState('')
+  const [communitySearchLoading, setCommunitySearchLoading] = useState(false)
+  const [deletingCommunityId, setDeletingCommunityId] = useState('')
   const [hideFromSearchSaving, setHideFromSearchSaving] = useState(false)
   const [hideFromSearchError, setHideFromSearchError] = useState('')
+
+  useEffect(() => {
+    if (!canManageBadges) return
+    let active = true
+    void fetchFirebaseOfficialCommunityInvite()
+      .then((code) => {
+        if (active) {
+          setOfficialInviteCode(code)
+          setOfficialInviteError('')
+        }
+      })
+      .catch((error) => {
+        if (active) setOfficialInviteError(error instanceof Error ? error.message : 'Impossible de charger le lien officiel.')
+      })
+    return () => { active = false }
+  }, [canManageBadges])
+
+  useEffect(() => {
+    const search = communitySearch.trim()
+    if (!canDeleteAnyServer || search.length < 2) return
+    let active = true
+    const timeout = window.setTimeout(() => {
+      void searchFirebaseCommunities(search)
+        .then((results) => {
+          if (active) {
+            setCommunitySearchResults(results)
+            setCommunitySearchError('')
+          }
+        })
+        .catch((error) => {
+          if (active) setCommunitySearchError(error instanceof Error ? error.message : 'Impossible de rechercher les serveurs.')
+        })
+        .finally(() => {
+          if (active) setCommunitySearchLoading(false)
+        })
+    }, 250)
+    return () => {
+      active = false
+      window.clearTimeout(timeout)
+    }
+  }, [canDeleteAnyServer, communitySearch])
 
   useEffect(() => () => {
     if (profileSaveToastTimer.current !== null) window.clearTimeout(profileSaveToastTimer.current)
@@ -5445,7 +5533,7 @@ function SettingsView({
     }
   }
 
-  const assignBadge = async () => {
+  const assignBadge = async (badgeToAssign: BadgeId = adminBadgeId) => {
     const targetId = adminTargetId.trim()
     if (!/^\d{18}$/.test(targetId)) {
       setAdminNotice('Saisis un identifiant public NovaCord à 18 chiffres.')
@@ -5453,10 +5541,39 @@ function SettingsView({
     }
     setAdminNotice('')
     try {
-      await onAssignBadge(targetId, adminBadgeId)
-      setAdminNotice(`Badge « ${badgeCatalog.find((badge) => badge.id === adminBadgeId)?.name ?? adminBadgeId} » attribué à ${targetId}.`)
+      await onAssignBadge(targetId, badgeToAssign)
+      setAdminNotice(`Badge « ${badgeCatalog.find((badge) => badge.id === badgeToAssign)?.name ?? badgeToAssign} » attribué à ${targetId}.`)
     } catch (error) {
       setAdminNotice(error instanceof Error ? error.message : 'Impossible d’attribuer ce badge.')
+    }
+  }
+
+  const copyOfficialInvite = async () => {
+    if (!officialInviteCode) return
+    const url = new URL(window.location.href)
+    url.search = ''
+    url.hash = ''
+    url.searchParams.set('invite', officialInviteCode)
+    try {
+      await navigator.clipboard.writeText(url.toString())
+      setOfficialInviteNotice('Lien du serveur officiel copié.')
+    } catch (error) {
+      console.error('Impossible de copier le lien du serveur officiel.', error)
+      setOfficialInviteNotice('Impossible de copier le lien. Vérifie les autorisations du navigateur.')
+    }
+  }
+
+  const deleteSearchedCommunity = async (community: Community) => {
+    if (!window.confirm(`Supprimer définitivement le serveur « ${community.name} » ? Cette action est irréversible.`)) return
+    setDeletingCommunityId(community.id)
+    setCommunitySearchError('')
+    try {
+      await onDeleteAnyCommunity(community.id)
+      setCommunitySearchResults((current) => current.filter((entry) => entry.id !== community.id))
+    } catch (error) {
+      setCommunitySearchError(error instanceof Error ? error.message : 'Impossible de supprimer ce serveur.')
+    } finally {
+      setDeletingCommunityId('')
     }
   }
 
@@ -5628,23 +5745,8 @@ function SettingsView({
                 </div>
               </section>
               <section className="account-settings-section account-badges-section" id="account-badges">
-                <h2>Badges de profil</h2>
-                <p className="account-settings-note">Le statut Nitro est confirmé par le serveur après validation Stripe ou par le badge Owner.</p>
-                <div className="account-badge-grid">
-                  {badgeCatalog.map((badge) => (
-                    <article className={`account-badge-card ${earnedBadges.has(badge.id) ? 'earned' : ''}`} key={badge.id}>
-                      <span className="account-badge-icon">
-                        <BadgeMark
-                          key={badge.id === 'nitro' && nitroPlan ? nitroPlan : badge.id}
-                          image={badge.id === 'nitro' && nitroPlan ? nitroPlans.find((plan) => plan.id === nitroPlan)?.image : badge.image}
-                          fallback={badge.id === 'nitro' && nitroPlan ? nitroPlans.find((plan) => plan.id === nitroPlan)?.icon ?? badge.icon : badge.icon}
-                          className="account-badge-logo"
-                        />
-                      </span>
-                      <strong>{badge.name}</strong><p>{badge.description}</p><small>{earnedBadges.has(badge.id) ? 'Attribué' : 'À obtenir'}</small>
-                    </article>
-                  ))}
-                </div>
+                <h2>Offres et gestion du profil</h2>
+                <p className="account-settings-note">Les badges attribués restent visibles sur ton profil. Nitro est confirmé par le serveur après validation Stripe ou par le badge Owner.</p>
                 <section className="nitro-offers-section">
                   <h3>Offres Nitro</h3>
                   <p className="account-settings-note">
@@ -5731,11 +5833,20 @@ function SettingsView({
                 </section>
                 {canManageBadges && (
                   <section className="badge-admin-panel">
-                    <h3>{isOwner ? 'Panneau propriétaire' : 'Panneau Owner'}</h3>
+                    <h3>Panneau Owner</h3>
                     <p className="account-settings-note">
                       Ton ID public : <code>{publicId}</code>
                       {' — Tu peux attribuer tous les badges, y compris Owner.'}
                     </p>
+                    <div className="official-community-invite">
+                      <strong>Serveur officiel · NovaCord Officiel</strong>
+                      <button type="button" disabled={!officialInviteCode} onClick={() => void copyOfficialInvite()}>
+                        {officialInviteCode ? 'Copier le lien d’invitation' : 'Chargement du lien…'}
+                      </button>
+                      {officialInviteError && <p className="settings-load-error" role="alert">{officialInviteError}</p>}
+                      {officialInviteNotice && <p className="admin-notice" role="status">{officialInviteNotice}</p>}
+                      <small>Seuls les comptes portant le badge Owner peuvent rejoindre; le rôle Owner leur est attribué à l’arrivée.</small>
+                    </div>
                     <label>ID public NovaCord<input value={adminTargetId} onChange={(event) => setAdminTargetId(event.target.value)} placeholder="Identifiant public à 18 chiffres" inputMode="numeric" maxLength={18} /></label>
                     <label>Badge à attribuer
                       <select value={adminBadgeId} onChange={(event) => {
@@ -5744,8 +5855,58 @@ function SettingsView({
                         {badgeCatalog.map((badge) => <option key={badge.id} value={badge.id}>{badge.name}</option>)}
                       </select>
                     </label>
-                    <button className="badge-admin-submit" onClick={assignBadge}>Attribuer le badge</button>
+                    <button className="badge-admin-submit" onClick={() => void assignBadge()}>Attribuer le badge</button>
                     {adminNotice && <p className="admin-notice" role="status">{adminNotice}</p>}
+                  </section>
+                )}
+                {canManageStaffBadges && (
+                  <section className="badge-admin-panel manager-staff-admin-panel">
+                    <h3>Panneau Manager Staff</h3>
+                    <p className="account-settings-note">Tu peux attribuer les badges Admin, Modérateur et Support. Les badges Owner et Manager Staff restent réservés au panneau Owner.</p>
+                    <label>ID public NovaCord<input value={adminTargetId} onChange={(event) => setAdminTargetId(event.target.value)} placeholder="Identifiant public à 18 chiffres" inputMode="numeric" maxLength={18} /></label>
+                    <label>Badge à attribuer
+                      <select value={staffBadgeId} onChange={(event) => {
+                        if (isBadgeId(event.target.value) && ['admin', 'moderator', 'support'].includes(event.target.value)) setStaffBadgeId(event.target.value)
+                      }}>
+                        {badgeCatalog.filter((badge) => ['admin', 'moderator', 'support'].includes(badge.id)).map((badge) => <option key={badge.id} value={badge.id}>{badge.name}</option>)}
+                      </select>
+                    </label>
+                    <button className="badge-admin-submit" onClick={() => void assignBadge(staffBadgeId)}>Attribuer le badge</button>
+                    {adminNotice && <p className="admin-notice" role="status">{adminNotice}</p>}
+                  </section>
+                )}
+                {canDeleteAnyServer && (
+                  <section className="badge-admin-panel global-community-admin-panel">
+                    <h3>Suppression globale des serveurs</h3>
+                    <p className="account-settings-note">Recherche un serveur par son nom ou son identifiant. La suppression est définitive et sera journalisée.</p>
+                    <label>Rechercher un serveur
+                      <input value={communitySearch} onChange={(event) => {
+                        const value = event.target.value
+                        setCommunitySearch(value)
+                        if (value.trim().length < 2) {
+                          setCommunitySearchResults([])
+                          setCommunitySearchError('')
+                          setCommunitySearchLoading(false)
+                        } else {
+                          setCommunitySearchLoading(true)
+                        }
+                      }} placeholder="Nom ou identifiant (2 caractères minimum)" />
+                    </label>
+                    {communitySearch.trim().length >= 2 && communitySearchLoading && <p className="account-settings-note" role="status">Recherche…</p>}
+                    {communitySearch.trim().length >= 2 && communitySearchError && <p className="settings-load-error" role="alert">{communitySearchError}</p>}
+                    {communitySearch.trim().length >= 2 && !communitySearchLoading && !communitySearchError && communitySearchResults.length === 0 && (
+                      <p className="account-settings-note">Aucun serveur correspondant.</p>
+                    )}
+                    <div className="global-community-search-results">
+                      {communitySearchResults.map((community) => (
+                        <article key={community.id}>
+                          <span><strong>{community.name}</strong><small>{community.id}</small></span>
+                          <button type="button" className="delete-account-button" disabled={deletingCommunityId !== ''} onClick={() => void deleteSearchedCommunity(community)}>
+                            {deletingCommunityId === community.id ? 'Suppression…' : 'Supprimer'}
+                          </button>
+                        </article>
+                      ))}
+                    </div>
                   </section>
                 )}
               </section>

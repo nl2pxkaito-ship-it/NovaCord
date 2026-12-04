@@ -206,11 +206,43 @@ export async function deleteFirebaseCommunity(communityId: string): Promise<void
   if (result.deleted !== true) throw new Error('Le serveur n’a pas confirmé sa suppression.')
 }
 
+export async function searchFirebaseCommunities(search: string): Promise<Community[]> {
+  const result = await requestCommunityAction('search-all', { query: search })
+  if (!Array.isArray(result.communities) || !result.communities.every(isCommunity)) {
+    throw new Error('La liste des serveurs reçue est invalide.')
+  }
+  return result.communities
+}
+
+export async function fetchFirebaseOfficialCommunityInvite(): Promise<string> {
+  const result = await requestCommunityAction('official-invite')
+  if (typeof result.code !== 'string' || !/^[A-F0-9]{16}$/.test(result.code)) {
+    throw new Error('Le lien du serveur officiel est invalide.')
+  }
+  return result.code
+}
+
+export async function sendFirebaseCommunityInviteMessage(
+  communityId: string,
+  inviteCode: string,
+  targetUid: string,
+): Promise<void> {
+  const result = await requestCommunityAction('send-invite-message', { communityId, inviteCode, targetUid })
+  if (result.sent !== true) throw new Error('Le bot n’a pas confirmé l’envoi de l’invitation.')
+}
+
 export async function joinFirebaseCommunity(
   code: string,
   profile: { displayName: string; username: string },
 ): Promise<Community> {
   return parseCommunityResult(await requestCommunityAction('join', { code, ...profile }))
+}
+
+export async function assignFirebaseBadge(targetPublicId: string, badgeId: string): Promise<void> {
+  const result = await requestFirebaseBackend('/api/backend/assign-badge', { targetPublicId, badgeId })
+  if (!isRecord(result) || result.assigned !== true) {
+    throw new Error('Le serveur n’a pas confirmé l’attribution du badge.')
+  }
 }
 
 export async function fetchFirebaseCommunityInvitePreview(code: string): Promise<CommunityInvitePreview> {
