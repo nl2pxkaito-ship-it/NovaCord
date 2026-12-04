@@ -4463,41 +4463,50 @@ function ServerSettingsView({
 
           {selectedSection === 'boosts' && (
             <section className="server-settings-card">
-              <div className="server-settings-card-heading"><div><h2>Avantages de la communauté</h2><p>Les unités Nitro peuvent être réparties entre plusieurs serveurs et cumulées ici.</p></div><b>{boostStatus.count} boost{boostStatus.count === 1 ? '' : 's'}</b></div>
+              <div className="server-settings-card-heading">
+                <div>
+                  <h2>Boosts du serveur</h2>
+                  <p>Répartis tes boosts Nitro entre tes serveurs pour débloquer des avantages.</p>
+                </div>
+                <b>{boostStatus.count} boost{boostStatus.count === 1 ? '' : 's'} sur ce serveur</b>
+              </div>
               <div className="server-boost-objective">
-                <div><strong>Progression du serveur</strong><span>{boostStatus.count} / {COMMUNITY_BOOST_GOAL} boosts</span></div>
+                <div><strong>Progression vers l’objectif</strong><span>{boostStatus.count} / {COMMUNITY_BOOST_GOAL} boosts</span></div>
                 <div className="server-boost-progress" role="progressbar" aria-label="Progression des boosts du serveur" aria-valuemin={0} aria-valuemax={COMMUNITY_BOOST_GOAL} aria-valuenow={Math.min(boostStatus.count, COMMUNITY_BOOST_GOAL)}>
                   <span style={{ width: `${Math.min(100, boostStatus.count / COMMUNITY_BOOST_GOAL * 100)}%` }} />
                 </div>
               </div>
-              <div className="server-boost-inventory" aria-label="Répartition des boosts Nitro">
-                <div><strong>{boostStatus.available}</strong><span>Disponible{boostStatus.available === 1 ? '' : 's'}</span></div>
-                <div><strong>{boostStatus.spent}</strong><span>Attribué{boostStatus.spent === 1 ? '' : 's'}</span></div>
-                <div><strong>{boostStatus.total}</strong><span>Total Nitro</span></div>
+              <div className="server-boost-inventory" aria-label="Solde des boosts Nitro">
+                <div><strong>{boostStatus.available}</strong><span>Boosts disponibles</span></div>
+                <div><strong>{boostStatus.spent}</strong><span>Boosts attribués</span></div>
+                <div><strong>{boostStatus.total}</strong><span>Quota Nitro</span></div>
               </div>
               <div className="server-boost-levels">
                 {COMMUNITY_BOOST_TIERS.map((tier) => {
                   const unlocked = boostStatus.count >= tier.requiredBoosts
                   const activated = unlocked && activeBoostLevel >= tier.level
+                  const missingBoosts = tier.requiredBoosts - boostStatus.count
                   return (
                     <article key={tier.level} className={activated ? 'active' : ''}>
-                      <strong>Niveau {tier.level}</strong>
-                      <span>{tier.requiredBoosts} boosts requis</span>
+                      <div className="server-boost-tier-heading">
+                        <strong>Niveau {tier.level}</strong>
+                        <span>{tier.requiredBoosts} boosts requis</span>
+                      </div>
                       <ul>{tier.perks.map((perk) => <li key={perk}>{perk}</li>)}</ul>
                       {canManageServer
                         ? <button disabled={actionLoading || !unlocked || activated} onClick={() => update({ activeBoostLevel: tier.level })}>
-                          {activated ? 'Activé' : unlocked ? 'Activer' : `${tier.requiredBoosts - boostStatus.count} boost${tier.requiredBoosts - boostStatus.count === 1 ? '' : 's'} manquant${tier.requiredBoosts - boostStatus.count === 1 ? '' : 's'}`}
+                          {activated ? 'Niveau activé' : unlocked ? 'Activer ce niveau' : `Encore ${missingBoosts} boost${missingBoosts === 1 ? '' : 's'} nécessaire${missingBoosts === 1 ? '' : 's'}`}
                         </button>
-                        : <span>{activated ? 'Activé' : unlocked ? 'À activer par un administrateur' : 'Verrouillé'}</span>}
+                        : <span className="server-boost-tier-state">{activated ? 'Niveau activé' : unlocked ? 'À activer par un administrateur' : `Encore ${missingBoosts} boost${missingBoosts === 1 ? '' : 's'} nécessaire${missingBoosts === 1 ? '' : 's'}`}</span>}
                     </article>
                   )
                 })}
               </div>
               <div className="server-boost-actions">
-                <button className="server-settings-action" disabled={actionLoading || boostStatus.available === 0} onClick={() => void changeBoostAllocation(true)}>Ajouter un boost</button>
+                <button className="server-settings-action" disabled={actionLoading || boostStatus.available === 0} onClick={() => void changeBoostAllocation(true)}>Attribuer un boost</button>
                 <button className="server-settings-action" disabled={actionLoading || boostStatus.boostCount === 0} onClick={() => void changeBoostAllocation(false)}>Retirer un boost</button>
               </div>
-              <p className="server-settings-note">Kaitoune fournit 1 boost, Deluxe 2 et Perqui 3. Tes boosts actifs sont contrôlés par le Worker.</p>
+              <p className="server-settings-note">Ton quota dépend de ton offre Nitro : Kaitoune inclut 1 boost, Deluxe 2 et Perqui 3. Tu peux les répartir entre plusieurs serveurs.</p>
             </section>
           )}
 
