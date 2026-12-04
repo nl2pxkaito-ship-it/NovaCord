@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type Dispatch, type FormEvent, type MouseEvent, type ReactNode, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Bell, ChevronDown, ChevronLeft, ChevronRight, Headphones, Hash, Inbox, Menu, Users,
+  Bell, ChevronDown, ChevronRight, Headphones, Hash, Inbox, Menu, Users,
   Mic, Plus, Search, Settings, Sparkles, Video, Volume2, X, Zap, Send,
   CalendarDays, Pin, MessageCircle, Upload, UserRound, LogOut, Shield, Ban,
   Copy, Trash2, Flag, PhoneCall,
@@ -5283,7 +5283,7 @@ function SettingsView({
         <button className="profile-settings-back" onClick={closeProfileEditor}>‹ Retour aux paramètres du compte</button>
         <div className="profile-settings-title">
           <button type="button" className="profile-settings-title-main" onClick={() => scrollToProfileSection('profile-section-main')}>
-            <span>Profil principal</span><ChevronDown size={15} />
+            <span>Profil principal</span>
           </button>
           <button
             type="button"
@@ -5293,7 +5293,7 @@ function SettingsView({
             aria-controls="profile-settings-nav"
             title="Masquer le panneau"
             onClick={() => setProfileNavCollapsed(true)}
-          ><ChevronLeft size={16} aria-hidden="true" /></button>
+          ><ChevronDown size={15} aria-hidden="true" /></button>
         </div>
         <nav className="profile-editor-section-nav" aria-label="Sections de l’éditeur de profil">
           {profileEditorSections.map((section) => (

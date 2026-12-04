@@ -932,9 +932,9 @@ button { border: 0; color: inherit; background: none; }
 .profile-settings-nav::-webkit-scrollbar-track,.profile-settings-main::-webkit-scrollbar-track { background:transparent; }
 .profile-settings-nav::-webkit-scrollbar-thumb { border:2px solid transparent;border-radius:8px;background:#777981;background-clip:padding-box; }
 .profile-settings-main::-webkit-scrollbar-thumb { border:2px solid transparent;border-radius:8px;background:#aaa1a6;background-clip:padding-box; }
-.profile-settings-title { width:100%;height:80px;padding:23px 18px 12px;border-bottom:1px solid rgba(255,255,255,.07);display:flex;align-items:center;justify-content:space-between;gap:8px;color:white;font-size:13px;font-weight:700; }
-.profile-settings-title-main { min-width:0;flex:1;height:100%;padding:0;display:flex;align-items:center;gap:8px;color:inherit;text-align:left;font-size:inherit;font-weight:inherit; }
-.profile-settings-nav-toggle { width:28px;height:28px;flex:0 0 auto;border-radius:6px;color:#b1b5c0;display:grid;place-items:center;font-size:17px;font-weight:400; }
+.profile-settings-title { width:100%;height:80px;padding:23px 18px 12px;border-bottom:1px solid rgba(255,255,255,.07);display:flex;align-items:center;justify-content:flex-start;gap:4px;color:white;font-size:13px;font-weight:700; }
+.profile-settings-title-main { min-width:0;flex:0 0 auto;height:100%;padding:0;display:flex;align-items:center;color:inherit;text-align:left;font-size:inherit;font-weight:inherit; }
+.profile-settings-nav-toggle { width:24px;height:28px;flex:0 0 auto;border-radius:6px;color:#b1b5c0;display:grid;place-items:center; }
 .profile-settings-nav-toggle:hover,.profile-editor-nav-toggle:hover { background:rgba(255,255,255,.08);color:#fff; }
 .profile-settings-nav section { padding:14px 18px 1px; }
 .profile-settings-nav h3 { margin:0 0 9px;color:#f1f2f4;font-size:10px;font-weight:650; }
