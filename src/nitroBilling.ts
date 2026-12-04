@@ -4,6 +4,7 @@ export type NitroPlan = 'perqui' | 'deluxe' | 'kaitoune'
 export type NitroFeature =
   | 'themes'
   | 'animatedNickname'
+  | 'serverEmojis'
   | 'exclusiveBadge'
   | 'customCursor'
   | 'scheduledMessages'
@@ -23,6 +24,7 @@ export type NitroSubscriptionStatus = {
 const plansByFeature: Record<NitroFeature, readonly NitroPlan[]> = {
   themes: ['perqui', 'deluxe', 'kaitoune'],
   animatedNickname: ['perqui', 'deluxe', 'kaitoune'],
+  serverEmojis: ['perqui', 'deluxe', 'kaitoune'],
   exclusiveBadge: ['perqui', 'deluxe'],
   customCursor: ['perqui'],
   scheduledMessages: ['perqui', 'deluxe', 'kaitoune'],

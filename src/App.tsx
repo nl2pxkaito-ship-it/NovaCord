@@ -6,7 +6,7 @@ import {
   CalendarDays, Pin, MessageCircle, Upload, UserRound, LogOut, Shield, Ban,
   Copy, Trash2, Flag, PhoneCall,
   ZoomIn, BadgeCheck, Check, Image as ImageIcon, Link2, LoaderCircle, Palette, RotateCcw,
-  Save, SlidersHorizontal, GripVertical, ChevronUp,
+  Save, SlidersHorizontal, GripVertical, ChevronUp, Smile,
 } from 'lucide-react'
 import AuthView from './AuthView'
 import EmailVerificationView from './EmailVerificationView'
@@ -82,6 +82,12 @@ import {
   type NicknameStyle,
 } from './socialMessaging'
 import { fetchNitroSubscription, hasNitroFeature, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
+import {
+  createDirectMessageGifToken,
+  DIRECT_MESSAGE_EMOJIS,
+  isCommunityGifUrl,
+  parseDirectMessageContent,
+} from './directMessageMedia'
 import type { LocalAccount } from './localAuth'
 import {
   COMMUNITY_BOOST_GOAL,
@@ -681,7 +687,7 @@ const nitroPlans: { id: NitroPlan; name: string; icon: string; image: string; pr
     icon: '🏆',
     image: '/badges/nitro-perqui.png',
     price: '9,99 €',
-    features: ['Thèmes supplémentaires', 'Pseudo animé', 'Badge Nitro exclusif', 'Curseur personnalisé', 'Messages programmés', 'Rôles premium', 'Partage de fichiers avancé', 'Gaming Card animée', 'Niveau de compte personnalisé', 'Masquer le profil des résultats publics'],
+    features: ['Thèmes supplémentaires', 'Pseudo animé', 'Émojis de serveur dans les DM', 'Badge Nitro exclusif', 'Curseur personnalisé', 'Messages programmés', 'Rôles premium', 'Partage de fichiers avancé', 'Gaming Card animée', 'Niveau de compte personnalisé', 'Masquer le profil des résultats publics'],
   },
   {
     id: 'deluxe',
@@ -689,7 +695,7 @@ const nitroPlans: { id: NitroPlan; name: string; icon: string; image: string; pr
     icon: '💎',
     image: '/badges/nitro-deluxe.png',
     price: '5,99 €',
-    features: ['Thèmes supplémentaires', 'Pseudo animé', 'Badge Nitro exclusif', 'Messages programmés', 'Rôles premium', 'Partage de fichiers avancé', 'Gaming Card personnalisable avancée', 'Niveau de compte personnalisé', 'Masquer le profil des résultats publics'],
+    features: ['Thèmes supplémentaires', 'Pseudo animé', 'Émojis de serveur dans les DM', 'Badge Nitro exclusif', 'Messages programmés', 'Rôles premium', 'Partage de fichiers avancé', 'Gaming Card personnalisable avancée', 'Niveau de compte personnalisé', 'Masquer le profil des résultats publics'],
   },
   {
     id: 'kaitoune',
@@ -697,7 +703,7 @@ const nitroPlans: { id: NitroPlan; name: string; icon: string; image: string; pr
     icon: '🔷',
     image: '/badges/nitro-kaitoune.png',
     price: '2,99 €',
-    features: ['Thèmes supplémentaires', 'Pseudo animé', 'Messages programmés', 'Rôles premium', 'Gaming Card standard', 'Niveau de compte personnalisé', 'Masquer le profil des résultats publics'],
+    features: ['Thèmes supplémentaires', 'Pseudo animé', 'Émojis de serveur dans les DM', 'Messages programmés', 'Rôles premium', 'Gaming Card standard', 'Niveau de compte personnalisé', 'Masquer le profil des résultats publics'],
   },
 ]
 
@@ -2788,6 +2794,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         ) : view === 'dm' && activeDmFriend ? (
           <DirectMessageView
             friend={activeDmFriend}
+            communities={communities}
+            canUseServerEmojis={nitroIsFree || hasNitroFeature(nitroPlan, 'serverEmojis')}
             profile={friendProfiles[activeDmFriend.id] ?? null}
             badges={[...dmFriendBadges]}
             isBlocked={blockedUserIds.includes(activeDmFriend.id)}
@@ -3374,6 +3382,8 @@ function FriendsView({
 
 function DirectMessageView({
   friend,
+  communities,
+  canUseServerEmojis,
   profile,
   badges,
   isBlocked,
@@ -3398,6 +3408,8 @@ function DirectMessageView({
   onCallStatus,
 }: {
   friend: Friend
+  communities: SharedCommunity[]
+  canUseServerEmojis: boolean
   profile: FirebasePublicProfile | null
   badges: BadgeId[]
   isBlocked: boolean
@@ -3424,10 +3436,15 @@ function DirectMessageView({
   const messageListRef = useRef<HTMLDivElement>(null)
   const cooldownTimer = useRef<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const gifInputRef = useRef<HTMLInputElement>(null)
+  const messageInputRef = useRef<HTMLInputElement>(null)
   const [isSending, setIsSending] = useState(false)
   const [isCoolingDown, setIsCoolingDown] = useState(false)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState('')
+  const [composerError, setComposerError] = useState('')
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false)
+  const [showGifPicker, setShowGifPicker] = useState(false)
   const [showReportForm, setShowReportForm] = useState(false)
   const [reportReason, setReportReason] = useState<UserReportReason>('spam')
   const [reportDetails, setReportDetails] = useState('')
@@ -3438,10 +3455,66 @@ function DirectMessageView({
   const friendHandle = profile?.handle ?? friend.handle
   const friendAvatar = profile?.avatar ?? ''
   const friendAppearance = profile
+  const serverEmojis = useMemo(() => communities.flatMap((community) =>
+    (community.emojis ?? []).map((emoji) => ({
+      ...emoji,
+      communityId: community.id,
+      communityName: community.name,
+    })),
+  ), [communities])
+  const serverGifs = useMemo(() => communities.flatMap((community) =>
+    (community.stickers ?? [])
+      .filter((sticker) => isCommunityGifUrl(sticker.url))
+      .map((sticker) => ({
+        ...sticker,
+        communityId: community.id,
+        communityName: community.name,
+      })),
+  ), [communities])
   const activeCall = directCall && (directCall.status === 'ringing' || directCall.status === 'accepted')
     ? directCall
     : null
   const callIsIncoming = activeCall?.status === 'ringing' && activeCall.calleeUid === currentUserId
+
+  const selectFile = (file: File | undefined, gifOnly = false) => {
+    if (!file) return
+    if (file.size > 10 * 1024 * 1024) {
+      setFileError('La limite est de 10 Mo par fichier.')
+      setSelectedFile(null)
+    } else if (gifOnly && (
+      !/\.gif$/i.test(file.name)
+      || (file.type !== '' && file.type !== 'image/gif')
+    )) {
+      setFileError('Choisis un fichier GIF valide.')
+      setSelectedFile(null)
+    } else {
+      setSelectedFile(file)
+      setFileError('')
+      setShowGifPicker(false)
+    }
+  }
+
+  const insertAtCursor = (value: string) => {
+    const input = messageInputRef.current
+    const start = input?.selectionStart ?? draft.length
+    const end = input?.selectionEnd ?? draft.length
+    const nextDraft = `${draft.slice(0, start)}${value}${draft.slice(end)}`
+    if (nextDraft.length > 2000) {
+      setComposerError('Un message ne peut pas dépasser 2 000 caractères.')
+      return
+    }
+    setComposerError('')
+    onDraftChange(nextDraft)
+    window.requestAnimationFrame(() => {
+      input?.focus()
+      input?.setSelectionRange(start + value.length, start + value.length)
+    })
+  }
+
+  const insertServerGif = (url: string) => {
+    insertAtCursor(` ${createDirectMessageGifToken(url)} `)
+    setShowGifPicker(false)
+  }
 
   useEffect(() => {
     messageListRef.current?.scrollTo({ top: messageListRef.current.scrollHeight })
@@ -3458,6 +3531,7 @@ function DirectMessageView({
       if (await onSend(selectedFile)) {
         setSelectedFile(null)
         setFileError('')
+        setComposerError('')
         setIsCoolingDown(true)
         cooldownTimer.current = window.setTimeout(() => {
           setIsCoolingDown(false)
@@ -3572,7 +3646,7 @@ function DirectMessageView({
                 backgroundColor={friend.color}
               />
             </button>
-            <h1 style={nicknameTextStyle(friendAppearance?.nameStyle ?? 'normal', friendAppearance?.nameColor, friendAppearance?.nameSize, friendAppearance?.nameWeight, friendAppearance?.nameEffect, friendAppearance?.nameGradientEnd)}>{friendName}</h1>
+            <h1 style={nicknameTextStyle(friendAppearance?.nameStyle ?? 'normal', friendAppearance?.nameColor, 16, 700, friendAppearance?.nameEffect, friendAppearance?.nameGradientEnd)}>{friendName}</h1>
             <small>@{friendHandle}</small>
             <p>C’est le début de votre conversation privée.</p>
           </div>
@@ -3622,8 +3696,8 @@ function DirectMessageView({
                   <strong style={nicknameTextStyle(
                     isFriendMessage ? friendAppearance?.nameStyle ?? 'normal' : currentAppearance.nameStyle,
                     isFriendMessage ? friendAppearance?.nameColor : currentAppearance.nameColor,
-                    isFriendMessage ? friendAppearance?.nameSize : currentAppearance.nameSize,
-                    isFriendMessage ? friendAppearance?.nameWeight : currentAppearance.nameWeight,
+                    13,
+                    700,
                     isFriendMessage ? friendAppearance?.nameEffect : currentAppearance.nameEffect,
                     isFriendMessage ? friendAppearance?.nameGradientEnd : currentAppearance.nameGradientEnd,
                   )}>
@@ -3631,7 +3705,13 @@ function DirectMessageView({
                   </strong>
                   <time>{message.time}</time>
                 </div>
-                {message.text && <p>{message.text}</p>}
+                {message.text && (
+                  <p className="dm-message-content">
+                    {parseDirectMessageContent(message.text).map((part, index) => part.type === 'gif'
+                      ? <img key={`gif-${index}`} className="dm-server-gif" src={part.url} alt="GIF de serveur" loading="lazy" referrerPolicy="no-referrer" />
+                      : <span key={`text-${index}`}>{part.value}</span>)}
+                  </p>
+                )}
                 {message.attachments.map((attachment) => (
                   <MessageAttachmentView key={attachment.id} attachment={attachment} />
                 ))}
@@ -3640,36 +3720,116 @@ function DirectMessageView({
             )
           })}
         </div>
-        <form className="dm-composer" onSubmit={(event) => { event.preventDefault(); void sendMessage() }}>
-          <button type="button" className="dm-attachment-button" aria-label="Joindre une image ou un fichier" onClick={() => fileInputRef.current?.click()}><Plus size={17} /></button>
-          <input
-            ref={fileInputRef}
-            className="composer-file-input"
-            type="file"
-            aria-label="Choisir une image ou un fichier"
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              if (!file) return
-              if (file.size > 10 * 1024 * 1024) {
-                setFileError('La limite est de 10 Mo par fichier.')
-                setSelectedFile(null)
-              } else {
-                setSelectedFile(file)
-                setFileError('')
-              }
-              event.target.value = ''
-            }}
-          />
-          <input value={draft} maxLength={2000} onChange={(event) => onDraftChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage() } }} placeholder={`Écrire à ${friendName}`} aria-label={`Message à ${friendName}`} />
-          <button type="submit" disabled={(!draft.trim() && !selectedFile) || isSending || isCoolingDown || isBlocked || !hasFriendship} aria-label="Envoyer le message" title={isBlocked ? 'Débloque ce compte pour envoyer un message' : !hasFriendship ? 'Ajoute ce compte à tes amis pour envoyer un message' : 'Limite d’un message par seconde'}>
-            <Send size={16} />
-          </button>
-        </form>
-        {selectedFile && <div className="composer-file-chip">{selectedFile.name} <button type="button" aria-label="Retirer le fichier" onClick={() => setSelectedFile(null)}><X size={12} /></button></div>}
-        {fileError && <p className="dm-error" role="alert">{fileError}</p>}
-        {isBlocked && <p className="dm-error" role="status">Tu as bloqué ce compte. Débloque-le depuis son profil pour reprendre la conversation.</p>}
-        {!isBlocked && !hasFriendship && <p className="dm-error" role="status">Cette personne n’est plus dans tes amis. Envoie-lui une nouvelle demande pour reprendre la conversation.</p>}
-        {error && <p className="dm-error" role="alert">{error}</p>}
+        <div className="dm-compose-wrap">
+          {showEmojiPicker && (
+            <section className="dm-media-picker dm-emoji-picker" role="dialog" aria-label="Sélecteur d’émojis">
+              <div className="dm-media-picker-head">
+                <strong>Émojis</strong>
+                <button type="button" onClick={() => setShowEmojiPicker(false)} aria-label="Fermer le sélecteur d’émojis"><X size={15} /></button>
+              </div>
+              <div className="dm-picker-section">
+                <strong>Émojis classiques</strong>
+                <div className="dm-emoji-grid">
+                  {DIRECT_MESSAGE_EMOJIS.map((emoji) => (
+                    <button key={emoji} type="button" aria-label={`Insérer ${emoji}`} title={emoji} onClick={() => {
+                      insertAtCursor(emoji)
+                      setShowEmojiPicker(false)
+                    }}>{emoji}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="dm-picker-section">
+                <strong>Émojis de serveur · Nitro</strong>
+                {canUseServerEmojis ? (
+                  serverEmojis.length
+                    ? <div className="dm-emoji-grid">
+                      {serverEmojis.map((emoji) => (
+                        <button key={`${emoji.communityId}-${emoji.id}`} type="button" aria-label={`Insérer ${emoji.name} de ${emoji.communityName}`} title={`${emoji.name} · ${emoji.communityName}`} onClick={() => {
+                          insertAtCursor(emoji.value)
+                          setShowEmojiPicker(false)
+                        }}>{emoji.value}</button>
+                      ))}
+                    </div>
+                    : <p className="dm-picker-empty">Aucun émoji n’est configuré dans tes serveurs.</p>
+                ) : <p className="dm-picker-lock">Un abonnement Nitro actif est requis pour accéder aux émojis de serveur.</p>}
+              </div>
+            </section>
+          )}
+          {showGifPicker && (
+            <section className="dm-media-picker dm-gif-picker" role="dialog" aria-label="Sélecteur de GIF">
+              <div className="dm-media-picker-head">
+                <strong>GIF · disponible pour tous</strong>
+                <button type="button" onClick={() => setShowGifPicker(false)} aria-label="Fermer le sélecteur de GIF"><X size={15} /></button>
+              </div>
+              <button type="button" className="dm-gif-upload" onClick={() => gifInputRef.current?.click()}>
+                <Plus size={15} /> Importer un GIF
+              </button>
+              {serverGifs.length ? (
+                <div className="dm-server-gif-grid">
+                  {serverGifs.map((gif) => (
+                    <button key={`${gif.communityId}-${gif.id}`} type="button" title={`${gif.name} · ${gif.communityName}`} aria-label={`Envoyer le GIF ${gif.name} de ${gif.communityName}`} onClick={() => insertServerGif(gif.url)}>
+                      <img src={gif.url} alt={gif.name} loading="lazy" referrerPolicy="no-referrer" />
+                      <span>{gif.communityName} · {gif.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : <p className="dm-picker-empty">Aucun GIF n’est configuré dans tes serveurs. Tu peux en importer un depuis ton appareil.</p>}
+            </section>
+          )}
+          <form className="dm-composer" onSubmit={(event) => { event.preventDefault(); void sendMessage() }}>
+            <button type="button" className="dm-attachment-button" aria-label="Joindre une image ou un fichier" title="Joindre un fichier" onClick={() => fileInputRef.current?.click()}><Plus size={17} /></button>
+            <input
+              ref={fileInputRef}
+              className="composer-file-input"
+              type="file"
+              aria-label="Choisir une image ou un fichier"
+              onChange={(event) => {
+                selectFile(event.target.files?.[0])
+                event.target.value = ''
+              }}
+            />
+            <input
+              ref={gifInputRef}
+              className="composer-file-input"
+              type="file"
+              accept="image/gif,.gif"
+              aria-label="Choisir un fichier GIF"
+              onChange={(event) => {
+                selectFile(event.target.files?.[0], true)
+                event.target.value = ''
+              }}
+            />
+            <button type="button" className="dm-composer-action" aria-label="Insérer un émoji" title="Émojis" aria-expanded={showEmojiPicker} onClick={() => {
+              setShowEmojiPicker((visible) => !visible)
+              setShowGifPicker(false)
+            }}><Smile size={17} /></button>
+            <button type="button" className="dm-composer-action" aria-label="Choisir un GIF" title="GIF" aria-expanded={showGifPicker} onClick={() => {
+              setShowGifPicker((visible) => !visible)
+              setShowEmojiPicker(false)
+            }}><ImageIcon size={17} /></button>
+            <input
+              ref={messageInputRef}
+              value={draft}
+              maxLength={2000}
+              onChange={(event) => {
+                onDraftChange(event.target.value)
+                setComposerError('')
+              }}
+              onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage() } }}
+              placeholder={`Écrire à ${friendName}`}
+              aria-label={`Message à ${friendName}`}
+            />
+            <button type="submit" disabled={(!draft.trim() && !selectedFile) || isSending || isCoolingDown || isBlocked || !hasFriendship} aria-label="Envoyer le message" title={isBlocked ? 'Débloque ce compte pour envoyer un message' : !hasFriendship ? 'Ajoute ce compte à tes amis pour envoyer un message' : 'Limite d’un message par seconde'}>
+              <Send size={16} />
+            </button>
+          </form>
+          {selectedFile && <div className="composer-file-chip">{selectedFile.name} <button type="button" aria-label="Retirer le fichier" onClick={() => setSelectedFile(null)}><X size={12} /></button></div>}
+          {fileError && <p className="dm-error" role="alert">{fileError}</p>}
+          {composerError && <p className="dm-error" role="alert">{composerError}</p>}
+          {isBlocked && <p className="dm-error" role="status">Tu as bloqué ce compte. Débloque-le depuis son profil pour reprendre la conversation.</p>}
+          {!isBlocked && !hasFriendship && <p className="dm-error" role="status">Cette personne n’est plus dans tes amis. Envoie-lui une nouvelle demande pour reprendre la conversation.</p>}
+          {error && <p className="dm-error" role="alert">{error}</p>}
+        </div>
       </div>
       {isProfileOpen && (
         <div className="dm-profile-backdrop" onMouseDown={(event) => {
