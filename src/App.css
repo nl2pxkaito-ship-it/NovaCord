@@ -1083,6 +1083,11 @@ button { border: 0; color: inherit; background: none; }
 .profile-theme-color-tile span { position:absolute;top:5px;left:7px;padding:3px 6px;border-radius:6px;background:rgba(0,0,0,.4);color:white;font-size:8px; }
 .banner-upload-tile { height:80px;color:#c5c7ce; }
 .banner-gif-note { display:block;margin:0 2px 8px;color:#aaaeba;font-size:8px;line-height:1.4; }
+.banner-crop-note { display:block;margin:10px 2px 7px;color:#c3becf;font-size:9px;line-height:1.5; }
+.banner-crop-reset { margin:0 0 7px;padding:5px 0;color:#c4beff;font-size:9px;text-align:left; }
+.banner-crop-reset:hover { color:#e4e0ff;text-decoration:underline; }
+.full-profile-banner.profile-banner-draggable { cursor:grab;touch-action:none;user-select:none; }
+.full-profile-banner.profile-banner-draggable.is-dragging { cursor:grabbing; }
 .remove-banner { margin:0 0 5px;color:#bdc0c9;font-size:9px; }
 .profile-effect-options button { height:80px;color:#c8cad1; }
 .profile-effect-options button.selected { border-color:#9c8cff;background:rgba(128,108,255,.14); }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type Dispatch, type FormEvent, type MouseEvent, type ReactNode, type SetStateAction } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type Dispatch, type FormEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Bell, ChevronDown, ChevronRight, Headphones, Hash, Inbox, Menu, Users,
@@ -5160,6 +5160,20 @@ function SettingsView({
 }) {
   const [profileSaveToast, setProfileSaveToast] = useState('')
   const profileSaveToastTimer = useRef<number | null>(null)
+  const bannerDragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    positionX: number
+    positionY: number
+    currentX: number
+    currentY: number
+    overflowX: number
+    overflowY: number
+  } | null>(null)
+  const [bannerImageInfo, setBannerImageInfo] = useState<{ source: string; width: number; height: number } | null>(null)
+  const [bannerDragPreview, setBannerDragPreview] = useState<{ x: number; y: number } | null>(null)
+  const [isBannerDragging, setIsBannerDragging] = useState(false)
   const [uploadError, setUploadError] = useState('')
   const [profileFrames, setProfileFrames] = useState<FirebaseProfileFrame[]>([])
   const [profileFrameError, setProfileFrameError] = useState('')
@@ -5192,6 +5206,26 @@ function SettingsView({
     console.error('Impossible de synchroniser les cadres du profil.', error)
     setProfileFrameError(error.message)
   }), [])
+
+  useEffect(() => {
+    if (!appearance.bannerImage) return
+    let active = true
+    const image = new Image()
+    image.onload = () => {
+      if (active) setBannerImageInfo({
+        source: appearance.bannerImage,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+      })
+    }
+    image.onerror = () => {
+      if (active) setBannerImageInfo(null)
+    }
+    image.src = appearance.bannerImage
+    return () => {
+      active = false
+    }
+  }, [appearance.bannerImage])
 
   const activateProfileFrame = (image: string) => {
     if (appearance.avatar.length + appearance.bannerImage.length + image.length > 850_000) {
@@ -5335,9 +5369,56 @@ function SettingsView({
     appearance.bannerImage,
     appearance.bannerColor,
     appearance.bannerScale,
-    appearance.bannerPositionX,
-    appearance.bannerPositionY,
+    bannerDragPreview?.x ?? appearance.bannerPositionX,
+    bannerDragPreview?.y ?? appearance.bannerPositionY,
   )
+  const beginBannerDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const imageInfo = bannerImageInfo?.source === appearance.bannerImage ? bannerImageInfo : null
+    if (!imageInfo || event.button !== 0) return
+    const { width, height } = event.currentTarget.getBoundingClientRect()
+    if (width <= 0 || height <= 0) return
+    const backgroundWidth = width * appearance.bannerScale
+    bannerDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      positionX: appearance.bannerPositionX,
+      positionY: appearance.bannerPositionY,
+      currentX: appearance.bannerPositionX,
+      currentY: appearance.bannerPositionY,
+      overflowX: Math.max(0, backgroundWidth - width),
+      overflowY: Math.max(0, backgroundWidth * imageInfo.height / imageInfo.width - height),
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setIsBannerDragging(true)
+  }
+  const moveBanner = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = bannerDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const deltaX = event.clientX - drag.startX
+    const deltaY = event.clientY - drag.startY
+    drag.currentX = drag.overflowX > 0
+      ? Math.min(100, Math.max(0, Math.round((drag.positionX - deltaX / drag.overflowX * 100) * 10) / 10))
+      : drag.positionX
+    drag.currentY = drag.overflowY > 0
+      ? Math.min(100, Math.max(0, Math.round((drag.positionY - deltaY / drag.overflowY * 100) * 10) / 10))
+      : drag.positionY
+    setBannerDragPreview({ x: drag.currentX, y: drag.currentY })
+  }
+  const endBannerDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = bannerDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    bannerDragRef.current = null
+    setBannerDragPreview(null)
+    setIsBannerDragging(false)
+    if (drag.currentX !== drag.positionX || drag.currentY !== drag.positionY) {
+      onAppearanceChange((current) => ({
+        ...current,
+        bannerPositionX: drag.currentX,
+        bannerPositionY: drag.currentY,
+      }))
+    }
+  }
   const saveSearchVisibility = async (hide: boolean) => {
     setHideFromSearchSaving(true)
     setHideFromSearchError('')
@@ -5891,14 +5972,31 @@ function SettingsView({
                   onChange={(event) => onAppearanceChange((current) => ({ ...current, bannerScale: Number(event.target.value) }))} />
               </label>
               <label>Position horizontale <output>{appearance.bannerPositionX}%</output>
-                <input aria-label="Position horizontale de la bannière" type="range" min="0" max="100" value={appearance.bannerPositionX}
+                <input aria-label="Position horizontale de la bannière" type="range" min="0" max="100" step="0.1" value={appearance.bannerPositionX}
                   onChange={(event) => onAppearanceChange((current) => ({ ...current, bannerPositionX: Number(event.target.value) }))} />
               </label>
               <label>Position verticale <output>{appearance.bannerPositionY}%</output>
-                <input aria-label="Position verticale de la bannière" type="range" min="0" max="100" value={appearance.bannerPositionY}
+                <input aria-label="Position verticale de la bannière" type="range" min="0" max="100" step="0.1" value={appearance.bannerPositionY}
                   onChange={(event) => onAppearanceChange((current) => ({ ...current, bannerPositionY: Number(event.target.value) }))} />
               </label>
             </div>
+          )}
+          {appearance.bannerImage && (
+            <>
+              <small className="banner-crop-note">Fais glisser la bannière dans l’aperçu pour la positionner. Ajuste le zoom et la position avec les curseurs.</small>
+              <button
+                type="button"
+                className="banner-crop-reset"
+                onClick={() => onAppearanceChange((current) => ({
+                  ...current,
+                  bannerScale: 1,
+                  bannerPositionX: 50,
+                  bannerPositionY: 50,
+                }))}
+              >
+                Réinitialiser le cadrage
+              </button>
+            </>
           )}
           <small className="banner-gif-note">Les GIF animés jusqu’à 350 Ko sont conservés et partagés avec le profil.</small>
           {appearance.bannerImage && <button type="button" className="remove-banner" onClick={() => removeProfileImage('bannerImage')}>Retirer l’image de bannière</button>}
@@ -6103,7 +6201,16 @@ function SettingsView({
           {profileSaveState === 'error' && profileSaveError && <p className="profile-save-error" role="alert">{profileSaveError}</p>}
         </header>
         <article className="full-profile-preview" id="profile-preview" style={{ ...profileCardStyle(appearance), color: appearance.textColor }}>
-          <div className="full-profile-banner" style={bannerStyle} />
+          <div
+            className={`full-profile-banner${appearance.bannerImage ? ` profile-banner-draggable${isBannerDragging ? ' is-dragging' : ''}` : ''}`}
+            style={bannerStyle}
+            title={appearance.bannerImage ? 'Glisse pour ajuster le cadrage de la bannière' : undefined}
+            onPointerDown={beginBannerDrag}
+            onPointerMove={moveBanner}
+            onPointerUp={endBannerDrag}
+            onPointerCancel={endBannerDrag}
+            onLostPointerCapture={endBannerDrag}
+          />
           <div className="full-profile-content">
             <ProfileAvatar
               image={appearance.avatar}
