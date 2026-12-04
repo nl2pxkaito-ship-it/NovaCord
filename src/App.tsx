@@ -2971,8 +2971,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                             <strong style={nicknameTextStyle(
                               memberProfile?.nameStyle ?? 'normal',
                               memberProfile?.nameColor,
-                              memberProfile?.nameSize,
-                              memberProfile?.nameWeight,
+                              13,
+                              700,
                               memberProfile?.nameEffect,
                               memberProfile?.nameGradientEnd,
                             )}>{author}</strong>
