@@ -5141,6 +5141,15 @@ function FriendsView({
   showStaffButton: boolean
   onOpenStaff: () => void
 }) {
+  const [friendBannerPositions, setFriendBannerPositions] = useState<Record<string, { x: number; y: number }>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('novacord:friend-banner-positions') ?? '{}') as Record<string, { x: number; y: number }>
+      return saved
+    } catch {
+      return {}
+    }
+  })
+  const friendBannerDragRef = useRef<{ friendId: string; startX: number; startY: number; x: number; y: number } | null>(null)
   return (
     <div className="friends-page">
       <header className="friends-topbar">
@@ -5226,9 +5235,49 @@ function FriendsView({
                       friendProfiles[friend.id]?.banner ?? '',
                       friendProfiles[friend.id]?.bannerColor ?? '#34314e',
                       friendProfiles[friend.id]?.bannerScale ?? 1,
-                      friendProfiles[friend.id]?.bannerPositionX ?? 50,
-                      friendProfiles[friend.id]?.bannerPositionY ?? 50,
+                      friendBannerPositions[friend.id]?.x ?? friendProfiles[friend.id]?.bannerPositionX ?? 50,
+                      friendBannerPositions[friend.id]?.y ?? friendProfiles[friend.id]?.bannerPositionY ?? 50,
                     )}
+                    title="Glisser pour déplacer la bannière"
+                    onPointerDown={(event) => {
+                      if (!friendProfiles[friend.id]?.banner) return
+                      const position = friendBannerPositions[friend.id] ?? {
+                        x: friendProfiles[friend.id]?.bannerPositionX ?? 50,
+                        y: friendProfiles[friend.id]?.bannerPositionY ?? 50,
+                      }
+                      friendBannerDragRef.current = {
+                        friendId: friend.id,
+                        startX: event.clientX,
+                        startY: event.clientY,
+                        x: position.x,
+                        y: position.y,
+                      }
+                      event.currentTarget.setPointerCapture(event.pointerId)
+                    }}
+                    onPointerMove={(event) => {
+                      const drag = friendBannerDragRef.current
+                      if (!drag || drag.friendId !== friend.id) return
+                      const deltaX = (event.clientX - drag.startX) / Math.max(180, event.currentTarget.clientWidth) * 100
+                      const deltaY = (event.clientY - drag.startY) / Math.max(62, event.currentTarget.clientHeight) * 100
+                      const next = {
+                        x: Math.max(0, Math.min(100, drag.x - deltaX)),
+                        y: Math.max(0, Math.min(100, drag.y - deltaY)),
+                      }
+                      setFriendBannerPositions((current) => ({ ...current, [friend.id]: next }))
+                    }}
+                    onPointerUp={(event) => {
+                      if (friendBannerDragRef.current?.friendId === friend.id) {
+                        friendBannerDragRef.current = null
+                        event.currentTarget.releasePointerCapture(event.pointerId)
+                        const position = friendBannerPositions[friend.id]
+                        if (position) {
+                          try {
+                            const saved = JSON.parse(localStorage.getItem('novacord:friend-banner-positions') ?? '{}') as Record<string, { x: number; y: number }>
+                            localStorage.setItem('novacord:friend-banner-positions', JSON.stringify({ ...saved, [friend.id]: position }))
+                          } catch {}
+                        }
+                      }
+                    }}
                   />
                   <ProfileAvatar
                     image={friendProfiles[friend.id]?.avatar ?? ''}

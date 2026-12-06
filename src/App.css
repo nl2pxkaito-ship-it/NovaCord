@@ -1513,6 +1513,8 @@ button { border: 0; color: inherit; background: none; }
 .friends-rows { padding:4px 14px; }
 .friend-card-row { position:relative;isolation:isolate;min-height:62px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:11px;padding:6px 8px;overflow:hidden }
 .friend-card-banner { position:absolute;z-index:-2;inset:0;background-position:center;background-size:cover;background-color:#242632 }
+.friend-card-banner { cursor:grab;touch-action:none }
+.friend-card-banner:active { cursor:grabbing }
 .friend-card-banner::after { position:absolute;inset:0;content:"";background:linear-gradient(90deg,rgba(17,18,24,.58),rgba(17,18,24,.34)),linear-gradient(180deg,rgba(17,18,24,.02),rgba(17,18,24,.28)); }
 .friend-card-row > .friend-card-avatar,.friend-card-row > .friend-card-identity,.friend-card-row > button { position:relative;z-index:1 }
 .friend-card-row:last-child { border-bottom:0; }
