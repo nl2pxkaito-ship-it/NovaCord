@@ -8,7 +8,7 @@ import {
   Copy, Trash2, Flag, PhoneCall,
   ZoomIn, BadgeCheck, Check, Image as ImageIcon, Link2, LoaderCircle, Palette, RotateCcw,
   Save, SlidersHorizontal, GripVertical, ChevronUp, Smile, Bot, History, Music,
-  Play, Square, Pause, Activity, Cpu, HardDrive, Gauge, Terminal, Download, FolderOpen,
+  Play, Square, Pause, Activity, Cpu, HardDrive, Gauge, Terminal, Download, FolderOpen, LayoutDashboard,
 } from 'lucide-react'
 import AuthView from './AuthView'
 import EmailVerificationView from './EmailVerificationView'
@@ -5135,19 +5135,243 @@ function FriendsView({
     }
   })
   const friendBannerDragRef = useRef<{ friendId: string; startX: number; startY: number; x: number; y: number } | null>(null)
+  type FriendWidgetId = 'friends' | 'spotify' | 'official' | 'requests' | 'activity'
+  type FriendWidget = { id: FriendWidgetId; size: 'normal' | 'wide' }
+  const [dashboardEditing, setDashboardEditing] = useState(false)
+  const [widgetCatalogOpen, setWidgetCatalogOpen] = useState(false)
+  const [dashboardWidgets, setDashboardWidgets] = useState<FriendWidget[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('novacord:friends-dashboard') ?? 'null') as FriendWidget[] | null
+      if (Array.isArray(saved) && saved.length) return saved
+    } catch {}
+    return [
+      { id: 'friends', size: 'wide' },
+      { id: 'spotify', size: 'normal' },
+      { id: 'activity', size: 'normal' },
+    ]
+  })
+  const [dashboardDragId, setDashboardDragId] = useState<FriendWidgetId | null>(null)
+  const dashboardRef = useRef<HTMLElement | null>(null)
+
+  const toggleDashboardEditing = () => {
+    setDashboardEditing((editing) => !editing)
+    setWidgetCatalogOpen(false)
+    requestAnimationFrame(() => dashboardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }
+
+  const saveDashboardWidgets = (widgets: FriendWidget[]) => {
+    setDashboardWidgets(widgets)
+    localStorage.setItem('novacord:friends-dashboard', JSON.stringify(widgets))
+  }
+  const widgetLabels: Record<FriendWidgetId, string> = {
+    friends: 'Amis',
+    spotify: 'Activité Spotify',
+    official: 'Messages officiels',
+    requests: 'Demandes reçues',
+    activity: 'Activité du cercle',
+  }
+  const availableWidgetIds: FriendWidgetId[] = ['friends', 'spotify', 'official', 'requests', 'activity']
+  const listeningFriends = friends.filter((friend) => spotifyActivities[friend.id])
+  const moveDashboardWidget = (sourceId: FriendWidgetId, targetId: FriendWidgetId) => {
+    if (sourceId === targetId) return
+    const next = [...dashboardWidgets]
+    const sourceIndex = next.findIndex((widget) => widget.id === sourceId)
+    const targetIndex = next.findIndex((widget) => widget.id === targetId)
+    if (sourceIndex < 0 || targetIndex < 0) return
+    const [moved] = next.splice(sourceIndex, 1)
+    next.splice(targetIndex, 0, moved)
+    saveDashboardWidgets(next)
+  }
   return (
     <div className="friends-page">
       <header className="friends-topbar">
         <div><Users size={18} /><strong>Amis</strong></div>
         <div className="friends-topbar-actions">
           {showStaffButton && <button className="staff-open-button" onClick={onOpenStaff}><Shield size={15} /> Panel Staff</button>}
+          <button className={dashboardEditing ? 'friends-dashboard-edit active' : 'friends-topbar-customize'} onClick={toggleDashboardEditing}>
+            {dashboardEditing ? <Check size={15} /> : <SlidersHorizontal size={15} />}
+            {dashboardEditing ? 'Terminer' : 'Personnaliser'}
+          </button>
           <button className="friends-add-button" onClick={onAdd}><Plus size={15} /> Ajouter un ami</button>
         </div>
       </header>
       <div className="friends-main">
-        <div className="friends-title-row"><div><small>VOTRE CERCLE</small><h1>Amis</h1></div>
-          <label className="friends-search"><Search size={15} /><input value={filter} onChange={(event) => onFilterChange(event.target.value)} placeholder="Rechercher un ami" />{filter && <button aria-label="Effacer la recherche" onClick={() => onFilterChange('')}><X size={13} /></button>}</label>
+        <div className="friends-title-row">
+          <div><small>VOTRE CERCLE</small><h1>Amis</h1></div>
+          <div className="friends-title-actions">
+            <button
+              className={dashboardEditing ? 'friends-title-customize active' : 'friends-title-customize'}
+              onClick={toggleDashboardEditing}
+            >
+              {dashboardEditing ? <Check size={15} /> : <SlidersHorizontal size={15} />}
+              {dashboardEditing ? 'Terminer' : 'Personnaliser'}
+            </button>
+            <label className="friends-search"><Search size={15} /><input value={filter} onChange={(event) => onFilterChange(event.target.value)} placeholder="Rechercher un ami" />{filter && <button aria-label="Effacer la recherche" onClick={() => onFilterChange('')}><X size={13} /></button>}</label>
+          </div>
         </div>
+        <section ref={dashboardRef} className={`friends-dashboard ${dashboardEditing ? 'is-editing' : ''}`}>
+          <header className="friends-dashboard-toolbar">
+            <div><LayoutDashboard size={15} /><strong>Mon tableau</strong></div>
+            <div>
+              {dashboardEditing && (
+                <button className="friends-dashboard-add" onClick={() => setWidgetCatalogOpen((open) => !open)}>
+                  <Plus size={14} /> Ajouter un widget
+                </button>
+              )}
+              <button
+                className={dashboardEditing ? 'friends-dashboard-edit active' : 'friends-dashboard-edit'}
+                onClick={() => {
+                  setDashboardEditing((editing) => !editing)
+                  setWidgetCatalogOpen(false)
+                }}
+              >
+                {dashboardEditing ? <Check size={14} /> : <SlidersHorizontal size={14} />}
+                {dashboardEditing ? 'Terminer' : 'Personnaliser'}
+              </button>
+            </div>
+            {widgetCatalogOpen && (
+              <div className="friends-widget-catalog">
+                {availableWidgetIds.map((id) => {
+                  const alreadyAdded = dashboardWidgets.some((widget) => widget.id === id)
+                  return (
+                    <button
+                      key={id}
+                      disabled={alreadyAdded}
+                      onClick={() => {
+                        saveDashboardWidgets([...dashboardWidgets, { id, size: id === 'friends' ? 'wide' : 'normal' }])
+                        setWidgetCatalogOpen(false)
+                      }}
+                    >
+                      <Plus size={13} /><span>{widgetLabels[id]}</span>
+                      {alreadyAdded && <small>Ajouté</small>}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </header>
+          <div className="friends-widget-grid">
+            {dashboardWidgets.map((widget) => (
+              <article
+                key={widget.id}
+                className={`friends-widget friends-widget-${widget.id} friends-widget-${widget.size}`}
+                draggable={dashboardEditing}
+                onDragStart={(event) => {
+                  setDashboardDragId(widget.id)
+                  event.dataTransfer.effectAllowed = 'move'
+                }}
+                onDragOver={(event) => {
+                  if (dashboardEditing) event.preventDefault()
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  if (dashboardDragId) moveDashboardWidget(dashboardDragId, widget.id)
+                  setDashboardDragId(null)
+                }}
+                onDragEnd={() => setDashboardDragId(null)}
+              >
+                {dashboardEditing && (
+                  <div className="friends-widget-controls">
+                    <span title="Déplacer"><GripVertical size={14} /></span>
+                    <button
+                      title={widget.size === 'wide' ? 'Réduire' : 'Élargir'}
+                      onClick={() => saveDashboardWidgets(dashboardWidgets.map((item) =>
+                        item.id === widget.id
+                          ? { ...item, size: item.size === 'wide' ? 'normal' : 'wide' }
+                          : item
+                      ))}
+                    >
+                      {widget.size === 'wide' ? <ChevronRight size={13} /> : <ChevronRight size={13} />}
+                    </button>
+                    <button
+                      title="Retirer"
+                      onClick={() => saveDashboardWidgets(dashboardWidgets.filter((item) => item.id !== widget.id))}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
+                {widget.id === 'friends' && (
+                  <>
+                    <header><h2>Amis connectés</h2><span>{friends.length}</span></header>
+                    <div className="friends-widget-body friends-widget-friend-list">
+                      {friends.slice(0, 6).map((friend) => (
+                        <button key={friend.id} onClick={() => onMessage(friend)} title={`Ouvrir avec ${friend.name}`}>
+                          <ProfileAvatar
+                            image={friendProfiles[friend.id]?.avatar ?? ''}
+                            overlay={friendProfiles[friend.id]?.avatarOverlay ?? ''}
+                            frame={friendProfiles[friend.id]?.avatarFrame ?? 'none'}
+                            effect={friendProfiles[friend.id]?.avatarEffect ?? 'none'}
+                            effectColor={friendProfiles[friend.id]?.effectColor ?? '#8e7bff'}
+                            fallback={friend.name.slice(0, 2).toUpperCase()}
+                            className="friends-widget-avatar"
+                            backgroundColor={friend.color}
+                          />
+                          <span><strong>{friend.name}</strong><small>@{friend.handle}</small></span>
+                        </button>
+                      ))}
+                      {friends.length === 0 && <p>Aucun ami pour le moment.</p>}
+                    </div>
+                  </>
+                )}
+                {widget.id === 'spotify' && (
+                  <>
+                    <header><h2>Spotify</h2><Music size={14} /></header>
+                    <div className="friends-widget-body">
+                      {listeningFriends.length ? listeningFriends.slice(0, 4).map((friend) => (
+                        <button className="friends-widget-spotify-row" key={friend.id} onClick={() => onMessage(friend)}>
+                          {spotifyActivities[friend.id]?.coverUrl
+                            ? <img src={spotifyActivities[friend.id]?.coverUrl ?? ''} alt="" />
+                            : <span className="friends-widget-music-icon"><Music size={13} /></span>}
+                          <span><small>Écoute sur Spotify</small><strong>{spotifyActivities[friend.id]?.title ?? ''}</strong><b>{friend.name} · {spotifyActivities[friend.id]?.artist ?? ''}</b></span>
+                        </button>
+                      )) : (
+                        <div className="friends-widget-empty"><Music size={21} /><p>Aucune activité Spotify pour le moment.</p></div>
+                      )}
+                    </div>
+                  </>
+                )}
+                {widget.id === 'official' && (
+                  <>
+                    <header><h2>Messages officiels</h2><span>NovaCord</span></header>
+                    <div className="friends-widget-body">
+                      {officialContact ? (
+                        <button className="friends-widget-official" onClick={() => onMessage(officialContact)}>
+                          <span><BadgeCheck size={16} /></span>
+                          <div><strong>NovaCord</strong><small>Alertes et informations officielles</small></div>
+                          <ChevronRight size={15} />
+                        </button>
+                      ) : <p>Aucun message officiel.</p>}
+                    </div>
+                  </>
+                )}
+                {widget.id === 'requests' && (
+                  <>
+                    <header><h2>Demandes reçues</h2><span>{incomingRequests.length}</span></header>
+                    <div className="friends-widget-body">
+                      {incomingRequests.length ? incomingRequests.slice(0, 4).map((request) => (
+                        <div className="friends-widget-request" key={request.id}>
+                          <strong>{friendProfiles[request.fromUid]?.name ?? request.fromName}</strong>
+                          <button disabled={pendingActionId === request.id} onClick={() => onAccept(request)}>Accepter</button>
+                        </div>
+                      )) : <div className="friends-widget-empty"><Users size={21} /><p>Aucune demande reçue.</p></div>}
+                    </div>
+                  </>
+                )}
+                {widget.id === 'activity' && (
+                  <>
+                    <header><h2>Activité du cercle</h2><Activity size={14} /></header>
+                    <div className="friends-widget-body friends-widget-stats">
+                      <div><strong>{totalFriends}</strong><small>Amis</small></div>
+                      <div><strong>{listeningFriends.length}</strong><small>Sur Spotify</small></div>
+                      <div><strong>{incomingRequests.length}</strong><small>Demandes</small></div>
+                    </div>
+                  </>
+                )}
+              </article>
+            ))}
+          </div>
+        </section>
         {incomingRequests.length > 0 && (
           <section className="friends-list-card friend-requests-card">
             <header><h2>Demandes reçues</h2><span>{incomingRequests.length}</span></header>
