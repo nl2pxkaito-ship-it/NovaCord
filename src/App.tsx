@@ -2016,9 +2016,21 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const publicProfileId = authUser.publicId ?? ''
   useEffect(() => {
     let active = true
+    try {
+      const cached = localStorage.getItem(`novacord:${firebaseUid}:interface-background`)
+      if (cached) {
+        const parsed = JSON.parse(cached) as FirebaseInterfaceBackground
+        if (typeof parsed.dataUrl === 'string') setInterfaceBackground(parsed)
+      }
+    } catch {}
     void fetchFirebaseInterfaceBackground()
       .then((background) => {
-        if (active) setInterfaceBackground(background)
+        if (!active) return
+        setInterfaceBackground(background)
+        try {
+          if (background) localStorage.setItem(`novacord:${firebaseUid}:interface-background`, JSON.stringify(background))
+          else localStorage.removeItem(`novacord:${firebaseUid}:interface-background`)
+        } catch {}
       })
       .catch((error) => {
         console.warn('Impossible de charger l’arrière-plan personnalisé.', error)
@@ -3954,11 +3966,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     <main
       className={`app text-zoom-${textZoom}${interfaceBackground ? ' interface-customized' : ''}${hasNitroFeature(nitroPlan, 'customCursor') ? ' perqui-custom-cursor' : ''}`}
       style={interfaceBackground ? {
-        '--interface-bg-image': `url("${interfaceBackground.dataUrl}")`,
-        '--interface-bg-size': interfaceBackground.fitMode === 'fill' ? '100% 100%' : interfaceBackground.fitMode,
-        '--interface-bg-brightness': String(interfaceBackground.brightness / 100),
-        '--interface-bg-opacity': String(interfaceBackground.opacity / 100),
-        '--interface-overlay-opacity': String(interfaceBackground.overlayOpacity / 100),
+        backgroundImage: `linear-gradient(rgba(8,9,17,${interfaceBackground.overlayOpacity / 100}),rgba(8,9,17,${interfaceBackground.overlayOpacity / 100})),url("${interfaceBackground.dataUrl}")`,
+        backgroundSize: interfaceBackground.fitMode === 'fill' ? '100% 100%' : interfaceBackground.fitMode,
+        backgroundPosition: 'center',
+        backgroundRepeat: 'no-repeat',
       } as CSSProperties : undefined}
     >
       <nav className="community-rail" aria-label="Communautés">
@@ -4497,11 +4508,19 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onUploadInterfaceBackground={async (file) => {
               await uploadFirebaseInterfaceBackground(file)
               const background = await fetchFirebaseInterfaceBackground()
-              if (background) setInterfaceBackground(background)
+              if (background) {
+                setInterfaceBackground(background)
+                try { localStorage.setItem(`novacord:${firebaseUid}:interface-background`, JSON.stringify(background)) } catch {}
+              }
             }}
             onSaveInterfaceBackgroundPreferences={async (preferences) => {
               await saveFirebaseInterfaceBackgroundPreferences(preferences)
-              setInterfaceBackground((current) => current ? { ...current, ...preferences } : current)
+              setInterfaceBackground((current) => {
+                if (!current) return current
+                const next = { ...current, ...preferences }
+                try { localStorage.setItem(`novacord:${firebaseUid}:interface-background`, JSON.stringify(next)) } catch {}
+                return next
+              })
             }}
             onPreviewInterfaceBackground={(background) => setInterfaceBackground((current) => ({
               ...background,
@@ -4510,6 +4529,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onDeleteInterfaceBackground={async () => {
               await deleteFirebaseInterfaceBackground()
               setInterfaceBackground(null)
+              try { localStorage.removeItem(`novacord:${firebaseUid}:interface-background`) } catch {}
             }}
             onRefreshNitroSubscription={() => void refreshNitroSubscription()}
             profileId={profileId}
