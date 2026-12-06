@@ -5385,6 +5385,18 @@ function DirectMessageView({
         {directCallError && <p className="dm-error" role="alert">{directCallError}</p>}
         <div className="dm-messages" ref={messageListRef} aria-live="polite">
           <div className="dm-welcome">
+            {friendAppearance?.banner || friendAppearance?.bannerColor ? (
+              <div
+                className="dm-welcome-banner"
+                style={profileBannerStyle(
+                  friendAppearance?.banner ?? '',
+                  friendAppearance?.bannerColor ?? '#34314e',
+                  friendAppearance?.bannerScale ?? 1,
+                  friendAppearance?.bannerPositionX ?? 50,
+                  friendAppearance?.bannerPositionY ?? 50,
+                )}
+              />
+            ) : null}
             <button
               type="button"
               className="dm-friend-avatar-trigger dm-welcome-avatar"

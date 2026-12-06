@@ -1543,6 +1543,10 @@ button { border: 0; color: inherit; background: none; }
 .dm-official-message-card footer span { width:27px;height:27px;border-radius:8px;background:linear-gradient(135deg,#806cff,#bd69a7);display:grid;place-items:center;color:white;font-size:7px;font-weight:900 }
 .dm-official-message-card footer b { color:#cfd0da;font-weight:700 }
 .dm-welcome { padding:16px 4px 20px;margin-bottom:12px;border-bottom:1px solid var(--line); }
+.dm-welcome { position:relative;overflow:hidden;border:1px solid rgba(255,255,255,.07);border-radius:12px;padding:0 14px 16px;margin:4px 0 12px;background:#1b1c25 }
+.dm-welcome-banner { height:92px;margin:0 -14px 12px;background-position:center;background-size:cover }
+.dm-welcome-banner::after { display:block;height:100%;content:"";background:linear-gradient(180deg,transparent 45%,rgba(17,18,24,.32)) }
+.dm-welcome .dm-welcome-avatar { margin-top:-34px;border:4px solid #1b1c25 }
 .dm-welcome h1 { margin:12px 0 4px;font-size:16px; }
 .dm-welcome > small { color:var(--muted);font-size:10px; }
 .dm-welcome p { margin:0;color:var(--muted);font-size:11px; }
