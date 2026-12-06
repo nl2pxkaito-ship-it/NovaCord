@@ -5282,6 +5282,16 @@ function FriendsView({
                     <div className="friends-widget-body friends-widget-friend-list">
                       {friends.slice(0, 6).map((friend) => (
                         <button key={friend.id} onClick={() => onMessage(friend)} title={`Ouvrir avec ${friend.name}`}>
+                          <span
+                            className="friends-widget-friend-banner"
+                            style={profileBannerStyle(
+                              friendProfiles[friend.id]?.banner ?? '',
+                              friendProfiles[friend.id]?.bannerColor ?? '#34314e',
+                              friendProfiles[friend.id]?.bannerScale ?? 1,
+                              friendProfiles[friend.id]?.bannerPositionX ?? 50,
+                              friendProfiles[friend.id]?.bannerPositionY ?? 50,
+                            )}
+                          />
                           <ProfileAvatar
                             image={friendProfiles[friend.id]?.avatar ?? ''}
                             overlay={friendProfiles[friend.id]?.avatarOverlay ?? ''}

@@ -1523,8 +1523,12 @@ button { border: 0; color: inherit; background: none; }
 .friends-widget > header > span { min-width:20px;height:19px;padding:0 5px;border-radius:10px;background:#30313b;color:#aaaebe;display:grid;place-items:center;font-size:8px }
 .friends-widget-body { min-height:105px;padding:8px }
 .friends-widget-friend-list { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px }
-.friends-widget-friend-list > button { min-width:0;height:44px;padding:5px 7px;border-radius:8px;display:flex;align-items:center;gap:7px;text-align:left }
-.friends-widget-friend-list > button:hover { background:rgba(128,108,255,.1) }
+.friends-widget-friend-list > button { position:relative;isolation:isolate;min-width:0;height:72px;padding:8px;border-radius:9px;overflow:hidden;display:flex;align-items:center;gap:8px;text-align:left }
+.friends-widget-friend-list > button:hover { border-color:rgba(128,108,255,.36);filter:brightness(1.08) }
+.friends-widget-friend-banner { position:absolute;z-index:-2;inset:0;background-position:center;background-size:cover;background-color:#34314e }
+.friends-widget-friend-banner::after { position:absolute;inset:0;content:"";background:linear-gradient(90deg,rgba(17,18,24,.68),rgba(17,18,24,.28)),linear-gradient(180deg,rgba(17,18,24,.04),rgba(17,18,24,.42)) }
+.friends-widget-friend-list > button > .friends-widget-avatar,
+.friends-widget-friend-list > button > span:last-child { position:relative;z-index:1 }
 .friends-widget-avatar { width:31px;height:31px;flex:0 0 31px }
 .friends-widget-friend-list > button > span { min-width:0;display:grid;gap:2px }
 .friends-widget-friend-list strong,.friends-widget-friend-list small { overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
