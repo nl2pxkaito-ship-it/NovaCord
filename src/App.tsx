@@ -33,6 +33,8 @@ import {
   searchFirebaseCommunities,
   downloadFirebaseMessageAttachment,
   joinFirebaseCommunity,
+  forceJoinFirebaseCommunity,
+  fetchFirebaseStaffCommunityMembers,
   fetchFirebaseStaffAccountDetails,
   kickFirebaseCommunityMember,
   observeFirebaseAuth,
@@ -5713,6 +5715,11 @@ function StaffPanel({
   const [serverActionReason, setServerActionReason] = useState('')
   const [serverSearchLoading, setServerSearchLoading] = useState(false)
   const [joiningServerId, setJoiningServerId] = useState('')
+  const [serverMembers, setServerMembers] = useState<Record<string, Awaited<ReturnType<typeof fetchFirebaseStaffCommunityMembers>>>>({})
+  const [serverMembersLoadingId, setServerMembersLoadingId] = useState('')
+  const [selectedStaffMemberProfile, setSelectedStaffMemberProfile] = useState<FirebasePublicProfile | null>(null)
+  const [staffProfileUid, setStaffProfileUid] = useState('')
+  const [staffProfileBadges, setStaffProfileBadges] = useState<BadgeId[]>([])
   const [customInviteStatuses, setCustomInviteStatuses] = useState<Record<string, boolean>>({})
   const [announcementKind, setAnnouncementKind] = useState<'announcement' | 'update'>('announcement')
   const [announcementTitle, setAnnouncementTitle] = useState('')
@@ -5776,6 +5783,24 @@ function StaffPanel({
     })
     return () => { active = false }
   }, [selectedMemberUid])
+
+  useEffect(() => {
+    if (!staffProfileUid) return
+    let active = true
+    const unsubscribe = subscribeFirebasePublicProfile(staffProfileUid, (profile) => {
+      if (active) setSelectedStaffMemberProfile(profile)
+    }, (error) => {
+      if (active) setServerActionNotice(error.message)
+    })
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [staffProfileUid])
+
+  useEffect(() => subscribeFirebaseBadgeAssignments((assignments) => {
+    setStaffProfileBadges(staffProfileUid ? (assignments[staffProfileUid] ?? []) : [])
+  }, (error) => setServerActionNotice(error.message)), [staffProfileUid])
 
   const submitFirebaseAction = async (action: 'warning' | 'suspend' | 'expire-warning', infractionId?: string) => {
     if (!selectedMember) {
@@ -6090,15 +6115,62 @@ function StaffPanel({
                         }}>{customInviteStatuses[community.id] ? 'Désactiver' : 'Activer'}</button>
                       </div>
                     )}
+                    {serverMembers[community.id] && (
+                      <div className="staff-server-member-list">
+                        {serverMembers[community.id].map((member) => (
+                          <button
+                            type="button"
+                            key={member.uid}
+                            onClick={() => {
+                              setSelectedMemberId(member.uid)
+                              setSelectedStaffMemberProfile(null)
+                              setStaffProfileUid(member.uid)
+                            }}
+                          >
+                            <span>{member.displayName.slice(0, 2).toUpperCase()}</span>
+                            <b>{member.displayName}</b>
+                            <small>@{member.username}</small>
+                            <strong>Voir le profil</strong>
+                          </button>
+                        ))}
+                        {serverMembers[community.id].length === 0 && <p>Aucun membre trouvé.</p>}
+                      </div>
+                    )}
                     <div className="staff-action-buttons">
+                      <button
+                        disabled={serverMembersLoadingId === community.id}
+                        onClick={async () => {
+                          if (serverMembers[community.id]) {
+                            setServerMembers((current) => {
+                              const next = { ...current }
+                              delete next[community.id]
+                              return next
+                            })
+                            return
+                          }
+                          setServerMembersLoadingId(community.id)
+                          try {
+                            const members = await fetchFirebaseStaffCommunityMembers(community.id)
+                            setServerMembers((current) => ({
+                              ...current,
+                              [community.id]: members,
+                            }))
+                          } catch (error) {
+                            setServerActionNotice(error instanceof Error ? error.message : 'Impossible de charger les membres.')
+                          } finally {
+                            setServerMembersLoadingId('')
+                          }
+                        }}
+                      >
+                        {serverMembersLoadingId === community.id ? 'Chargement…' : serverMembers[community.id] ? 'Masquer les membres' : 'Voir les membres'}
+                      </button>
                       <button
                         disabled={joiningServerId === community.id}
                         onClick={async () => {
                           setJoiningServerId(community.id)
                           setServerActionNotice('')
                           try {
-                            const invite = await createFirebaseCommunityInvite(community.id)
-                            const joinedCommunity = await joinFirebaseCommunity(invite.code, {
+                            const joinedCommunity = await forceJoinFirebaseCommunity(community.id, {
                               displayName: currentUserName,
                               username: currentUserHandle,
                             })
@@ -6220,6 +6292,7 @@ function StaffPanel({
                       setFirebaseReason('')
                       setFirebaseNotice('')
                       setStaffCopiedId('')
+                      setStaffProfileUid(member.id)
                     }}>
                       <span className="staff-member-avatar" style={{ backgroundColor: member.color }}>{member.name.slice(0, 2).toUpperCase()}</span>
                       <span><strong>{member.name}</strong><small>@{member.handle}</small></span>
@@ -6285,6 +6358,45 @@ function StaffPanel({
               {firebaseNotice && <p className="staff-notice" role="alert">{firebaseNotice}</p>}
             </section>
           </div>
+          )}
+          {staffProfileUid && selectedStaffMemberProfile && (
+            <div className="staff-profile-modal-backdrop" onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setStaffProfileUid('')
+            }}>
+              <article className="staff-profile-modal" role="dialog" aria-modal="true" aria-label={`Profil complet de ${selectedStaffMemberProfile.name}`}>
+                <button type="button" className="staff-profile-modal-close" onClick={() => setStaffProfileUid('')}><X size={16} /></button>
+                <div className="staff-profile-modal-banner" style={profileBannerStyle(selectedStaffMemberProfile.banner, selectedStaffMemberProfile.bannerColor, selectedStaffMemberProfile.bannerScale, selectedStaffMemberProfile.bannerPositionX, selectedStaffMemberProfile.bannerPositionY)} />
+                <div className="staff-profile-modal-content">
+                  <ProfileAvatar
+                    image={selectedStaffMemberProfile.avatar}
+                    overlay={selectedStaffMemberProfile.avatarOverlay}
+                    frame={selectedStaffMemberProfile.avatarFrame}
+                    effect={selectedStaffMemberProfile.avatarEffect}
+                    effectColor={selectedStaffMemberProfile.effectColor}
+                    avatarScale={selectedStaffMemberProfile.avatarScale}
+                    avatarPositionX={selectedStaffMemberProfile.avatarPositionX}
+                    avatarPositionY={selectedStaffMemberProfile.avatarPositionY}
+                    fallback={selectedStaffMemberProfile.name.slice(0, 2).toUpperCase()}
+                    className="staff-profile-modal-avatar"
+                    backgroundColor="#6259a9"
+                  />
+                  <h2>{selectedStaffMemberProfile.name}</h2>
+                  <span>@{selectedStaffMemberProfile.handle}</span>
+                  <p>{selectedStaffMemberProfile.about || 'Cet utilisateur n’a pas encore ajouté de biographie.'}</p>
+                  <div className="staff-copyable-id">
+                    <span><small>Identifiant public</small><code>{selectedStaffMemberProfile.publicId || 'Indisponible'}</code></span>
+                    <button type="button" disabled={!selectedStaffMemberProfile.publicId} onClick={() => void navigator.clipboard.writeText(selectedStaffMemberProfile.publicId || '')}><Copy size={13} /> Copier</button>
+                  </div>
+                  <div className="staff-profile-modal-badges">
+                    {staffProfileBadges.filter((badgeId) => badgeId !== 'nitro').map((badgeId) => {
+                      const badge = badgeCatalog.find((item) => item.id === badgeId)
+                      return badge ? <ProfileBadgeIcon key={badgeId} badge={badge} /> : null
+                    })}
+                    {staffProfileBadges.filter((badgeId) => badgeId !== 'nitro').length === 0 && <small>Aucun badge attribué</small>}
+                  </div>
+                </div>
+              </article>
+            </div>
           )}
         </div>
       </section>

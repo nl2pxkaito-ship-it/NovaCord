@@ -4430,6 +4430,42 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     return response({ allowed })
   }
   if (action === 'list') return listCommunities(env, user)
+  if (action === 'staff-force-join-community') {
+    await requireStaff(env, user)
+    const communityId = typeof data.communityId === 'string' ? data.communityId.trim() : ''
+    if (!communityId) throw new HttpError(400, 'Identifiant de serveur invalide.')
+    const communityRow = await getCommunity(env, communityId)
+    const existing = await env.DB.prepare(
+      'SELECT firebase_uid FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(communityId, user.uid).first<{ firebase_uid: string }>()
+    if (!existing) {
+      const displayName = typeof data.displayName === 'string' ? data.displayName.trim().slice(0, 80) : 'Staff NovaCord'
+      const username = typeof data.username === 'string' ? data.username.trim().slice(0, 80) : user.uid.slice(0, 24)
+      await env.DB.prepare(
+        'INSERT INTO community_members (community_id, firebase_uid, display_name, username, role_ids_json, joined_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).bind(communityId, user.uid, displayName, username, '["support-staff"]', new Date().toISOString()).run()
+      await logCommunityAction(env, communityId, user.uid, 'staff-forced-join', 'Staff NovaCord rejoint le serveur directement.', user.uid)
+    }
+    return response({ community: publicCommunity(parseCommunityJson(communityRow.community_json), communityRow.owner_uid) })
+  }
+  if (action === 'staff-list-community-members') {
+    await requireStaff(env, user)
+    const communityId = typeof data.communityId === 'string' ? data.communityId.trim() : ''
+    if (!communityId) throw new HttpError(400, 'Identifiant de serveur invalide.')
+    await getCommunity(env, communityId)
+    const rows = await env.DB.prepare(
+      'SELECT firebase_uid, display_name, username, role_ids_json, joined_at FROM community_members WHERE community_id = ? ORDER BY joined_at ASC',
+    ).bind(communityId).all<{ firebase_uid: string; display_name: string; username: string; role_ids_json: string; joined_at: string }>()
+    return response({
+      members: rows.results.map((row) => ({
+        uid: row.firebase_uid,
+        displayName: row.display_name,
+        username: row.username,
+        roleIds: parseRoleIds(row.role_ids_json),
+        joinedAt: row.joined_at,
+      })),
+    })
+  }
   if (action === 'search-all') return searchAllCommunities(env, user, data)
   if (action === 'official-invite') return officialCommunityInvite(env, user)
   if (action === 'send-invite-message') return sendInvitationSystemMessage(env, user, data)

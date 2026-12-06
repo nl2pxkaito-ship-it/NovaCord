@@ -251,6 +251,26 @@ export async function joinFirebaseCommunity(
   return parseCommunityResult(await requestCommunityAction('join', { code, ...profile }))
 }
 
+export async function forceJoinFirebaseCommunity(
+  communityId: string,
+  profile: { displayName: string; username: string },
+): Promise<Community> {
+  return parseCommunityResult(await requestCommunityAction('staff-force-join-community', { communityId, ...profile }))
+}
+
+export type FirebaseStaffCommunityMember = {
+  uid: string
+  displayName: string
+  username: string
+  roleIds: string[]
+  joinedAt: string
+}
+
+export async function fetchFirebaseStaffCommunityMembers(communityId: string): Promise<FirebaseStaffCommunityMember[]> {
+  const result = await requestCommunityAction('staff-list-community-members', { communityId })
+  return Array.isArray(result.members) ? result.members as FirebaseStaffCommunityMember[] : []
+}
+
 export async function assignFirebaseBadge(targetPublicId: string, badgeId: string): Promise<void> {
   const result = await requestFirebaseBackend('/api/backend/assign-badge', { targetPublicId, badgeId })
   if (!isRecord(result) || result.assigned !== true) {
