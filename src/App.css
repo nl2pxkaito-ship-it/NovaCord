@@ -2244,6 +2244,70 @@ button { border: 0; color: inherit; background: none; }
 }
 
 @media (max-width:560px) {
+  .profile-popover {
+    left:8px;
+    right:8px;
+    bottom:68px;
+    width:auto;
+    max-width:none;
+    max-height:calc(100dvh - 92px);
+    border-radius:18px 18px 12px 12px;
+    overflow-x:hidden;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
+  }
+  .profile-popover-banner {
+    height:164px;
+  }
+  .profile-popover-close {
+    top:10px;
+    right:10px;
+    width:36px;
+    height:36px;
+    border:1px solid rgba(255,255,255,.12);
+    border-radius:10px;
+  }
+  .profile-popover-content {
+    min-height:0;
+    padding:0 16px 14px;
+  }
+  .profile-popover-avatar {
+    width:88px;
+    height:88px;
+    margin-top:-54px;
+  }
+  .profile-popover-avatar > .presence-dot {
+    width:17px;
+    height:17px;
+  }
+  .profile-popover-content h2 {
+    margin-top:8px;
+    font-size:21px;
+  }
+  .profile-status-bubble {
+    max-width:100%;
+    min-height:32px;
+    display:flex;
+    align-items:center;
+  }
+  .profile-public-id {
+    min-height:34px;
+  }
+  .profile-action {
+    min-height:44px;
+  }
+  .profile-action.edit-profile {
+    min-height:48px;
+    margin-top:8px;
+  }
+  .presence-options {
+    left:8px!important;
+    right:8px;
+    top:auto!important;
+    width:auto;
+    bottom:68px;
+  }
   .auth-screen { min-height:100dvh;padding:12px;align-items:flex-end }
   .auth-card { width:100%;padding:22px 18px 18px;border-radius:18px 18px 12px 12px }
   .auth-brand { width:42px;height:42px;margin-bottom:14px;border-radius:13px }
