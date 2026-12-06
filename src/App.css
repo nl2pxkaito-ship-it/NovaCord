@@ -1,4 +1,5 @@
 .app {
+  position:relative;
   --bg: #111218;
   --panel: #171820;
   --panel-2: #1c1d27;
@@ -15,6 +16,9 @@
   color: var(--text);
 }
 .workspace-error-fallback { grid-template-columns:1fr;place-items:center;padding:24px;background:radial-gradient(circle at center,rgba(128,108,255,.12),transparent 42%),#111218; }
+.interface-custom-background { position:absolute;z-index:0;inset:0;background-position:center;background-repeat:no-repeat;pointer-events:none;transition:opacity .2s ease,filter .2s ease }
+.interface-custom-overlay { position:absolute;z-index:1;inset:0;background:#080911;pointer-events:none }
+.app > :not(.interface-custom-background):not(.interface-custom-overlay) { position:relative;z-index:2 }
 .workspace-error-fallback section { width:min(420px,100%);padding:22px;border:1px solid rgba(255,255,255,.10);border-radius:12px;background:#1b1c25;text-align:center; }
 .workspace-error-fallback strong { display:block;font-size:16px; }
 .workspace-error-fallback p { margin:8px 0 14px;color:#aeb2bf;font-size:11px; }
@@ -1036,6 +1040,42 @@ button { border: 0; color: inherit; background: none; }
 .text-zoom-setting input[type="range"] { width:100%;accent-color:#806cff; }
 .text-zoom-range-labels { display:flex;justify-content:space-between;color:var(--muted);font-size:10px; }
 .text-zoom-sample { margin:2px 0 0;padding:12px;border-radius:7px;background:var(--panel);font-size:14px; }
+.interface-background-setting { margin-top:18px;padding:16px;border:1px solid #292b35;border-radius:12px;background:#1b1c25;display:grid;gap:12px }
+.interface-background-setting .text-zoom-heading { align-items:center }
+.nitro-feature-status { height:28px;padding:0 8px;border:1px solid #4a4144;border-radius:999px;background:#251d23;color:#ffb5b9;display:flex;align-items:center;font-size:8px;font-weight:850 }
+.nitro-feature-status.active { border-color:#4f467e;background:#29243e;color:#cbc3ff }
+.interface-background-preview { position:relative;height:180px;border:1px solid #30323d;border-radius:10px;overflow:hidden;background:linear-gradient(135deg,#24202f,#171820);background-position:center;background-repeat:no-repeat }
+.interface-background-preview-overlay { position:absolute;inset:0;background:#080911;pointer-events:none }
+.interface-background-preview-ui { position:absolute;left:14px;right:14px;bottom:12px;min-height:54px;padding:8px;border:1px solid rgba(255,255,255,.09);border-radius:8px;background:rgba(17,18,24,.78);display:grid;grid-template-columns:repeat(3,22px) 1fr;align-items:center;gap:6px;z-index:1 }
+.interface-background-preview-ui i { width:22px;height:22px;border-radius:6px;background:#806cff }
+.interface-background-preview-ui i:nth-child(2) { background:#42a987 }
+.interface-background-preview-ui i:nth-child(3) { background:#d78a4b }
+.interface-background-preview-ui span { display:grid;gap:3px }
+.interface-background-preview-ui b { font-size:9px }
+.interface-background-preview-ui small { color:#aeb1bd;font-size:8px }
+.interface-background-controls { display:grid;grid-template-columns:minmax(260px,1fr) minmax(150px,.45fr);gap:10px }
+.interface-background-upload { min-height:58px;padding:9px;border:1px solid #30323d;border-radius:9px;background:#111217;display:flex;align-items:center;gap:8px;color:#dfe0e7;cursor:pointer }
+.interface-background-upload span { display:grid;gap:3px }
+.interface-background-upload b { font-size:10px }
+.interface-background-upload small { color:#969aa8;font-size:8px }
+.interface-background-upload input { display:none }
+.interface-background-controls > label:not(.interface-background-upload) { min-height:58px;padding:9px;border:1px solid #30323d;border-radius:9px;background:#111217;display:grid;align-content:center;gap:6px;color:#aeb1bd;font-size:9px }
+.interface-background-controls select { height:34px;border:1px solid #30323d;border-radius:6px;background:#1b1c25;color:#e7e8ef;padding:0 8px }
+.interface-background-ranges { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px }
+.interface-background-ranges label { min-height:62px;padding:9px;border:1px solid #30323d;border-radius:9px;background:#111217;display:grid;gap:6px;color:#aeb1bd;font-size:9px }
+.interface-background-ranges output { float:right;color:#d9d2ff }
+.interface-background-ranges input { width:100%;accent-color:#806cff }
+.interface-background-actions { display:flex;justify-content:flex-end;gap:8px }
+.interface-background-actions button { min-height:34px;padding:0 10px;border:1px solid #494178;border-radius:7px;background:#2b2742;color:#ddd8ff;font-size:9px;font-weight:800 }
+.interface-background-actions button:last-child { border-color:#30323d;background:#20212a;color:#bfc2cc }
+.interface-background-actions button:disabled { opacity:.45 }
+.interface-nitro-modal-backdrop { position:fixed;z-index:200;inset:0;padding:18px;background:rgba(5,6,10,.72);display:grid;place-items:center }
+.interface-nitro-modal { position:relative;width:min(390px,100%);padding:22px;border:1px solid rgba(128,108,255,.24);border-radius:14px;background:#1b1c25;text-align:center;box-shadow:0 24px 70px rgba(0,0,0,.5) }
+.interface-nitro-modal > button:first-child { position:absolute;top:10px;right:10px;width:30px;height:30px;border-radius:7px;color:#aaaebe }
+.interface-nitro-modal-icon { width:54px;height:54px;margin:0 auto 10px;border-radius:14px;background:linear-gradient(135deg,#806cff,#bd69a7);display:grid;place-items:center;color:white }
+.interface-nitro-modal h2 { margin:0 0 8px;font-size:17px }
+.interface-nitro-modal p { margin:0 0 16px;color:#aaaebe;font-size:10px;line-height:1.55 }
+.interface-nitro-modal > button:last-child { min-height:36px;padding:0 12px;border-radius:7px;background:#806cff;color:white;font-size:10px;font-weight:800 }
 .account-settings-row { min-height:58px;padding:9px 10px;margin:4px 0;border:1px solid #292b35;border-radius:9px;background:#1b1c25;display:grid;grid-template-columns:minmax(130px,1fr) minmax(130px,auto) 100px;align-items:center;gap:12px;font-size:10px;box-shadow:0 6px 18px rgba(0,0,0,.06); }
 .account-settings-row strong { font-weight:650; }
 .account-settings-row > span { color:#d5d6dc;text-align:right; }

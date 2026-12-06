@@ -3090,7 +3090,114 @@ async function handleProfileBannerBackend(request: Request, env: Env): Promise<R
   return response({ url: publicUrl })
 }
 
-async function handleAttachmentBackend(request: Request, env: Env): Promise<Response> {
+async function handleInterfaceBackgroundBackend(request: Request, env: Env): Promise<Response> {
+  const user = await authenticate(request, env)
+  const pathname = new URL(request.url).pathname
+  const nitroPlan = await getUserNitroPlan(env, user)
+  if (!nitroPlan) throw new HttpError(403, 'NovaCord Nitro est nécessaire pour personnaliser l’arrière-plan.')
+
+  if (pathname === '/api/backend/interface-background/delete') {
+    const row = await env.DB.prepare(
+      'SELECT object_key FROM user_interface_preferences WHERE firebase_uid = ?',
+    ).bind(user.uid).first<{ object_key: string | null }>()
+    if (row?.object_key) await env.ATTACHMENTS.delete(row.object_key)
+    await env.DB.prepare(
+      'DELETE FROM user_interface_preferences WHERE firebase_uid = ?',
+    ).bind(user.uid).run()
+    return response({ deleted: true })
+  }
+
+  if (pathname === '/api/backend/interface-background/preferences') {
+    const data = await readJson(request)
+    const fitMode = data.fitMode === 'contain' || data.fitMode === 'fill' ? data.fitMode : 'cover'
+    const brightness = typeof data.brightness === 'number' ? Math.max(20, Math.min(160, Math.round(data.brightness))) : 100
+    const opacity = typeof data.opacity === 'number' ? Math.max(10, Math.min(100, Math.round(data.opacity))) : 100
+    const overlayOpacity = typeof data.overlayOpacity === 'number' ? Math.max(0, Math.min(90, Math.round(data.overlayOpacity))) : 45
+    const existing = await env.DB.prepare(
+      'SELECT object_key FROM user_interface_preferences WHERE firebase_uid = ?',
+    ).bind(user.uid).first<{ object_key: string | null }>()
+    await env.DB.prepare(
+      `INSERT INTO user_interface_preferences
+        (firebase_uid, object_key, fit_mode, brightness, opacity, overlay_opacity, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(firebase_uid) DO UPDATE SET
+        fit_mode = excluded.fit_mode,
+        brightness = excluded.brightness,
+        opacity = excluded.opacity,
+        overlay_opacity = excluded.overlay_opacity,
+        updated_at = excluded.updated_at`,
+    ).bind(
+      user.uid,
+      existing?.object_key ?? null,
+      fitMode,
+      brightness,
+      opacity,
+      overlayOpacity,
+      new Date().toISOString(),
+    ).run()
+    return response({ saved: true })
+  }
+
+  if (pathname === '/api/backend/interface-background/get') {
+    const row = await env.DB.prepare(
+      `SELECT object_key, fit_mode, brightness, opacity, overlay_opacity
+       FROM user_interface_preferences WHERE firebase_uid = ?`,
+    ).bind(user.uid).first<{ object_key: string | null; fit_mode: 'cover' | 'contain' | 'fill'; brightness: number; opacity: number; overlay_opacity: number }>()
+    if (!row?.object_key) return response({ background: null })
+    const object = await env.ATTACHMENTS.get(row.object_key)
+    if (!object) return response({ background: null })
+    const contentType = object.httpMetadata?.contentType || 'image/png'
+    const buffer = await object.arrayBuffer()
+    const bytes = new Uint8Array(buffer)
+    let binary = ''
+    const chunkSize = 0x8000
+    for (let index = 0; index < bytes.length; index += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize))
+    }
+    const dataUrl = `data:${contentType};base64,${btoa(binary)}`
+    return response({
+      background: {
+        dataUrl,
+        fitMode: row.fit_mode,
+        brightness: row.brightness,
+        opacity: row.opacity,
+        overlayOpacity: row.overlay_opacity,
+      },
+    })
+  }
+
+  if (pathname === '/api/backend/interface-background/upload') {
+    let form: FormData
+    try {
+      form = await request.formData()
+    } catch {
+      throw new HttpError(400, 'Le formulaire d’arrière-plan est invalide.')
+    }
+    const file = form.get('file')
+    if (!(file instanceof File)) throw new HttpError(400, 'Sélectionne une image.')
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+      throw new HttpError(415, 'Formats acceptés : PNG, JPG, WEBP ou GIF.')
+    }
+    if (file.size < 1 || file.size > 10 * 1024 * 1024) {
+      throw new HttpError(413, 'L’arrière-plan doit faire au maximum 10 Mo.')
+    }
+    const objectKey = `interface-backgrounds/${user.uid}/${crypto.randomUUID()}`
+    await env.ATTACHMENTS.put(objectKey, file.stream(), { httpMetadata: { contentType: file.type } })
+    await env.DB.prepare(
+      `INSERT INTO user_interface_preferences
+        (firebase_uid, object_key, fit_mode, brightness, opacity, overlay_opacity, updated_at)
+       VALUES (?, ?, 'cover', 100, 100, 45, ?)
+       ON CONFLICT(firebase_uid) DO UPDATE SET
+        object_key = excluded.object_key,
+        updated_at = excluded.updated_at`,
+    ).bind(user.uid, objectKey, new Date().toISOString()).run()
+    return response({ uploaded: true })
+  }
+
+  throw new HttpError(404, 'Action d’arrière-plan introuvable.')
+}
+
+async function handleAttachmentBackend(request: Request, env: Env) {
   try {
     if (request.method === 'POST') return await uploadAttachment(request, env)
     if (request.method === 'GET') return await downloadAttachment(request, env)
@@ -6634,6 +6741,14 @@ export async function handleFirebaseBackend(
   const pathname = new URL(request.url).pathname
   if (/^\/api\/oauth\/(spotify|github|youtube|twitch)\/callback$/.test(pathname)) {
     return handleExternalOAuthCallback(request, env)
+  }
+  if (
+    pathname === '/api/backend/interface-background/upload'
+    || pathname === '/api/backend/interface-background/get'
+    || pathname === '/api/backend/interface-background/preferences'
+    || pathname === '/api/backend/interface-background/delete'
+  ) {
+    return handleInterfaceBackgroundBackend(request, env)
   }
   if (pathname === '/api/backend/attachment') return handleAttachmentBackend(request, env)
   if (pathname === '/api/backend/native-bot-package') return handleNativeBotPackageBackend(request, env)

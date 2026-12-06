@@ -84,6 +84,11 @@ import {
   deleteFirebaseNativeBotHostSchedule,
   createFirebaseNativeBotHostBackup,
   fetchFirebaseNativeBotHostBackups,
+  uploadFirebaseInterfaceBackground,
+  fetchFirebaseInterfaceBackground,
+  saveFirebaseInterfaceBackgroundPreferences,
+  deleteFirebaseInterfaceBackground,
+  type FirebaseInterfaceBackground,
   type NativeBot,
   type NativeBotModule,
   type NativeBotCommand,
@@ -2005,9 +2010,21 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [nitroSubscriptionLoading, setNitroSubscriptionLoading] = useState(true)
   const [nitroBillingAction, setNitroBillingAction] = useState<NitroPlan | 'portal' | null>(null)
   const [nitroBillingError, setNitroBillingError] = useState('')
+  const [interfaceBackground, setInterfaceBackground] = useState<FirebaseInterfaceBackground | null>(null)
   const profileId = authUser.id
   const firebaseUid = authUser.authUid ?? authUser.id
   const publicProfileId = authUser.publicId ?? ''
+  useEffect(() => {
+    let active = true
+    void fetchFirebaseInterfaceBackground()
+      .then((background) => {
+        if (active) setInterfaceBackground(background)
+      })
+      .catch((error) => {
+        console.warn('Impossible de charger l’arrière-plan personnalisé.', error)
+      })
+    return () => { active = false }
+  }, [firebaseUid])
   useEffect(() => {
     const unread = Object.values(dmUnreadCounts).reduce((total, count) => total + count, 0)
     const preferences = readDmNotificationPreferences(firebaseUid)
@@ -3935,6 +3952,25 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   return (
     <main className={`app text-zoom-${textZoom}${hasNitroFeature(nitroPlan, 'customCursor') ? ' perqui-custom-cursor' : ''}`}>
+      {interfaceBackground && (
+        <>
+          <div
+            className="interface-custom-background"
+            aria-hidden="true"
+            style={{
+              backgroundImage: `url("${interfaceBackground.dataUrl}")`,
+              backgroundSize: interfaceBackground.fitMode,
+              filter: `brightness(${interfaceBackground.brightness / 100})`,
+              opacity: interfaceBackground.opacity / 100,
+            }}
+          />
+          <div
+            className="interface-custom-overlay"
+            aria-hidden="true"
+            style={{ opacity: interfaceBackground.overlayOpacity / 100 }}
+          />
+        </>
+      )}
       <nav className="community-rail" aria-label="Communautés">
         <button className={`brand-mark ${view === 'friends' || view === 'dm' ? 'active' : ''}`} aria-label="Accueil" title="Amis" onClick={() => { setView('friends'); setMobileSidebarOpen(false) }}>
           <img className="brand-logo" src="/novacord-logo.webp?v=20261204" alt="NovaCord" />
@@ -4467,6 +4503,20 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             nitroBillingError={nitroBillingError}
             onStartNitroCheckout={beginNitroCheckout}
             onManageNitroSubscription={manageNitroSubscription}
+            interfaceBackground={interfaceBackground}
+            onUploadInterfaceBackground={async (file) => {
+              await uploadFirebaseInterfaceBackground(file)
+              const background = await fetchFirebaseInterfaceBackground()
+              if (background) setInterfaceBackground(background)
+            }}
+            onSaveInterfaceBackgroundPreferences={async (preferences) => {
+              await saveFirebaseInterfaceBackgroundPreferences(preferences)
+              setInterfaceBackground((current) => current ? { ...current, ...preferences } : current)
+            }}
+            onDeleteInterfaceBackground={async () => {
+              await deleteFirebaseInterfaceBackground()
+              setInterfaceBackground(null)
+            }}
             onRefreshNitroSubscription={() => void refreshNitroSubscription()}
             profileId={profileId}
             publicId={publicProfileId}
@@ -9765,6 +9815,10 @@ function SettingsView({
   onStartNitroCheckout,
   onManageNitroSubscription,
   onRefreshNitroSubscription,
+  interfaceBackground,
+  onUploadInterfaceBackground,
+  onSaveInterfaceBackgroundPreferences,
+  onDeleteInterfaceBackground,
   profileId,
   publicId,
   isOwner,
@@ -9815,6 +9869,10 @@ function SettingsView({
   onStartNitroCheckout: (plan: NitroPlan) => void
   onManageNitroSubscription: () => void
   onRefreshNitroSubscription: () => void
+  interfaceBackground: FirebaseInterfaceBackground | null
+  onUploadInterfaceBackground: (file: File) => Promise<void>
+  onSaveInterfaceBackgroundPreferences: (preferences: Omit<FirebaseInterfaceBackground, 'dataUrl'>) => Promise<void>
+  onDeleteInterfaceBackground: () => Promise<void>
   profileId: string
   publicId: string
   isOwner: boolean
@@ -9836,6 +9894,11 @@ function SettingsView({
   onClose: () => void
 }) {
   const [profileSaveToast, setProfileSaveToast] = useState('')
+  const [interfaceBackgroundPreview, setInterfaceBackgroundPreview] = useState(interfaceBackground)
+  const [interfaceBackgroundError, setInterfaceBackgroundError] = useState('')
+  const [interfaceBackgroundSaving, setInterfaceBackgroundSaving] = useState(false)
+  const [interfaceNitroModalOpen, setInterfaceNitroModalOpen] = useState(false)
+  useEffect(() => setInterfaceBackgroundPreview(interfaceBackground), [interfaceBackground])
   const profileSaveToastTimer = useRef<number | null>(null)
   const bannerDragRef = useRef<{
     pointerId: number
@@ -10449,6 +10512,146 @@ function SettingsView({
                     <div className="text-zoom-range-labels"><span>100 %</span><span>150 %</span></div>
                     <p className="text-zoom-sample">Aperçu du texte agrandi</p>
                   </div>
+                  <div className="interface-background-setting">
+                    <div className="text-zoom-heading">
+                      <span>
+                        <strong>Arrière-plan personnalisé</strong>
+                        <small>Ajoutez une image personnelle à toute l’interface NovaCord.</small>
+                      </span>
+                      <span className={nitroPlan ? 'nitro-feature-status active' : 'nitro-feature-status'}>{nitroPlan ? 'NovaCord Nitro actif' : 'NovaCord Nitro requis'}</span>
+                    </div>
+                    <div
+                      className="interface-background-preview"
+                      style={interfaceBackgroundPreview?.dataUrl ? {
+                        backgroundImage: `url("${interfaceBackgroundPreview.dataUrl}")`,
+                        backgroundSize: interfaceBackgroundPreview.fitMode,
+                        filter: `brightness(${interfaceBackgroundPreview.brightness / 100})`,
+                      } : undefined}
+                    >
+                      {interfaceBackgroundPreview?.dataUrl && (
+                        <span
+                          className="interface-background-preview-overlay"
+                          style={{ opacity: interfaceBackgroundPreview.overlayOpacity / 100 }}
+                        />
+                      )}
+                      <div className="interface-background-preview-ui">
+                        <i /><i /><i />
+                        <span><b>Aperçu NovaCord</b><small>Votre arrière-plan en temps réel</small></span>
+                      </div>
+                    </div>
+                    {interfaceBackgroundError && <p className="settings-load-error" role="alert">{interfaceBackgroundError}</p>}
+                    <div className="interface-background-controls">
+                      <label className="interface-background-upload">
+                        <Upload size={16} />
+                        <span><b>Importer une image</b><small>PNG, JPG, WEBP ou GIF · 10 Mo maximum</small></span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          disabled={!nitroPlan || interfaceBackgroundSaving}
+                          onClick={(event) => {
+                            if (!nitroPlan) {
+                              event.preventDefault()
+                              setInterfaceNitroModalOpen(true)
+                            }
+                          }}
+                          onChange={(event) => {
+                            const file = event.currentTarget.files?.[0]
+                            event.currentTarget.value = ''
+                            if (!file) return
+                            if (!nitroPlan) {
+                              setInterfaceNitroModalOpen(true)
+                              return
+                            }
+                            const reader = new FileReader()
+                            reader.onload = () => {
+                              if (typeof reader.result !== 'string') return
+                              setInterfaceBackgroundPreview((current) => ({
+                                dataUrl: reader.result as string,
+                                fitMode: current?.fitMode ?? 'cover',
+                                brightness: current?.brightness ?? 100,
+                                opacity: current?.opacity ?? 100,
+                                overlayOpacity: current?.overlayOpacity ?? 45,
+                              }))
+                            }
+                            reader.readAsDataURL(file)
+                            setInterfaceBackgroundError('')
+                            void onUploadInterfaceBackground(file)
+                              .then(() => setInterfaceBackgroundSaving(false))
+                              .catch((error) => setInterfaceBackgroundError(error instanceof Error ? error.message : 'Impossible d’importer l’arrière-plan.'))
+                          }}
+                        />
+                      </label>
+                      <label>
+                        Mode d’affichage
+                        <select
+                          value={interfaceBackgroundPreview?.fitMode ?? 'cover'}
+                          disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl}
+                          onChange={(event) => setInterfaceBackgroundPreview((current) => current ? {
+                            ...current,
+                            fitMode: event.target.value as 'cover' | 'contain' | 'fill',
+                          } : current)}
+                        >
+                          <option value="cover">Couvrir</option>
+                          <option value="contain">Contenir</option>
+                          <option value="fill">Adapter</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="interface-background-ranges">
+                      <label>Luminosité <output>{interfaceBackgroundPreview?.brightness ?? 100}%</output>
+                        <input type="range" min="20" max="160" value={interfaceBackgroundPreview?.brightness ?? 100} disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl} onChange={(event) => setInterfaceBackgroundPreview((current) => current ? { ...current, brightness: Number(event.target.value) } : current)} />
+                      </label>
+                      <label>Opacité de l’image <output>{interfaceBackgroundPreview?.opacity ?? 100}%</output>
+                        <input type="range" min="10" max="100" value={interfaceBackgroundPreview?.opacity ?? 100} disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl} onChange={(event) => setInterfaceBackgroundPreview((current) => current ? { ...current, opacity: Number(event.target.value) } : current)} />
+                      </label>
+                      <label>Overlay sombre <output>{interfaceBackgroundPreview?.overlayOpacity ?? 45}%</output>
+                        <input type="range" min="0" max="90" value={interfaceBackgroundPreview?.overlayOpacity ?? 45} disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl} onChange={(event) => setInterfaceBackgroundPreview((current) => current ? { ...current, overlayOpacity: Number(event.target.value) } : current)} />
+                      </label>
+                    </div>
+                    <div className="interface-background-actions">
+                      <button
+                        type="button"
+                        disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl || interfaceBackgroundSaving}
+                        onClick={() => {
+                          if (!interfaceBackgroundPreview) return
+                          setInterfaceBackgroundSaving(true)
+                          void onSaveInterfaceBackgroundPreferences({
+                            fitMode: interfaceBackgroundPreview.fitMode,
+                            brightness: interfaceBackgroundPreview.brightness,
+                            opacity: interfaceBackgroundPreview.opacity,
+                            overlayOpacity: interfaceBackgroundPreview.overlayOpacity,
+                          }).then(() => setInterfaceBackgroundSaving(false)).catch((error) => {
+                            setInterfaceBackgroundSaving(false)
+                            setInterfaceBackgroundError(error instanceof Error ? error.message : 'Impossible d’appliquer le fond.')
+                          })
+                        }}
+                      >Appliquer</button>
+                      <button
+                        type="button"
+                        disabled={!nitroPlan || interfaceBackgroundSaving}
+                        onClick={() => {
+                          setInterfaceBackgroundSaving(true)
+                          void onDeleteInterfaceBackground()
+                            .then(() => setInterfaceBackgroundPreview(null))
+                            .catch((error) => setInterfaceBackgroundError(error instanceof Error ? error.message : 'Impossible de réinitialiser le fond.'))
+                            .finally(() => setInterfaceBackgroundSaving(false))
+                        }}
+                      >Réinitialiser</button>
+                    </div>
+                  </div>
+                  {interfaceNitroModalOpen && (
+                    <div className="interface-nitro-modal-backdrop" onMouseDown={(event) => {
+                      if (event.target === event.currentTarget) setInterfaceNitroModalOpen(false)
+                    }}>
+                      <article className="interface-nitro-modal" role="dialog" aria-modal="true" aria-labelledby="interface-nitro-title">
+                        <button type="button" aria-label="Fermer" onClick={() => setInterfaceNitroModalOpen(false)}><X size={16} /></button>
+                        <span className="interface-nitro-modal-icon"><Sparkles size={24} /></span>
+                        <h2 id="interface-nitro-title">Personnalisation réservée à NovaCord Nitro</h2>
+                        <p>Toutes les formules Nova Low, Nova Mid et Nova High débloquent les arrière-plans personnalisés.</p>
+                        <button type="button" onClick={() => setInterfaceNitroModalOpen(false)}>Compris</button>
+                      </article>
+                    </div>
+                  )}
                 </section>
               </section>
             ) : settingsCategory === 'account' ? (

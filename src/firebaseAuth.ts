@@ -1439,6 +1439,69 @@ export async function uploadFirebaseProfileBanner(file: File): Promise<string> {
   return result.url
 }
 
+export type FirebaseInterfaceBackground = {
+  dataUrl: string
+  fitMode: 'cover' | 'contain' | 'fill'
+  brightness: number
+  opacity: number
+  overlayOpacity: number
+}
+
+export async function uploadFirebaseInterfaceBackground(file: File): Promise<void> {
+  if (!apiBaseUrl) throw new Error('Le backend NovaCord n’est pas configuré.')
+  if (!/^image\/(?:png|jpeg|webp|gif)$/.test(file.type)) throw new Error('Formats acceptés : PNG, JPG, WEBP ou GIF.')
+  if (file.size > 10 * 1024 * 1024) throw new Error('L’arrière-plan ne peut pas dépasser 10 Mo.')
+  const form = new FormData()
+  form.set('file', file)
+  const token = await getFirebaseIdToken()
+  const response = await fetch(`${apiBaseUrl}/api/backend/interface-background/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  })
+  const result: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = isRecord(result) && typeof result.error === 'string'
+      ? result.error
+      : `Le backend a répondu avec le code ${response.status}.`
+    throw new Error(message)
+  }
+  if (!isRecord(result) || result.uploaded !== true) throw new Error('L’arrière-plan n’a pas été enregistré.')
+}
+
+export async function fetchFirebaseInterfaceBackground(): Promise<FirebaseInterfaceBackground | null> {
+  const result = await requestFirebaseBackend('/api/backend/interface-background/get', {})
+  if (!isRecord(result)) throw new Error('La réponse du fond d’écran est invalide.')
+  if (result.background === null) return null
+  if (!isRecord(result.background)
+    || typeof result.background.dataUrl !== 'string'
+    || !['cover', 'contain', 'fill'].includes(String(result.background.fitMode))
+    || typeof result.background.brightness !== 'number'
+    || typeof result.background.opacity !== 'number'
+    || typeof result.background.overlayOpacity !== 'number') {
+    throw new Error('Les paramètres du fond d’écran sont invalides.')
+  }
+  return {
+    dataUrl: result.background.dataUrl,
+    fitMode: result.background.fitMode as 'cover' | 'contain' | 'fill',
+    brightness: result.background.brightness,
+    opacity: result.background.opacity,
+    overlayOpacity: result.background.overlayOpacity,
+  }
+}
+
+export async function saveFirebaseInterfaceBackgroundPreferences(
+  preferences: Omit<FirebaseInterfaceBackground, 'dataUrl'>,
+): Promise<void> {
+  const result = await requestFirebaseBackend('/api/backend/interface-background/preferences', preferences)
+  if (!isRecord(result) || result.saved !== true) throw new Error('Les préférences du fond d’écran n’ont pas été enregistrées.')
+}
+
+export async function deleteFirebaseInterfaceBackground(): Promise<void> {
+  const result = await requestFirebaseBackend('/api/backend/interface-background/delete', {})
+  if (!isRecord(result) || result.deleted !== true) throw new Error('Le fond d’écran n’a pas pu être supprimé.')
+}
+
 export async function downloadFirebaseMessageAttachment(id: string): Promise<Blob> {
   if (!apiBaseUrl) {
     throw new Error('Le backend gratuit n’est pas configuré. Ajoute VITE_API_BASE_URL dans les variables du site.')
