@@ -118,6 +118,17 @@ function planForPrice(env: Env, priceId: string | undefined): NitroPlan | null {
   return null
 }
 
+function priceIdForPlan(env: Env, plan: NitroPlan): string {
+  const priceIds: Record<NitroPlan, string> = {
+    perqui: env.STRIPE_PRICE_NITRO_PERQUI,
+    deluxe: env.STRIPE_PRICE_NITRO_DELUXE,
+    kaitoune: env.STRIPE_PRICE_NITRO_KAITOUNE,
+  }
+  const priceId = priceIds[plan]
+  if (!priceId) throw new HttpError(503, 'Les offres Nitro ne sont pas encore configurées dans Stripe.')
+  return priceId
+}
+
 async function getSubscription(env: Env, uid: string): Promise<SubscriptionRow | null> {
   return env.DB.prepare(
     'SELECT firebase_uid, stripe_customer_id, plan, status, current_period_end FROM nitro_subscriptions WHERE firebase_uid = ?',
@@ -146,7 +157,7 @@ async function getStatus(request: Request, env: Env): Promise<Response> {
 
 async function createCheckout(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') throw new HttpError(405, 'Méthode non autorisée.')
-  const { uid, idToken } = await authenticatedUid(request, env)
+  const { uid, idToken, email } = await authenticatedUid(request, env)
   const body: unknown = await request.json().catch(() => null)
   if (typeof body !== 'object' || body === null || !('plan' in body)) {
     throw new HttpError(400, 'Sélectionne une offre Nitro valide.')
@@ -155,16 +166,57 @@ async function createCheckout(request: Request, env: Env): Promise<Response> {
   if (plan !== 'perqui' && plan !== 'deluxe' && plan !== 'kaitoune') {
     throw new HttpError(400, 'Sélectionne une offre Nitro valide.')
   }
-  if (await hasFreeNitroEntitlement(uid, idToken, env.FIREBASE_PROJECT_ID)) {
+  if (plan === 'perqui' && await hasFreeNitroEntitlement(uid, idToken, env.FIREBASE_PROJECT_ID)) {
     throw new HttpError(409, 'Nitro Perqui est offert gratuitement avec le badge Owner.')
   }
-  throw new HttpError(403, 'La vente de Nitro est désactivée. Seul un détenteur du badge Owner peut recevoir Nitro.')
+  const existing = await getSubscription(env, uid)
+  if (existing?.plan
+    && (existing.status === 'active' || existing.status === 'trialing')
+    && (existing.current_period_end === null || existing.current_period_end * 1000 > Date.now())) {
+    throw new HttpError(409, 'Un abonnement Nitro est déjà actif. Utilise le bouton de gestion.')
+  }
+  const stripe = getStripe(env)
+  let customerId = existing?.stripe_customer_id
+  if (!customerId) {
+    const customer = await stripe.customers.create({
+      ...(email ? { email } : {}),
+      metadata: { firebaseUid: uid },
+    })
+    customerId = customer.id
+    await env.DB.prepare(
+      `INSERT INTO nitro_subscriptions (firebase_uid, stripe_customer_id, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(firebase_uid) DO UPDATE SET stripe_customer_id = excluded.stripe_customer_id, updated_at = excluded.updated_at`,
+    ).bind(uid, customerId, Math.floor(Date.now() / 1000)).run()
+  }
+  const appOrigin = 'https://www.novacord.fr'
+  const session = await stripe.checkout.sessions.create({
+    mode: 'subscription',
+    customer: customerId,
+    line_items: [{ price: priceIdForPlan(env, plan), quantity: 1 }],
+    success_url: `${appOrigin}/?nitro=success`,
+    cancel_url: `${appOrigin}/?nitro=cancelled`,
+    client_reference_id: uid,
+    metadata: { firebaseUid: uid, plan },
+    subscription_data: { metadata: { firebaseUid: uid, plan } },
+    allow_promotion_codes: true,
+  })
+  if (!session.url) throw new HttpError(502, 'Stripe n’a pas fourni une URL de paiement.')
+  return jsonResponse(request, env, { url: session.url })
 }
 
 async function createPortal(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') throw new HttpError(405, 'Méthode non autorisée.')
-  await authenticatedUid(request, env)
-  throw new HttpError(410, 'La gestion Stripe des abonnements Nitro est désactivée.')
+  const { uid } = await authenticatedUid(request, env)
+  const subscription = await getSubscription(env, uid)
+  if (!subscription?.stripe_customer_id) throw new HttpError(404, 'Aucun abonnement Stripe à gérer.')
+  const stripe = getStripe(env)
+  const session = await stripe.billingPortal.sessions.create({
+    customer: subscription.stripe_customer_id,
+    return_url: 'https://www.novacord.fr/',
+  })
+  if (!session.url) throw new HttpError(502, 'Stripe n’a pas fourni une URL de gestion.')
+  return jsonResponse(request, env, { url: session.url })
 }
 
 async function syncSubscription(env: Env, subscription: Stripe.Subscription): Promise<void> {

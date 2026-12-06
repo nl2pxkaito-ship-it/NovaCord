@@ -161,7 +161,7 @@ import {
   type NicknameStyle,
   type NicknameDecoration,
 } from './socialMessaging'
-import { fetchNitroSubscription, hasNitroFeature, type NitroPlan } from './nitroBilling'
+import { fetchNitroSubscription, hasNitroFeature, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
 import {
   createDirectMessageGifToken,
   DIRECT_MESSAGE_EMOJIS,
@@ -1964,7 +1964,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [draft, setDraft] = useState('')
   const [nitroPlan, setNitroPlan] = useState<NitroPlan | null>(null)
   const [nitroIsFree, setNitroIsFree] = useState(false)
+  const [nitroHasStripeCustomer, setNitroHasStripeCustomer] = useState(false)
   const [nitroSubscriptionLoading, setNitroSubscriptionLoading] = useState(true)
+  const [nitroBillingAction, setNitroBillingAction] = useState<NitroPlan | 'portal' | null>(null)
+  const [nitroBillingError, setNitroBillingError] = useState('')
   const profileId = authUser.id
   const firebaseUid = authUser.authUid ?? authUser.id
   const publicProfileId = authUser.publicId ?? ''
@@ -2097,11 +2100,15 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       const subscription = await fetchNitroSubscription()
       setNitroPlan(subscription.active ? subscription.plan : null)
       setNitroIsFree(subscription.free)
+      setNitroHasStripeCustomer(subscription.hasStripeCustomer)
+      setNitroBillingError('')
       return subscription
     } catch (error) {
       console.error('Impossible de vérifier l’abonnement Nitro auprès du serveur.', error)
       setNitroPlan(null)
       setNitroIsFree(false)
+      setNitroHasStripeCustomer(false)
+      setNitroBillingError(error instanceof Error ? error.message : 'Impossible de vérifier l’abonnement Nitro.')
       return null
     } finally {
       setNitroSubscriptionLoading(false)
@@ -2118,6 +2125,30 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       active = false
     }
   }, [authUser.id, refreshNitroSubscription])
+
+  const beginNitroCheckout = async (plan: NitroPlan) => {
+    setNitroBillingAction(plan)
+    setNitroBillingError('')
+    try {
+      const checkoutUrl = await startNitroCheckout(plan)
+      window.location.assign(checkoutUrl)
+    } catch (error) {
+      setNitroBillingError(error instanceof Error ? error.message : 'Impossible de démarrer le paiement.')
+      setNitroBillingAction(null)
+    }
+  }
+
+  const manageNitroSubscription = async () => {
+    setNitroBillingAction('portal')
+    setNitroBillingError('')
+    try {
+      const portalUrl = await openNitroCustomerPortal()
+      window.location.assign(portalUrl)
+    } catch (error) {
+      setNitroBillingError(error instanceof Error ? error.message : 'Impossible d’ouvrir le portail Stripe.')
+      setNitroBillingAction(null)
+    }
+  }
 
   const updateProfileSearchVisibility = async (hide: boolean) => {
     await updateFirebasePublicProfileSearchVisibility(firebaseUid, hide)
@@ -4315,7 +4346,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             hideFromSearch={hideFromSearch}
             onUpdateProfileSearchVisibility={updateProfileSearchVisibility}
             nitroIsFree={nitroIsFree}
+            nitroHasStripeCustomer={nitroHasStripeCustomer}
             nitroSubscriptionLoading={nitroSubscriptionLoading}
+            nitroBillingAction={nitroBillingAction}
+            nitroBillingError={nitroBillingError}
+            onStartNitroCheckout={beginNitroCheckout}
+            onManageNitroSubscription={manageNitroSubscription}
             onRefreshNitroSubscription={() => void refreshNitroSubscription()}
             profileId={profileId}
             publicId={publicProfileId}
@@ -9402,7 +9438,12 @@ function SettingsView({
   hideFromSearch,
   onUpdateProfileSearchVisibility,
   nitroIsFree,
+  nitroHasStripeCustomer,
   nitroSubscriptionLoading,
+  nitroBillingAction,
+  nitroBillingError,
+  onStartNitroCheckout,
+  onManageNitroSubscription,
   onRefreshNitroSubscription,
   profileId,
   publicId,
@@ -9447,7 +9488,12 @@ function SettingsView({
   hideFromSearch: boolean
   onUpdateProfileSearchVisibility: (hide: boolean) => Promise<void>
   nitroIsFree: boolean
+  nitroHasStripeCustomer: boolean
   nitroSubscriptionLoading: boolean
+  nitroBillingAction: NitroPlan | 'portal' | null
+  nitroBillingError: string
+  onStartNitroCheckout: (plan: NitroPlan) => void
+  onManageNitroSubscription: () => void
   onRefreshNitroSubscription: () => void
   profileId: string
   publicId: string
@@ -10129,28 +10175,42 @@ function SettingsView({
                   <h3>Offres Nitro</h3>
                   <p className="account-settings-note">
                     {nitroIsFree
-                      ? 'Les détenteurs du badge Owner peuvent recevoir et gérer des offres Nitro attribuées depuis le panneau Owner.'
-                      : 'Les offres Nitro ne sont plus disponibles à l’achat. Seul un détenteur du badge Owner peut recevoir Nitro.'}
+                      ? 'Votre abonnement gratuit Perqui est offert avec le badge Owner. Vous pouvez aussi gérer un abonnement Stripe existant.'
+                      : 'Choisissez une offre Nitro et payez mensuellement via Stripe.'}
                   </p>
                   {nitroSubscriptionLoading && <p className="account-settings-note" role="status">Vérification de l’abonnement…</p>}
-                  {nitroIsFree ? (
-                    <div className="nitro-offers-grid">
-                      {nitroPlans.map((plan) => {
-                        const activePlan = nitroPlan ?? 'perqui'
-                        const isActive = activePlan === plan.id
-                        return (
+                  {nitroBillingError && <div className="settings-load-error" role="alert"><p>{nitroBillingError}</p></div>}
+                  <div className="nitro-offers-grid">
+                    {nitroPlans.map((plan) => {
+                      const isActive = nitroPlan === plan.id
+                      return (
                         <article className={`nitro-offer-card ${isActive ? 'selected' : ''}`} key={plan.id}>
-                          <h4><span className="nitro-offer-title"><BadgeMark key={plan.image} image={plan.image} fallback={plan.icon} className="nitro-offer-logo" />{plan.name}</span><span>{plan.id === 'perqui' && nitroIsFree ? 'Offert' : 'Attribution Owner'}</span></h4>
+                          <h4>
+                            <span className="nitro-offer-title"><BadgeMark key={plan.image} image={plan.image} fallback={plan.icon} className="nitro-offer-logo" />{plan.name}</span>
+                            <span>{nitroIsFree && plan.id === 'perqui' ? 'Offert' : plan.price}<small>{!(nitroIsFree && plan.id === 'perqui') && '/mois'}</small></span>
+                          </h4>
                           <ul>{plan.features.map((feature) => <li key={feature}>{feature}</li>)}</ul>
-                          <button disabled aria-pressed={isActive}>{isActive ? 'Avantage Nitro actif' : 'Non attribué'}</button>
+                          <button
+                            aria-pressed={isActive}
+                            disabled={nitroSubscriptionLoading || nitroBillingAction !== null || isActive || (nitroIsFree && plan.id === 'perqui')}
+                            onClick={() => onStartNitroCheckout(plan.id)}
+                          >
+                            {nitroBillingAction === plan.id
+                              ? 'Ouverture de Stripe…'
+                              : isActive
+                                ? 'Abonnement actif'
+                                : nitroIsFree && plan.id === 'perqui'
+                                  ? 'Offert avec Owner'
+                                  : 'S’abonner avec Stripe'}
+                          </button>
                         </article>
-                        )
-                      })}
-                    </div>
-                  ) : (
-                    <div className="settings-load-error" role="status">
-                      <p>Aucun abonnement Nitro disponible pour ce compte.</p>
-                    </div>
+                      )
+                    })}
+                  </div>
+                  {(nitroHasStripeCustomer || (nitroPlan !== null && !nitroIsFree)) && (
+                    <button className="nitro-manage-button" disabled={nitroBillingAction !== null} onClick={onManageNitroSubscription}>
+                      {nitroBillingAction === 'portal' ? 'Ouverture de Stripe…' : 'Gérer ou résilier mon abonnement'}
+                    </button>
                   )}
                 </section>
                 <section className="public-search-setting">
