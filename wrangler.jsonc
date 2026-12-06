@@ -6,7 +6,9 @@
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
     "FIREBASE_PROJECT_ID": "novacord-f3906",
-    "APP_ORIGIN": "https://nova-cord-nine.vercel.app"
+    "APP_ORIGIN": "https://www.novacord.fr",
+    "WORKER_PUBLIC_URL": "https://novacord-api.nexdeskai-support.workers.dev",
+    "BOT_RUNNER_URL": "https://www.novacord.fr/api/bot-runner"
   },
   "triggers": {
     "crons": ["0 * * * *"]

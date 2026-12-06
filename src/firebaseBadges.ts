@@ -3,12 +3,15 @@ import {
   onSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore'
-import { assignFirebaseBadge, getFirebaseFirestore } from './firebaseAuth'
+import { assignFirebaseBadge, getFirebaseFirestore, grantFirebaseNitro, revokeAllFirebaseNitro, revokeFirebaseNitro } from './firebaseAuth'
 
 export type BadgeId =
   | 'tenure'
   | 'booster'
   | 'nitro'
+  | 'nitro-perqui'
+  | 'nitro-deluxe'
+  | 'nitro-kaitoune'
   | 'exclusive'
   | 'mutual'
   | 'bot'
@@ -22,11 +25,16 @@ export type BadgeId =
   | 'admin'
   | 'support'
   | 'owner'
+  | 'beta-tester'
+  | 'streamer'
 
 const badgeIds = new Set<BadgeId>([
   'tenure',
   'booster',
   'nitro',
+  'nitro-perqui',
+  'nitro-deluxe',
+  'nitro-kaitoune',
   'exclusive',
   'mutual',
   'bot',
@@ -40,6 +48,8 @@ const badgeIds = new Set<BadgeId>([
   'admin',
   'support',
   'owner',
+  'beta-tester',
+  'streamer',
 ])
 
 function isBadgeId(value: unknown): value is BadgeId {
@@ -71,4 +81,28 @@ export async function grantFirebaseBadge(targetPublicId: string, badgeId: BadgeI
   }
   if (!badgeIds.has(badgeId)) throw new Error('Ce badge n’existe pas.')
   await assignFirebaseBadge(publicId, badgeId)
+}
+
+export async function grantFirebaseNitroPlan(
+  targetPublicId: string,
+  plan: 'perqui' | 'deluxe' | 'kaitoune',
+  durationMonths: number | null = null,
+): Promise<void> {
+  const publicId = targetPublicId.trim()
+  if (!/^\d{18}$/.test(publicId)) {
+    throw new Error('Saisis un identifiant public NovaCord à 18 chiffres.')
+  }
+  await grantFirebaseNitro(publicId, plan, durationMonths)
+}
+
+export async function revokeAllFirebaseNitroPlans(): Promise<void> {
+  await revokeAllFirebaseNitro()
+}
+
+export async function revokeFirebaseNitroPlan(targetPublicId: string): Promise<void> {
+  const publicId = targetPublicId.trim()
+  if (!/^\d{18}$/.test(publicId)) {
+    throw new Error('Saisis un identifiant public NovaCord à 18 chiffres.')
+  }
+  await revokeFirebaseNitro(publicId)
 }

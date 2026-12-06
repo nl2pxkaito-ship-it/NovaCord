@@ -3,6 +3,7 @@ import {
   createDirectMessageGifToken,
   isCommunityGifUrl,
   parseDirectMessageContent,
+  parseMessageTextLinks,
 } from './directMessageMedia'
 
 describe('direct message media', () => {
@@ -28,5 +29,13 @@ describe('direct message media', () => {
 
     expect(parseDirectMessageContent(text)).toEqual([{ type: 'text', value: text }])
     expect(() => createDirectMessageGifToken('https://cdn.example.com/image.png')).toThrow('HTTPS')
+  })
+
+  it('splits personal URLs into clickable link parts', () => {
+    expect(parseMessageTextLinks('Écoute ici https://www.novacord.fr/?invite=novacord.')).toEqual([
+      { type: 'text', value: 'Écoute ici ' },
+      { type: 'link', value: 'https://www.novacord.fr/?invite=novacord', href: 'https://www.novacord.fr/?invite=novacord' },
+      { type: 'text', value: '.' },
+    ])
   })
 })

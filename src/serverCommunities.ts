@@ -3,7 +3,44 @@ import { isStoredCommunityPermission, type StoredCommunityPermission } from '../
 
 export type CommunityPermission = StoredCommunityPermission
 
-export type CommunityChannel = { id: string; name: string; type: 'text' | 'voice' }
+export type CommunityChannelType =
+  | 'text' | 'announcement' | 'discussion' | 'suggestion' | 'commands'
+  | 'forum' | 'stage' | 'media' | 'voice' | 'private_voice' | 'afk'
+
+export type CommunityChannelOverwrite = {
+  id: string
+  type: 'role' | 'member'
+  allow: string[]
+  deny: string[]
+}
+
+export type CommunityChannel = {
+  id: string
+  name: string
+  type: CommunityChannelType
+  categoryId?: string
+  description?: string
+  topic?: string
+  position?: number
+  userLimit?: number
+  bitrate?: number
+  slowmodeSeconds?: number
+  nsfw?: boolean
+  private?: boolean
+  syncPermissions?: boolean
+  overwrites?: CommunityChannelOverwrite[]
+  temporary?: boolean
+  createdAt?: string
+}
+
+export type CommunityChannelCategory = {
+  id: string
+  name: string
+  position?: number
+  private?: boolean
+  syncPermissions?: boolean
+  overwrites?: CommunityChannelOverwrite[]
+}
 export type CommunityRole = {
   id: string
   name: string
@@ -12,6 +49,7 @@ export type CommunityRole = {
   permissions: CommunityPermission[]
 }
 export type CommunityEmoji = { id: string; name: string; value: string }
+export type CommunityCustomSound = { id: string; name: string; attachmentId: string }
 export type CommunitySticker = { id: string; name: string; url: string }
 export type CommunityAccessSettings = { requireVerifiedEmail: boolean }
 export type CommunityBoostStatus = {
@@ -21,12 +59,14 @@ export type CommunityBoostStatus = {
   available: number
   spent: number
   total: number
+  unlimited?: boolean
 }
 export type Community = {
   id: string
   name: string
   color: string
   channels: CommunityChannel[]
+  categories?: CommunityChannelCategory[]
   roles: CommunityRole[]
   ownerUid?: string
   description?: string
@@ -34,9 +74,15 @@ export type Community = {
   icon?: string
   serverBanner?: string
   activeBoostLevel?: number
+  boostPerks?: {
+    serverTag: boolean
+    badgePack: boolean
+    roleStyles: boolean
+  }
   emojis?: CommunityEmoji[]
   stickers?: CommunitySticker[]
   soundboard?: string[]
+  customSounds?: CommunityCustomSound[]
   access?: CommunityAccessSettings
 }
 
@@ -176,7 +222,17 @@ export function isCommunity(value: unknown): value is Community {
       && typeof channel.name === 'string'
       && channel.name.trim().length > 0
       && channel.name.length <= 64
-      && (channel.type === 'text' || channel.type === 'voice')
+      && ['text', 'announcement', 'discussion', 'suggestion', 'commands', 'forum', 'stage', 'media', 'voice', 'private_voice', 'afk'].includes(String(channel.type))
+    ))
+    && (value.categories === undefined || (
+      Array.isArray(value.categories)
+      && value.categories.length <= 100
+      && value.categories.every((category) => isRecord(category)
+        && typeof category.id === 'string'
+        && /^[A-Za-z0-9_-]{1,80}$/.test(category.id)
+        && typeof category.name === 'string'
+        && category.name.trim().length > 0
+        && category.name.length <= 64)
     ))
     && Array.isArray(value.roles)
     && value.roles.length <= 100
@@ -211,6 +267,12 @@ export function isCommunity(value: unknown): value is Community {
       && value.activeBoostLevel >= 0
       && value.activeBoostLevel <= 3
     ))
+    && (value.boostPerks === undefined || (
+      isRecord(value.boostPerks)
+      && typeof value.boostPerks.serverTag === 'boolean'
+      && typeof value.boostPerks.badgePack === 'boolean'
+      && typeof value.boostPerks.roleStyles === 'boolean'
+    ))
     && (value.emojis === undefined || (
       Array.isArray(value.emojis)
       && value.emojis.length <= 250
@@ -221,7 +283,7 @@ export function isCommunity(value: unknown): value is Community {
         && /^[a-z0-9_]{1,32}$/.test(emoji.name)
         && typeof emoji.value === 'string'
         && emoji.value.length > 0
-        && emoji.value.length <= 8)
+          && emoji.value.length <= 25_000)
     ))
     && (value.stickers === undefined || (
       Array.isArray(value.stickers)
@@ -236,11 +298,22 @@ export function isCommunity(value: unknown): value is Community {
     ))
     && (value.soundboard === undefined || (
       Array.isArray(value.soundboard)
-      && value.soundboard.length <= COMMUNITY_SOUND_CATALOG.length
+      && value.soundboard.length <= COMMUNITY_SOUND_CATALOG.length + 60
       && value.soundboard.every((sound) => (
         typeof sound === 'string'
-        && COMMUNITY_SOUND_CATALOG.some((item) => item.id === sound)
+        && (COMMUNITY_SOUND_CATALOG.some((item) => item.id === sound) || /^custom-[A-Za-z0-9_-]{1,80}$/.test(sound))
       ))
+    ))
+    && (value.customSounds === undefined || (
+      Array.isArray(value.customSounds)
+      && value.customSounds.length <= 60
+      && value.customSounds.every((sound) => isRecord(sound)
+        && typeof sound.id === 'string'
+        && /^custom-[A-Za-z0-9_-]{1,80}$/.test(sound.id)
+        && typeof sound.name === 'string'
+        && sound.name.length <= 32
+        && typeof sound.attachmentId === 'string'
+        && /^[\da-f-]{36}$/i.test(sound.attachmentId))
     ))
     && (value.access === undefined || (
       isRecord(value.access)
@@ -318,7 +391,9 @@ export function isCommunityBoostStatus(value: unknown): value is CommunityBoostS
     && Number(value.spent) >= 0
     && Number.isInteger(value.total)
     && Number(value.total) >= 0
-    && Number(value.available) + Number(value.spent) === Number(value.total)
+    && (value.unlimited === undefined || typeof value.unlimited === 'boolean')
+    && (value.unlimited === true
+      || Number(value.available) + Number(value.spent) === Number(value.total))
 }
 
 export function isCommunityBan(value: unknown): value is CommunityBan {

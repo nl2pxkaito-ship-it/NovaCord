@@ -24,6 +24,19 @@ interface Env {
   LIVEKIT_URL: string
   LIVEKIT_API_KEY: string
   LIVEKIT_API_SECRET: string
+  WORKER_PUBLIC_URL: string
+  SPOTIFY_CLIENT_ID: string
+  SPOTIFY_CLIENT_SECRET: string
+  GITHUB_CLIENT_ID: string
+  GITHUB_CLIENT_SECRET: string
+  GOOGLE_OAUTH_CLIENT_ID: string
+  GOOGLE_OAUTH_CLIENT_SECRET: string
+  TWITCH_CLIENT_ID: string
+  TWITCH_CLIENT_SECRET: string
+  BOT_RUNNER_URL: string
+  BOT_RUNNER_SECRET: string
+  HOSTING_PROVIDER_URL: string
+  HOSTING_PROVIDER_SECRET: string
 }
 
 interface AuthenticatedUser {
@@ -146,11 +159,14 @@ const firebaseJwks = createRemoteJWKSet(
   new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'),
 )
 const adminScope = 'https://www.googleapis.com/auth/cloud-platform'
-const officialCommunityId = 'novacord-official'
+const officialCommunityId = 'novacord-support'
+const novaCordOwnerFirebaseUid = '60Px00unZucT52b2DDAONEsqNj32'
 const badgeIds = new Set([
-  'tenure', 'booster', 'nitro', 'exclusive', 'mutual', 'bot', 'partner',
+  'tenure', 'booster', 'nitro', 'nitro-perqui', 'nitro-deluxe', 'nitro-kaitoune',
+  'exclusive', 'mutual', 'bot', 'partner',
   'event', 'reactive', 'eco', 'verified', 'moderator', 'manager-staff',
   'admin', 'support', 'owner',
+  'beta-tester', 'streamer',
 ])
 const liveKitRoomPattern = /^[A-Za-z0-9_-]{16,64}$/
 const maxPrivateDataAgeMs = 30 * 24 * 60 * 60 * 1000
@@ -402,6 +418,12 @@ async function requireGlobalCommunityManager(env: Env, user: AuthenticatedUser):
   return badges
 }
 
+async function isNovaCordOwner(env: Env, user: AuthenticatedUser): Promise<boolean> {
+  if (user.uid === novaCordOwnerFirebaseUid) return true
+  const badges = await getUserBadges(env, user.uid)
+  return badges.has('owner')
+}
+
 async function findUserByPublicId(
   env: Env,
   accessToken: string,
@@ -612,6 +634,121 @@ async function getStaffAccountDetails(request: Request, env: Env): Promise<Respo
   })
 }
 
+const NOVACORD_SYSTEM_UID = 'novacord-system'
+
+async function sendModerationSystemMessage(
+  env: Env,
+  targetUid: string,
+  action: 'warning' | 'expire-warning' | 'announcement' | 'update',
+  reason: string,
+): Promise<void> {
+  const accessToken = await getAdminAccessToken(env)
+  const [targetProfile, targetBlockedSystem, systemBlockedTarget, conversation] = await Promise.all([
+    getFirestoreDocument(env, accessToken, `users/${targetUid}`),
+    getFirestoreDocument(env, accessToken, `users/${targetUid}/blocked/${NOVACORD_SYSTEM_UID}`),
+    getFirestoreDocument(env, accessToken, `users/${NOVACORD_SYSTEM_UID}/blocked/${targetUid}`),
+    getFirestoreDocument(env, accessToken, `conversations/${[targetUid, NOVACORD_SYSTEM_UID].sort().join('__')}`),
+  ])
+  if (!targetProfile) throw new HttpError(404, 'Le profil public de ce compte est introuvable.')
+  if (targetBlockedSystem || systemBlockedTarget) throw new HttpError(403, 'Le compte ne peut pas recevoir de message officiel.')
+  const targetFields = firestoreFields(targetProfile.fields ?? {})
+  if (typeof targetFields.nickname !== 'string' || typeof targetFields.username !== 'string') {
+    throw new HttpError(502, 'Le profil du compte ne permet pas de préparer le message officiel.')
+  }
+
+  const conversationId = [targetUid, NOVACORD_SYSTEM_UID].sort().join('__')
+  const conversationFields = conversation ? firestoreFields(conversation.fields ?? {}) : null
+  if (conversationFields) {
+    const members = conversationFields.members
+    if (!Array.isArray(members) || members.length !== 2 || !members.includes(targetUid) || !members.includes(NOVACORD_SYSTEM_UID)) {
+      throw new HttpError(409, 'La conversation officielle ne correspond pas à ces deux comptes.')
+    }
+  }
+
+  const sentAt = new Date().toISOString()
+  const messageId = crypto.randomUUID()
+  const eventText = action === 'warning'
+    ? 'Un avertissement officiel a été ajouté à votre compte.'
+    : action === 'expire-warning'
+      ? 'Un avertissement actif a été retiré de votre compte.'
+      : action === 'update'
+        ? 'Une mise à jour NovaCord est disponible.'
+        : 'Annonce officielle NovaCord.'
+  const text = `${eventText}\nMotif : ${reason}\nPour toute question, contactez le support NovaCord.`
+  const projectPath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents`
+  const conversationName = `${projectPath}/conversations/${encodeURIComponent(conversationId)}`
+  const friendFields = (name: string, handle: string) => ({
+    name: { stringValue: name },
+    handle: { stringValue: handle },
+    color: { stringValue: '#7967c8' },
+    requestId: { stringValue: 'novacord-system' },
+    createdAt: { timestampValue: sentAt },
+  })
+  const writes = [
+    {
+      update: {
+        name: `${projectPath}/users/${encodeURIComponent(NOVACORD_SYSTEM_UID)}`,
+        fields: {
+          nickname: { stringValue: 'NovaCord' },
+          username: { stringValue: 'novacord' },
+          publicId: { stringValue: 'NOVACORD-SYSTEM' },
+          hideFromSearch: { booleanValue: true },
+        },
+      },
+      updateMask: { fieldPaths: ['nickname', 'username', 'publicId', 'hideFromSearch'] },
+    },
+    {
+      update: {
+        name: `${projectPath}/users/${encodeURIComponent(targetUid)}/friends/${encodeURIComponent(NOVACORD_SYSTEM_UID)}`,
+        fields: friendFields('NovaCord', 'novacord'),
+      },
+      updateMask: { fieldPaths: ['name', 'handle', 'color', 'requestId', 'createdAt'] },
+    },
+    {
+      update: {
+        name: `${projectPath}/users/${encodeURIComponent(NOVACORD_SYSTEM_UID)}/friends/${encodeURIComponent(targetUid)}`,
+        fields: friendFields(targetFields.nickname, targetFields.username),
+      },
+      updateMask: { fieldPaths: ['name', 'handle', 'color', 'requestId', 'createdAt'] },
+    },
+    {
+      update: {
+        name: conversationName,
+        fields: {
+          members: { arrayValue: { values: [targetUid, NOVACORD_SYSTEM_UID].sort().map((uid) => ({ stringValue: uid })) } },
+          ...(conversation ? {} : { createdAt: { timestampValue: sentAt } }),
+          lastMessageAt: { timestampValue: sentAt },
+        },
+      },
+      updateMask: { fieldPaths: conversation ? ['members', 'lastMessageAt'] : ['members', 'createdAt', 'lastMessageAt'] },
+    },
+    {
+      update: {
+        name: `${conversationName}/messages/${encodeURIComponent(messageId)}`,
+        fields: {
+          senderUid: { stringValue: NOVACORD_SYSTEM_UID },
+          author: { stringValue: 'NovaCord' },
+          text: { stringValue: text },
+          sentAt: { timestampValue: sentAt },
+        },
+      },
+      currentDocument: { exists: false },
+    },
+  ]
+  const result = await fetch(`https://firestore.googleapis.com/v1/${projectPath}:commit`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ writes }),
+  })
+  if (!result.ok) {
+    console.error('Firestore moderation system message failed.', result.status)
+    throw new HttpError(502, 'NovaCord n’a pas pu envoyer le message officiel.')
+  }
+}
+
 async function moderateAccount(request: Request, env: Env): Promise<Response> {
   const staff = await authenticate(request, env)
   requireStaff(staff)
@@ -635,6 +772,7 @@ async function moderateAccount(request: Request, env: Env): Promise<Response> {
   await lookupFirebaseUser(env, targetUid)
   const now = new Date().toISOString()
   const newInfractionId = crypto.randomUUID()
+  let notificationReason = reason
   if (action === 'warning') {
     const results = await env.DB.batch([
       env.DB.prepare(
@@ -684,6 +822,12 @@ async function moderateAccount(request: Request, env: Env): Promise<Response> {
       ).bind(crypto.randomUUID(), staff.uid, targetUid, reason, newInfractionId, now),
     ])
   } else {
+    const warning = await env.DB.prepare(
+      `SELECT reason FROM account_infractions
+       WHERE id = ? AND firebase_uid = ? AND type = 'warning' AND active = 1`,
+    ).bind(infractionId, targetUid).first<{ reason: string }>()
+    if (!warning) throw new HttpError(412, 'Cet avertissement est introuvable ou déjà retiré.')
+    notificationReason = warning.reason
     const result = await env.DB.batch([
       env.DB.prepare(
         `UPDATE account_infractions SET active = 0, expired_at = ?, expired_by = ?
@@ -708,10 +852,21 @@ async function moderateAccount(request: Request, env: Env): Promise<Response> {
     'SELECT active_warnings, permanently_suspended FROM account_statuses WHERE firebase_uid = ?',
   ).bind(targetUid).first<AccountStatusRow>()
   const permanentlySuspended = status?.permanently_suspended === 1
+  let notificationSent: boolean | null = null
+  if (action === 'warning' || action === 'expire-warning') {
+    try {
+      await sendModerationSystemMessage(env, targetUid, action, notificationReason)
+      notificationSent = true
+    } catch (error) {
+      console.error(`Moderation action applied, but the NovaCord message failed for ${targetUid}.`, error)
+      notificationSent = false
+    }
+  }
   if (permanentlySuspended) await disableFirebaseUser(env, targetUid)
   return response({
     level: accountLevel(status?.active_warnings ?? 0, permanentlySuspended),
     permanentlySuspended,
+    notificationSent,
   })
 }
 
@@ -871,8 +1026,39 @@ function isCommunityData(value: unknown, maximumBoostLevel = 3): value is Commun
       || typeof channel.name !== 'string'
       || channel.name.trim().length < 1
       || channel.name.trim().length > 64
-      || (channel.type !== 'text' && channel.type !== 'voice')) return false
+      || !['text', 'announcement', 'discussion', 'suggestion', 'commands', 'forum', 'stage', 'media', 'voice', 'private_voice', 'afk'].includes(String(channel.type))
+      || (channel.categoryId !== undefined && (typeof channel.categoryId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(channel.categoryId)))
+      || (channel.topic !== undefined && (typeof channel.topic !== 'string' || channel.topic.length > 1024))
+      || (channel.description !== undefined && (typeof channel.description !== 'string' || channel.description.length > 1024))
+      || (channel.position !== undefined && (!Number.isInteger(channel.position) || Number(channel.position) < 0 || Number(channel.position) > 1000))
+      || (channel.userLimit !== undefined && (!Number.isInteger(channel.userLimit) || Number(channel.userLimit) < 0 || Number(channel.userLimit) > 99))
+      || (channel.bitrate !== undefined && (!Number.isInteger(channel.bitrate) || Number(channel.bitrate) < 8 || Number(channel.bitrate) > 384))
+      || (channel.slowmodeSeconds !== undefined && (!Number.isInteger(channel.slowmodeSeconds) || Number(channel.slowmodeSeconds) < 0 || Number(channel.slowmodeSeconds) > 21600))
+      || (channel.nsfw !== undefined && typeof channel.nsfw !== 'boolean')
+      || (channel.private !== undefined && typeof channel.private !== 'boolean')
+      || (channel.syncPermissions !== undefined && typeof channel.syncPermissions !== 'boolean')
+      || (channel.temporary !== undefined && typeof channel.temporary !== 'boolean')
+      || (channel.overwrites !== undefined && (!Array.isArray(channel.overwrites) || channel.overwrites.length > 100))) return false
     channelIds.add(channel.id)
+  }
+
+  if (value.categories !== undefined) {
+    if (!Array.isArray(value.categories) || value.categories.length > 100) return false
+    const categoryIds = new Set<string>()
+    for (const category of value.categories) {
+      if (!isRecord(category)
+        || typeof category.id !== 'string'
+        || !/^[A-Za-z0-9_-]{1,80}$/.test(category.id)
+        || categoryIds.has(category.id)
+        || typeof category.name !== 'string'
+        || category.name.trim().length < 1
+        || category.name.length > 64
+        || (category.position !== undefined && (!Number.isInteger(category.position) || Number(category.position) < 0 || Number(category.position) > 1000))
+        || (category.private !== undefined && typeof category.private !== 'boolean')
+        || (category.syncPermissions !== undefined && typeof category.syncPermissions !== 'boolean')
+        || (category.overwrites !== undefined && (!Array.isArray(category.overwrites) || category.overwrites.length > 100))) return false
+      categoryIds.add(category.id)
+    }
   }
 
   const roleIds = new Set<string>()
@@ -901,6 +1087,11 @@ function isCommunityData(value: unknown, maximumBoostLevel = 3): value is Commun
       || Number(value.activeBoostLevel) < 0
       || Number(value.activeBoostLevel) > 3
       || Number(value.activeBoostLevel) > maximumBoostLevel)) return false
+  if (value.boostPerks !== undefined
+    && (!isRecord(value.boostPerks)
+      || typeof value.boostPerks.serverTag !== 'boolean'
+      || typeof value.boostPerks.badgePack !== 'boolean'
+      || typeof value.boostPerks.roleStyles !== 'boolean')) return false
   if (value.serverBanner !== undefined && maximumBoostLevel < 3) return false
   if (value.ownerUid !== undefined && typeof value.ownerUid !== 'string') return false
   if (value.access !== undefined
@@ -915,7 +1106,7 @@ function isCommunityData(value: unknown, maximumBoostLevel = 3): value is Commun
       && /^[a-z0-9_]{1,32}$/.test(emoji.name)
       && typeof emoji.value === 'string'
       && emoji.value.length > 0
-      && emoji.value.length <= 8)
+      && emoji.value.length <= 25_000)
   )) return false
   if (value.stickers !== undefined && (
     !Array.isArray(value.stickers)
@@ -927,7 +1118,8 @@ function isCommunityData(value: unknown, maximumBoostLevel = 3): value is Commun
         || sticker.name.length > 32
         || typeof sticker.url !== 'string') return false
       try {
-        return new URL(sticker.url).protocol === 'https:'
+        const url = new URL(sticker.url)
+        return url.protocol === 'https:' || /^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(sticker.url)
       } catch {
         return false
       }
@@ -937,8 +1129,19 @@ function isCommunityData(value: unknown, maximumBoostLevel = 3): value is Commun
   if (value.soundboard !== undefined && (
     !Array.isArray(value.soundboard)
     || value.soundboard.length > limits.soundboardSlots
-    || !value.soundboard.every((sound) => typeof sound === 'string' && allowedSoundIds.has(sound))
+    || !value.soundboard.every((sound) => typeof sound === 'string'
+      && (allowedSoundIds.has(sound) || /^custom-[A-Za-z0-9_-]{1,80}$/.test(sound)))
   )) return false
+  if (value.customSounds !== undefined) {
+    if (!Array.isArray(value.customSounds) || value.customSounds.length > 60) return false
+    if (!value.customSounds.every((sound) => isRecord(sound)
+      && typeof sound.id === 'string'
+      && /^custom-[A-Za-z0-9_-]{1,80}$/.test(sound.id)
+      && typeof sound.name === 'string'
+      && sound.name.length <= 32
+      && typeof sound.attachmentId === 'string'
+      && /^[\da-f-]{36}$/i.test(sound.attachmentId))) return false
+  }
   return true
 }
 
@@ -1154,6 +1357,10 @@ const attachmentTypesByExtension: Record<string, string> = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   txt: 'text/plain',
   zip: 'application/zip',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
 }
 
 export function attachmentContentType(fileName: string): string | null {
@@ -1237,9 +1444,62 @@ function communityTextChannel(community: CommunityRow, channelId: string): void 
   const channels = data.channels
   if (!Array.isArray(channels)) throw new HttpError(500, 'La liste des salons enregistrée est invalide.')
   const channel = channels.find((entry: unknown) => isRecord(entry) && entry.id === channelId)
-  if (!isRecord(channel) || channel.type !== 'text') {
+  if (!isRecord(channel)
+    || !['text', 'announcement', 'discussion', 'suggestion', 'commands', 'forum', 'media'].includes(String(channel.type))) {
     throw new HttpError(404, 'Ce salon textuel n’existe pas dans ce serveur.')
   }
+}
+
+async function requireCommunityChannelPermission(
+  env: Env,
+  user: AuthenticatedUser,
+  community: CommunityRow,
+  channelId: string,
+  permission: 'view' | 'send_messages',
+): Promise<void> {
+  if (community.owner_uid === user.uid) return
+  const data = parseCommunityJson(community.community_json)
+  if (!Array.isArray(data.channels)) throw new HttpError(500, 'La liste des salons enregistrée est invalide.')
+  const channel = data.channels.find((entry: unknown) => isRecord(entry) && entry.id === channelId)
+  if (!isRecord(channel)) throw new HttpError(404, 'Ce salon n’existe pas dans ce serveur.')
+
+  const member = await env.DB.prepare(
+    'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+  ).bind(community.id, user.uid).first<{ role_ids_json: string }>()
+  if (!member) throw new HttpError(403, 'Tu ne fais pas partie de ce serveur.')
+  const roleIds = new Set(parseRoleIds(member.role_ids_json))
+  if (Array.isArray(data.roles)) {
+    for (const role of data.roles) {
+      if (isRecord(role) && role.name === '@everyone' && typeof role.id === 'string') roleIds.add(role.id)
+    }
+  }
+
+  const categoryId = typeof channel.categoryId === 'string' ? channel.categoryId : ''
+  const category = Array.isArray(data.categories)
+    ? data.categories.find((entry: unknown) => isRecord(entry) && entry.id === categoryId)
+    : null
+  const synced = channel.syncPermissions !== false
+  const overwrites = [
+    ...(synced && isRecord(category) && Array.isArray(category.overwrites) ? category.overwrites : []),
+    ...(Array.isArray(channel.overwrites) ? channel.overwrites : []),
+  ]
+
+  let allowed = false
+  let denied = false
+  for (const overwrite of overwrites) {
+    if (!isRecord(overwrite) || typeof overwrite.id !== 'string') continue
+    const targetsMember = overwrite.type === 'member' && overwrite.id === user.uid
+    const targetsRole = overwrite.type === 'role' && roleIds.has(overwrite.id)
+    if (!targetsMember && !targetsRole) continue
+    const allow = Array.isArray(overwrite.allow) ? overwrite.allow : []
+    const deny = Array.isArray(overwrite.deny) ? overwrite.deny : []
+    if (deny.includes(permission) || deny.includes('*')) denied = true
+    if (allow.includes(permission) || allow.includes('*')) allowed = true
+  }
+  if (!allowed && !denied) {
+    allowed = permission === 'view'
+  }
+  if (denied || !allowed) throw new HttpError(403, 'Tu n’as pas accès à ce salon.')
 }
 
 async function requireCurrentFriendship(env: Env, firstUid: string, secondUid: string): Promise<void> {
@@ -1292,6 +1552,27 @@ function memberProfile(data: Record<string, unknown>, uid: string): { displayNam
 }
 
 async function listCommunities(env: Env, user: AuthenticatedUser): Promise<Response> {
+  try {
+    const official = await getCommunity(env, officialCommunityId).catch(() => null)
+    if (official) {
+      const existing = await env.DB.prepare(
+        'SELECT firebase_uid FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+      ).bind(officialCommunityId, user.uid).first()
+      if (!existing) {
+        const officialData = parseCommunityJson(official.community_json)
+        const everyoneRole = (officialData.roles as Array<Record<string, unknown>>).find((role) => role.name === '@everyone')
+        const userBadges = await getUserBadges(env, user.uid)
+        const roleIds = userBadges.has('owner')
+          ? ['support-founder']
+          : everyoneRole && typeof everyoneRole.id === 'string' ? [everyoneRole.id] : []
+        await env.DB.prepare(
+          'INSERT INTO community_members (community_id, firebase_uid, display_name, username, role_ids_json, joined_at) VALUES (?, ?, ?, ?, ?, ?)',
+        ).bind(officialCommunityId, user.uid, 'Membre NovaCord', user.uid.slice(0, 24), JSON.stringify(roleIds), new Date().toISOString()).run()
+      }
+    }
+  } catch (error) {
+    console.error('Official community auto-membership failed.', error)
+  }
   const rows = await env.DB.prepare(
     'SELECT c.owner_uid, c.community_json FROM communities c JOIN community_members m ON m.community_id = c.id WHERE m.firebase_uid = ? ORDER BY c.created_at ASC',
   ).bind(user.uid).all<{ owner_uid: string; community_json: string }>()
@@ -1331,19 +1612,21 @@ async function sendInvitationSystemMessage(
 ): Promise<Response> {
   const communityId = typeof data.communityId === 'string' ? data.communityId : ''
   const targetUid = typeof data.targetUid === 'string' ? data.targetUid.trim() : ''
-  const code = typeof data.inviteCode === 'string' ? data.inviteCode.trim().toUpperCase() : ''
+  const inviteValue = typeof data.inviteCode === 'string' ? data.inviteCode.trim().toLowerCase() : ''
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(communityId) || !targetUid || targetUid.length > 128 || targetUid === user.uid) {
     throw new HttpError(400, 'Les informations d’invitation sont invalides.')
   }
-  if (!/^[A-F0-9]{16}$/.test(code)) throw new HttpError(400, 'Le code d’invitation est invalide.')
-  const [community, membership, invite] = await Promise.all([
+  const isCustomInvite = /^[a-z0-9_-]{3,32}$/i.test(inviteValue)
+  const isStandardInvite = /^[A-F0-9]{16}$/i.test(inviteValue)
+  if (!isCustomInvite && !isStandardInvite) throw new HttpError(400, 'Le lien d’invitation est invalide.')
+  const [community, membership, standardInvite] = await Promise.all([
     getCommunity(env, communityId),
     env.DB.prepare(
       'SELECT firebase_uid FROM community_members WHERE community_id = ? AND firebase_uid = ?',
     ).bind(communityId, user.uid).first(),
     env.DB.prepare(
       'SELECT code, community_id, created_by_uid, expires_at, max_uses, uses, revoked FROM community_invites WHERE code = ? AND community_id = ?',
-    ).bind(code, communityId).first<{
+    ).bind(isStandardInvite ? inviteValue.toUpperCase() : '', communityId).first<{
       code: string
       community_id: string
       created_by_uid: string
@@ -1354,13 +1637,20 @@ async function sendInvitationSystemMessage(
     }>(),
   ])
   if (!membership) throw new HttpError(403, 'Tu dois être membre du serveur pour envoyer une invitation.')
-  if (
-    !invite
-    || invite.created_by_uid !== user.uid
-    || invite.revoked
-    || invite.uses >= invite.max_uses
-    || !Number.isFinite(Date.parse(invite.expires_at))
-    || Date.parse(invite.expires_at) <= Date.now()
+  if (isCustomInvite) {
+    const customInvite = await env.DB.prepare(
+      'SELECT slug, community_id, active FROM community_custom_invites WHERE slug = ? AND community_id = ?',
+    ).bind(inviteValue, communityId).first<{ slug: string; community_id: string; active: number }>()
+    if (!customInvite || !customInvite.active || !await getCustomInvitePermission(env, communityId)) {
+      throw new HttpError(404, 'Cette invitation personnalisée est désactivée ou indisponible.')
+    }
+  } else if (
+    !standardInvite
+    || standardInvite.created_by_uid !== user.uid
+    || standardInvite.revoked
+    || standardInvite.uses >= standardInvite.max_uses
+    || !Number.isFinite(Date.parse(standardInvite.expires_at))
+    || Date.parse(standardInvite.expires_at) <= Date.now()
   ) {
     throw new HttpError(404, 'Cette invitation est invalide, expirée ou complète.')
   }
@@ -1400,7 +1690,7 @@ async function sendInvitationSystemMessage(
   const conversationName = `${projectPath}/conversations/${encodeURIComponent(conversationId)}`
   const messageId = crypto.randomUUID()
   const sentAt = new Date().toISOString()
-  const inviteUrl = `${env.APP_ORIGIN.replace(/\/+$/, '')}/?invite=${encodeURIComponent(code)}`
+  const inviteUrl = `https://www.novacord.fr/?invite=${encodeURIComponent(inviteValue)}`
   const senderFields = firestoreFields(senderProfile?.fields ?? {})
   const senderName = typeof senderFields.nickname === 'string' ? senderFields.nickname.slice(0, 32) : 'un ami'
   const communityName = String(parseCommunityJson(community.community_json).name)
@@ -1510,15 +1800,18 @@ async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<s
     'name',
     'color',
     'channels',
+    'categories',
     'roles',
     'description',
     'tag',
     'icon',
     'serverBanner',
     'activeBoostLevel',
+    'boostPerks',
     'emojis',
     'stickers',
     'soundboard',
+    'customSounds',
     'access',
   ])
   if ([...changedFields].some((key) => !allowedFields.has(key))) {
@@ -1533,7 +1826,37 @@ async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<s
     if (!previous) return nextPermissions.length > 0
     return JSON.stringify(normalizeCommunityPermissions(previous.permissions).sort()) !== JSON.stringify(nextPermissions)
   })
-  const channelsChanged = changedFields.has('channels')
+  const categoriesChanged = changedFields.has('categories')
+  const existingChannels = Array.isArray(existingData.channels)
+    ? existingData.channels as Array<Record<string, unknown>>
+    : []
+  const requestedChannels = Array.isArray(community.channels)
+    ? community.channels as Array<Record<string, unknown>>
+    : []
+  const existingChannelIds = new Set(existingChannels.map((channel) => String(channel.id)))
+  const requestedChannelIds = new Set(requestedChannels.map((channel) => String(channel.id)))
+  const createdChannels = requestedChannels.filter((channel) => !existingChannelIds.has(String(channel.id)))
+  const deletedChannels = existingChannels.filter((channel) => !requestedChannelIds.has(String(channel.id)))
+  const changedChannels = requestedChannels.filter((channel) => {
+    const previous = existingChannels.find((item) => item.id === channel.id)
+    return previous !== undefined && JSON.stringify(previous) !== JSON.stringify(channel)
+  })
+  const changedOverwrites = changedChannels.some((channel) => {
+    const previous = existingChannels.find((item) => item.id === channel.id)
+    return JSON.stringify(previous?.overwrites ?? []) !== JSON.stringify(channel.overwrites ?? [])
+  })
+  const changedVoiceSettings = changedChannels.some((channel) => {
+    const previous = existingChannels.find((item) => item.id === channel.id)
+    if (!previous) return false
+    return previous.userLimit !== channel.userLimit
+      || previous.bitrate !== channel.bitrate
+  })
+  const changedPrivateAccess = changedChannels.some((channel) => {
+    const previous = existingChannels.find((item) => item.id === channel.id)
+    return previous !== undefined
+      && (previous.private !== channel.private
+        || JSON.stringify(previous.overwrites ?? []) !== JSON.stringify(channel.overwrites ?? []))
+  })
 
   if (roleStructureChanged) {
     await requireCommunityPermission(env, user, existing, 'roles.manage')
@@ -1555,13 +1878,58 @@ async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<s
       }
     }
   }
-  if (channelsChanged) {
-    await requireCommunityPermission(env, user, existing, 'channels.manage')
+  if (categoriesChanged) {
+    await requireOneOfCommunityPermissions(env, user, existing, [
+      'channels.manage',
+      'channels.manage_categories',
+    ])
+  }
+  if (createdChannels.length > 0) {
+    await requireOneOfCommunityPermissions(env, user, existing, [
+      'channels.manage',
+      'channels.create',
+      'channels.duplicate',
+    ])
+  }
+  if (deletedChannels.length > 0) {
+    await requireOneOfCommunityPermissions(env, user, existing, [
+      'channels.manage',
+      'channels.delete',
+    ])
+  }
+  if (changedChannels.length > 0) {
+    await requireOneOfCommunityPermissions(env, user, existing, [
+      'channels.manage',
+      'channels.edit',
+      'channels.move',
+      'channels.manage_settings',
+    ])
+  }
+  if (changedOverwrites) {
+    await requireOneOfCommunityPermissions(env, user, existing, [
+      'channels.manage',
+      'channels.permissions.edit',
+      'channels.manage_overwrites',
+    ])
+  }
+  if (changedPrivateAccess) {
+    await requireOneOfCommunityPermissions(env, user, existing, [
+      'channels.manage',
+      'channels.access.manage_private',
+      'channels.permissions.edit',
+    ])
+  }
+  if (changedVoiceSettings) {
+    await requireOneOfCommunityPermissions(env, user, existing, [
+      'channels.manage',
+      'voice.manage',
+      'voice.change_limit',
+    ])
   }
   if (['name', 'access', 'activeBoostLevel'].some((key) => changedFields.has(key))) {
     await requireCommunityPermission(env, user, existing, 'settings.manage')
   }
-  if (['color', 'description', 'tag', 'icon', 'serverBanner', 'emojis', 'stickers', 'soundboard']
+  if (['color', 'description', 'tag', 'icon', 'serverBanner', 'emojis', 'stickers', 'soundboard', 'customSounds', 'boostPerks']
     .some((key) => changedFields.has(key))) {
     await requireCommunityPermission(env, user, existing, 'customization.manage')
   }
@@ -1572,6 +1940,16 @@ async function updateCommunity(env: Env, user: AuthenticatedUser, data: Record<s
   const earnedLevel = getCommunityBoostLevel(boostCount?.count ?? 0)
   const requestedLevel = typeof community.activeBoostLevel === 'number' ? community.activeBoostLevel : 0
   const existingLevel = typeof existingData.activeBoostLevel === 'number' ? existingData.activeBoostLevel : 0
+  if (isRecord(community.boostPerks)) {
+    const count = boostCount?.count ?? 0
+    if ((community.boostPerks.serverTag || community.boostPerks.badgePack || community.boostPerks.roleStyles)
+      && count < 2) {
+      throw new HttpError(403, 'Un minimum de 2 boosts est requis pour ces avantages.')
+    }
+    if ((community.boostPerks.serverTag || community.boostPerks.roleStyles) && count < 3) {
+      throw new HttpError(403, 'Un minimum de 3 boosts est requis pour cet avantage.')
+    }
+  }
   if (requestedLevel > earnedLevel && requestedLevel > existingLevel) {
     throw new HttpError(403, 'Ce niveau de boosts n’est pas encore débloqué.')
   }
@@ -1649,6 +2027,88 @@ async function deleteCommunity(env: Env, user: AuthenticatedUser, data: Record<s
   return response({ deleted: true })
 }
 
+function normalizeCustomInviteSlug(value: unknown): string {
+  const slug = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(slug)) {
+    throw new HttpError(400, 'Le nom personnalisé doit contenir 3 à 32 caractères : lettres minuscules, chiffres, tirets ou tirets bas.')
+  }
+  return slug
+}
+
+async function getCustomInvitePermission(env: Env, communityId: string): Promise<boolean> {
+  const permission = await env.DB.prepare(
+    'SELECT allowed FROM community_custom_invite_permissions WHERE community_id = ?',
+  ).bind(communityId).first<{ allowed: number }>()
+  return permission?.allowed === 1
+}
+
+async function previewCustomCommunityInvite(
+  env: Env,
+  data: Record<string, unknown>,
+): Promise<Response> {
+  const slug = normalizeCustomInviteSlug(data.slug)
+  const invite = await env.DB.prepare(
+    'SELECT slug, community_id, active, uses, unique_uses FROM community_custom_invites WHERE slug = ?',
+  ).bind(slug).first<{ slug: string; community_id: string; active: number; uses: number; unique_uses: number }>()
+  if (!invite) throw new HttpError(404, 'Cette invitation personnalisée n’est plus disponible.')
+  if (!await getCustomInvitePermission(env, invite.community_id)) {
+    throw new HttpError(404, 'Cette invitation personnalisée n’est plus disponible.')
+  }
+  if (!invite.active) throw new HttpError(404, 'Cette invitation personnalisée est actuellement désactivée.')
+  const community = await getCommunity(env, invite.community_id)
+  const parsed = parseCommunityJson(community.community_json)
+  return response({
+    invite: {
+      slug: invite.slug,
+      communityId: invite.community_id,
+      communityName: String(parsed.name ?? 'Serveur NovaCord'),
+      communityIcon: typeof parsed.icon === 'string' ? parsed.icon : '',
+      communityColor: typeof parsed.color === 'string' ? parsed.color : '#806cff',
+      uses: invite.uses,
+      uniqueUses: invite.unique_uses,
+      active: true,
+    },
+  })
+}
+
+async function joinCustomCommunityInvite(
+  env: Env,
+  user: AuthenticatedUser,
+  data: Record<string, unknown>,
+): Promise<Response> {
+  const slug = normalizeCustomInviteSlug(data.slug)
+  const invite = await env.DB.prepare(
+    'SELECT slug, community_id, active FROM community_custom_invites WHERE slug = ?',
+  ).bind(slug).first<{ slug: string; community_id: string; active: number }>()
+  if (!invite || !invite.active || !await getCustomInvitePermission(env, invite.community_id)) {
+    throw new HttpError(404, 'Cette invitation personnalisée n’est plus disponible.')
+  }
+  const banned = await env.DB.prepare(
+    'SELECT firebase_uid FROM community_bans WHERE community_id = ? AND firebase_uid = ?',
+  ).bind(invite.community_id, user.uid).first()
+  if (banned) throw new HttpError(403, 'Tu es banni de ce serveur.')
+  const community = await getCommunity(env, invite.community_id)
+  const existing = await env.DB.prepare(
+    'SELECT firebase_uid FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+  ).bind(invite.community_id, user.uid).first()
+  const now = new Date().toISOString()
+  if (!existing) {
+    const displayName = typeof data.displayName === 'string' ? data.displayName.trim().slice(0, 32) : 'Membre'
+    const username = typeof data.username === 'string' ? data.username.trim().slice(0, 24) : 'membre'
+    await env.DB.prepare(
+      'INSERT INTO community_members (community_id, firebase_uid, display_name, username, role_ids_json, joined_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind(invite.community_id, user.uid, displayName, username, '[]', now).run()
+  }
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO community_custom_invite_uses (slug, firebase_uid, used_at) VALUES (?, ?, ?)',
+  ).bind(slug, user.uid, now).run()
+  await env.DB.prepare(
+    'UPDATE community_custom_invites SET uses = uses + 1, unique_uses = (SELECT COUNT(*) FROM community_custom_invite_uses WHERE slug = ?), updated_at = ? WHERE slug = ?',
+  ).bind(slug, now, slug).run()
+  await logCommunityAction(env, invite.community_id, user.uid, 'custom-invite-used', `Lien personnalisé « ${slug} » utilisé.`)
+  return response({ community: publicCommunity(parseCommunityJson(community.community_json), community.owner_uid) })
+}
+
 async function joinCommunity(
   env: Env,
   user: AuthenticatedUser,
@@ -1677,19 +2137,21 @@ async function joinCommunity(
   const userBadges = invite.community_id === officialCommunityId
     ? await getUserBadges(env, user.uid)
     : new Set<string>()
-  if (invite.community_id === officialCommunityId && !userBadges.has('owner')) {
-    throw new HttpError(403, 'Seuls les comptes portant le badge Owner peuvent rejoindre le serveur officiel.')
-  }
   const existingMembership = await env.DB.prepare(
     'SELECT firebase_uid, role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
   ).bind(invite.community_id, user.uid).first<{ firebase_uid: string; role_ids_json: string }>()
   if (existingMembership) {
     if (invite.community_id === officialCommunityId && userBadges.has('owner')) {
       const currentRoleIds = parseRoleIds(existingMembership.role_ids_json)
-      if (!currentRoleIds.includes('official-owner')) {
+      const normalizedRoleIds = currentRoleIds
+        .filter((roleId) => roleId !== 'official-owner')
+      if (!normalizedRoleIds.includes('support-founder')) {
+        normalizedRoleIds.push('support-founder')
+      }
+      if (JSON.stringify(normalizedRoleIds) !== JSON.stringify(currentRoleIds)) {
         await env.DB.prepare(
           'UPDATE community_members SET role_ids_json = ? WHERE community_id = ? AND firebase_uid = ?',
-        ).bind(JSON.stringify([...currentRoleIds, 'official-owner']), invite.community_id, user.uid).run()
+        ).bind(JSON.stringify(normalizedRoleIds), invite.community_id, user.uid).run()
       }
     }
     return response({ community: publicCommunity(community, communityRow.owner_uid) })
@@ -1701,7 +2163,7 @@ async function joinCommunity(
   const profile = memberProfile(data, user.uid)
   const defaultRole = (community.roles as Array<Record<string, unknown>>).find((role) => role.name === '@everyone')
   const roleIds = invite.community_id === officialCommunityId && userBadges.has('owner')
-    ? ['official-owner']
+    ? ['support-founder']
     : defaultRole && typeof defaultRole.id === 'string' ? [defaultRole.id] : []
   const now = new Date().toISOString()
   const inviteUse = await env.DB.prepare(
@@ -1711,8 +2173,77 @@ async function joinCommunity(
   await env.DB.prepare(
     'INSERT INTO community_members (community_id, firebase_uid, display_name, username, role_ids_json, joined_at) VALUES (?, ?, ?, ?, ?, ?)',
   ).bind(invite.community_id, user.uid, profile.displayName, profile.username, JSON.stringify(roleIds), now).run()
+  const settings = await getServerSettings(env, communityRow)
+  const welcome = isRecord(settings.welcomeSettings) ? settings.welcomeSettings : {}
+  const welcomeModuleEnabled = await isNativeBotModuleEnabled(env, invite.community_id, 'welcome')
+  if (welcomeModuleEnabled !== false && welcome.enabled === true && typeof welcome.channelId === 'string' && welcome.channelId) {
+    const memberCountRow = await env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM community_members WHERE community_id = ?',
+    ).bind(invite.community_id).first<{ count: number }>()
+    const memberCount = memberCountRow?.count ?? 1
+    const messageText = String(welcome.description ?? 'Bienvenue sur {server}.')
+      .replaceAll('{user}', `@${profile.username}`)
+      .replaceAll('{username}', profile.username)
+      .replaceAll('{server}', String(parseCommunityJson(communityRow.community_json).name))
+      .replaceAll('{memberCount}', String(memberCount))
+    await env.DB.prepare(
+      'INSERT INTO community_messages (id, community_id, channel_id, sender_uid, author, message_text, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).bind(
+      crypto.randomUUID(),
+      communityRow.id,
+      welcome.channelId,
+      NOVACORD_SYSTEM_UID,
+      'NovaCord',
+      messageText,
+      '[]',
+      now,
+    ).run()
+  }
+
   await logCommunityAction(env, invite.community_id, user.uid, 'member-joined', `${profile.displayName} a rejoint le serveur.`, user.uid)
   return response({ community: publicCommunity(community, communityRow.owner_uid) })
+}
+
+async function callHostingProvider(
+  env: Env,
+  botId: string,
+  communityId: string,
+  action: 'start' | 'stop' | 'restart' | 'redeploy' | 'pause' | 'resume',
+  payload: Record<string, unknown>,
+): Promise<{ ok: true; processId?: string; deploymentId?: string } | { ok: false; error: string }> {
+  if (!env.HOSTING_PROVIDER_URL || !env.HOSTING_PROVIDER_SECRET) {
+    return { ok: false, error: 'Aucun orchestrateur Docker persistant n’est configuré.' }
+  }
+  let providerUrl: URL
+  try {
+    providerUrl = new URL(env.HOSTING_PROVIDER_URL)
+  } catch {
+    return { ok: false, error: 'L’adresse de l’orchestrateur d’hébergement est invalide.' }
+  }
+  try {
+    const response = await fetch(providerUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.HOSTING_PROVIDER_SECRET}`,
+      },
+      body: JSON.stringify({ botId, communityId, action, payload }),
+    })
+    const body = await response.json().catch(() => null) as Record<string, unknown> | null
+    if (!response.ok || !body || body.ok !== true) {
+      return {
+        ok: false,
+        error: typeof body?.error === 'string' ? body.error : `Orchestrateur indisponible (${response.status}).`,
+      }
+    }
+    return {
+      ok: true,
+      processId: typeof body.processId === 'string' ? body.processId : undefined,
+      deploymentId: typeof body.deploymentId === 'string' ? body.deploymentId : undefined,
+    }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Connexion à l’orchestrateur impossible.' }
+  }
 }
 
 async function previewCommunityInvite(
@@ -1774,6 +2305,7 @@ async function listCommunityMessages(
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(channelId)) throw new HttpError(400, 'Identifiant de salon invalide.')
   await requireCommunityPermission(env, user, community, 'channels.view')
   communityTextChannel(community, channelId)
+  await requireCommunityChannelPermission(env, user, community, channelId, 'view')
   const rows = await env.DB.prepare(
     'SELECT id, sender_uid, author, message_text, attachments_json, created_at FROM community_messages WHERE community_id = ? AND channel_id = ? ORDER BY created_at DESC LIMIT 100',
   ).bind(community.id, channelId).all<CommunityMessageRow>()
@@ -1788,6 +2320,52 @@ async function listCommunityMessages(
   return response({ messages })
 }
 
+async function deleteCommunityMessage(
+  env: Env,
+  user: AuthenticatedUser,
+  community: CommunityRow,
+  data: Record<string, unknown>,
+): Promise<Response> {
+  const channelId = typeof data.channelId === 'string' ? data.channelId : ''
+  const messageId = typeof data.messageId === 'string' ? data.messageId : ''
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(channelId) || !messageId) {
+    throw new HttpError(400, 'Salon ou message invalide.')
+  }
+  communityTextChannel(community, channelId)
+  await requireCommunityChannelPermission(env, user, community, channelId, 'view')
+  const row = await env.DB.prepare(
+    'SELECT sender_uid FROM community_messages WHERE id = ? AND community_id = ? AND channel_id = ?',
+  ).bind(messageId, community.id, channelId).first<{ sender_uid: string }>()
+  if (!row) throw new HttpError(404, 'Ce message est introuvable.')
+  if (row.sender_uid === user.uid) {
+    if (community.owner_uid !== user.uid) {
+      await requireCommunityPermission(env, user, community, 'messages.delete_own')
+    }
+  } else {
+    if (community.owner_uid !== user.uid) {
+      const staffRoleIds = new Set(['support-founder', 'support-admin', 'support-responsible', 'support-moderator', 'support-support'])
+      const member = await env.DB.prepare(
+        'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+      ).bind(community.id, user.uid).first<{ role_ids_json: string }>()
+      const memberRoles = parseRoleIds(member?.role_ids_json ?? '[]')
+      if (!memberRoles.some((roleId) => staffRoleIds.has(roleId))) {
+        await requireCommunityPermission(env, user, community, 'messages.delete_all')
+      }
+    }
+  }
+  await env.DB.prepare(
+    'DELETE FROM community_messages WHERE id = ? AND community_id = ? AND channel_id = ?',
+  ).bind(messageId, community.id, channelId).run()
+  await logCommunityAction(
+    env,
+    community.id,
+    user.uid,
+    'message-deleted',
+    `Message ${messageId} supprimé dans le salon ${channelId}.`,
+  )
+  return response({ deleted: true })
+}
+
 async function sendCommunityMessage(
   env: Env,
   user: AuthenticatedUser,
@@ -1800,6 +2378,7 @@ async function sendCommunityMessage(
   if (text.length > 2000) throw new HttpError(400, 'Un message ne peut pas dépasser 2 000 caractères.')
   await requireCommunityPermission(env, user, community, 'messages.send')
   communityTextChannel(community, channelId)
+  await requireCommunityChannelPermission(env, user, community, channelId, 'send_messages')
   const attachments = await validateUploadedAttachments(env, data.attachmentIds, user, {
     type: 'server',
     communityId: community.id,
@@ -1830,6 +2409,109 @@ async function sendCommunityMessage(
     JSON.stringify(message.attachments),
     message.createdAt,
   ).run()
+  if (text) {
+    const bot = await env.DB.prepare(
+      'SELECT id, name, enabled, code_language, code_source FROM native_bots WHERE community_id = ?',
+    ).bind(community.id).first<{ id: string; name: string; enabled: number; code_language: 'javascript' | 'python'; code_source: string }>()
+    if (bot?.enabled === 1) {
+      const normalizedText = text.trim().replace(/^\/+/, '').trim().toLocaleLowerCase()
+      const commandModule = await env.DB.prepare(
+        `SELECT enabled FROM native_bot_modules
+         WHERE bot_id = ? AND community_id = ? AND module_id = 'commands'`,
+      ).bind(bot.id, community.id).first<{ enabled: number }>()
+      if (commandModule?.enabled === 1) {
+        const command = await env.DB.prepare(
+          `SELECT trigger_text, response_text
+           FROM native_bot_commands
+           WHERE bot_id = ? AND community_id = ? AND enabled = 1
+           ORDER BY length(trigger_text) DESC`,
+        ).bind(bot.id, community.id).all<{ trigger_text: string; response_text: string }>()
+        const matched = command.results.find((item) =>
+          normalizedText === item.trigger_text.toLocaleLowerCase()
+          || normalizedText.startsWith(`${item.trigger_text.toLocaleLowerCase()} `)
+        )
+        if (matched) {
+          await env.DB.prepare(
+            'INSERT INTO community_messages (id, community_id, channel_id, sender_uid, author, message_text, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          ).bind(
+            crypto.randomUUID(),
+            community.id,
+            channelId,
+            'novacord-native-bot',
+            bot.name,
+            matched.response_text,
+            '[]',
+            new Date().toISOString(),
+          ).run()
+        }
+      }
+      const automationModule = await env.DB.prepare(
+        `SELECT enabled FROM native_bot_modules
+         WHERE bot_id = ? AND community_id = ? AND module_id = 'automations'`,
+      ).bind(bot.id, community.id).first<{ enabled: number }>()
+      if (automationModule?.enabled === 1) {
+        const automations = await env.DB.prepare(
+          `SELECT trigger_value, actions_json
+           FROM native_bot_automations
+           WHERE bot_id = ? AND community_id = ? AND enabled = 1 AND trigger_type = 'message'
+           ORDER BY created_at DESC`,
+        ).bind(bot.id, community.id).all<{ trigger_value: string; actions_json: string }>()
+        for (const automation of automations.results) {
+          const triggerValue = automation.trigger_value.trim().toLocaleLowerCase()
+          if (triggerValue && !normalizedText.includes(triggerValue)) continue
+          let actions: unknown[] = []
+          try { actions = JSON.parse(automation.actions_json) as unknown[] } catch {}
+          for (const action of actions.slice(0, 5)) {
+            if (!isRecord(action) || action.type !== 'send_message' || typeof action.value !== 'string') continue
+            const responseText = action.value.trim().slice(0, 2000)
+            if (!responseText) continue
+            await env.DB.prepare(
+              'INSERT INTO community_messages (id, community_id, channel_id, sender_uid, author, message_text, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            ).bind(
+              crypto.randomUUID(),
+              community.id,
+              channelId,
+              'novacord-native-bot',
+              bot.name,
+              responseText,
+              '[]',
+              new Date().toISOString(),
+            ).run()
+          }
+        }
+      }
+      if (bot.code_source.trim()) {
+        const codeResult = await runNativeBotCode(
+          env,
+          bot.id,
+          community.id,
+          user.uid,
+          bot.code_language,
+          bot.code_source,
+          { type: 'message', text, channelId, authorUid: user.uid },
+        )
+        if (codeResult.status === 'ok' && isRecord(codeResult.result)) {
+          const messages = Array.isArray(codeResult.result.messages)
+            ? codeResult.result.messages.filter((item): item is string => typeof item === 'string')
+            : []
+          for (const responseText of messages.slice(0, 5)) {
+            await env.DB.prepare(
+              'INSERT INTO community_messages (id, community_id, channel_id, sender_uid, author, message_text, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            ).bind(
+              crypto.randomUUID(),
+              community.id,
+              channelId,
+              'novacord-native-bot',
+              bot.name,
+              responseText.trim().slice(0, 2000),
+              '[]',
+              new Date().toISOString(),
+            ).run()
+          }
+        }
+      }
+    }
+  }
   return response({ message })
 }
 
@@ -1878,6 +2560,7 @@ async function uploadAttachment(request: Request, env: Env): Promise<Response> {
     const community = await getCommunity(env, submittedCommunityId)
     await requireCommunityPermission(env, user, community, 'messages.send')
     communityTextChannel(community, submittedChannelId)
+    await requireCommunityChannelPermission(env, user, community, submittedChannelId, 'send_messages')
     scopeType = 'server'
     communityId = community.id
     channelId = submittedChannelId
@@ -1934,6 +2617,7 @@ async function downloadAttachment(request: Request, env: Env): Promise<Response>
     const community = await getCommunity(env, attachment.community_id)
     await requireCommunityPermission(env, user, community, 'channels.view')
     communityTextChannel(community, attachment.channel_id)
+    await requireCommunityChannelPermission(env, user, community, attachment.channel_id, 'view')
   }
   const object = await env.ATTACHMENTS.get(attachment.object_key)
   if (!object) throw new HttpError(404, 'Le fichier n’est plus disponible.')
@@ -1948,6 +2632,454 @@ async function downloadAttachment(request: Request, env: Env): Promise<Response>
   return new Response(object.body, { headers })
 }
 
+async function handleProfileAvatarBackend(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url)
+  if (request.method === 'GET') {
+    const uid = url.searchParams.get('uid') ?? ''
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) throw new HttpError(400, 'Identifiant de profil invalide.')
+    const object = await env.ATTACHMENTS.get(`profiles/${uid}/avatar`)
+    if (!object) throw new HttpError(404, 'Aucun avatar de profil trouvé.')
+    const contentType = object.httpMetadata?.contentType ?? 'application/octet-stream'
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(contentType)) {
+      throw new HttpError(415, 'Type d’avatar invalide.')
+    }
+    return new Response(object.body, {
+      headers: {
+        'Content-Type': contentType,
+        'Cache-Control': 'public, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    })
+  }
+  if (request.method !== 'POST') throw new HttpError(405, 'Méthode non autorisée.')
+  const user = await authenticate(request, env)
+  const declaredLength = Number(request.headers.get('Content-Length') ?? 0)
+  if (declaredLength > 10 * 1024 * 1024 + 65_536) throw new HttpError(413, 'La photo de profil ne peut pas dépasser 10 Mo.')
+  let form: FormData
+  try {
+    form = await request.formData()
+  } catch {
+    throw new HttpError(400, 'Le formulaire d’avatar est invalide.')
+  }
+  const file = form.get('file')
+  if (!(file instanceof File)) throw new HttpError(400, 'Sélectionne une photo de profil.')
+  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+    throw new HttpError(415, 'Formats d’avatar acceptés : PNG, JPG, WEBP ou GIF.')
+  }
+  if (file.size < 1 || file.size > 10 * 1024 * 1024) throw new HttpError(413, 'La photo de profil doit faire au maximum 10 Mo.')
+
+  const objectKey = `profiles/${user.uid}/avatar`
+  await env.ATTACHMENTS.put(objectKey, file.stream(), { httpMetadata: { contentType: file.type } })
+  const publicUrl = `${new URL(request.url).origin}/api/backend/profile-avatar?uid=${encodeURIComponent(user.uid)}&v=${Date.now()}`
+  return response({ url: publicUrl })
+}
+
+type ExternalProvider = 'spotify' | 'github' | 'youtube' | 'twitch'
+
+function isExternalProvider(value: unknown): value is ExternalProvider {
+  return value === 'spotify' || value === 'github' || value === 'youtube' || value === 'twitch'
+}
+
+function externalOAuthCallbackOrigin(): string {
+  return 'https://www.novacord.fr'
+}
+
+function externalOAuthRedirectUri(env: Env, provider: ExternalProvider): string {
+  const workerOrigin = env.WORKER_PUBLIC_URL || 'https://novacord-api.nexdeskai-support.workers.dev'
+  return `${workerOrigin.replace(/\/+$/, '')}/api/oauth/${provider}/callback`
+}
+
+async function startExternalOAuth(
+  env: Env,
+  user: AuthenticatedUser,
+  provider: ExternalProvider,
+): Promise<{ authorizeUrl: string }> {
+  const state = crypto.randomUUID()
+  const now = new Date()
+  const expiresAt = new Date(now.getTime() + 10 * 60 * 1000)
+  await env.DB.prepare(
+    'INSERT INTO external_oauth_states (state, provider, firebase_uid, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
+  ).bind(state, provider, user.uid, expiresAt.toISOString(), now.toISOString()).run()
+  const redirectUri = externalOAuthRedirectUri(env, provider)
+  let authorizeUrl = ''
+  if (provider === 'spotify') {
+    authorizeUrl = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+      response_type: 'code',
+      client_id: env.SPOTIFY_CLIENT_ID,
+      redirect_uri: redirectUri,
+      scope: 'user-read-email user-read-private user-read-currently-playing user-read-playback-state',
+      state,
+      show_dialog: 'true',
+    }).toString()
+  } else if (provider === 'github') {
+    authorizeUrl = 'https://github.com/login/oauth/authorize?' + new URLSearchParams({
+      client_id: env.GITHUB_CLIENT_ID,
+      redirect_uri: redirectUri,
+      scope: 'read:user user:email',
+      state,
+      allow_signup: 'true',
+    }).toString()
+  } else if (provider === 'youtube') {
+    if (!env.GOOGLE_OAUTH_CLIENT_ID?.endsWith('.apps.googleusercontent.com')) {
+      throw new HttpError(503, 'Google OAuth n’est pas configuré correctement. Vérifie GOOGLE_OAUTH_CLIENT_ID.')
+    }
+    if (!env.GOOGLE_OAUTH_CLIENT_SECRET) {
+      throw new HttpError(503, 'Google OAuth n’est pas configuré correctement. Vérifie GOOGLE_OAUTH_CLIENT_SECRET.')
+    }
+    authorizeUrl = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+      response_type: 'code',
+      client_id: env.GOOGLE_OAUTH_CLIENT_ID,
+      redirect_uri: redirectUri,
+      scope: 'openid email profile https://www.googleapis.com/auth/youtube.readonly',
+      state,
+      access_type: 'offline',
+      include_granted_scopes: 'true',
+      prompt: 'consent',
+    }).toString()
+  } else {
+    authorizeUrl = 'https://id.twitch.tv/oauth2/authorize?' + new URLSearchParams({
+      response_type: 'code',
+      client_id: env.TWITCH_CLIENT_ID,
+      redirect_uri: redirectUri,
+      scope: 'openid user:read:email',
+      state,
+      force_verify: 'true',
+    }).toString()
+  }
+  if (!authorizeUrl.includes('=') || authorizeUrl.includes('client_id=&')) {
+    throw new HttpError(503, `OAuth ${provider} n’est pas configuré. Ajoute les identifiants dans les variables du Worker.`)
+  }
+  return { authorizeUrl }
+}
+
+async function listExternalProfileConnections(env: Env, user: AuthenticatedUser): Promise<Response> {
+  await env.DB.prepare(
+    'DELETE FROM external_oauth_states WHERE expires_at < ?',
+  ).bind(new Date().toISOString()).run()
+  const rows = await env.DB.prepare(
+    'SELECT provider, provider_user_id, username, display_name, avatar_url, connected_at, updated_at FROM external_profile_connections WHERE firebase_uid = ?',
+  ).bind(user.uid).all<{
+    provider: string
+    provider_user_id: string
+    username: string | null
+    display_name: string | null
+    avatar_url: string | null
+    connected_at: string
+    updated_at: string
+  }>()
+  const connections = await Promise.all(rows.results.map(async (row) => ({
+    provider: row.provider,
+    providerUserId: row.provider_user_id,
+    username: row.username,
+    displayName: row.display_name,
+    avatarUrl: row.avatar_url,
+    connectedAt: row.connected_at,
+    updatedAt: row.updated_at,
+    activity: row.provider === 'spotify'
+    ? await getSpotifyActivity(env, user.uid)
+    : null,
+  })))
+  return response({
+    connections,
+  })
+}
+
+async function disconnectExternalProfileConnection(
+  env: Env,
+  user: AuthenticatedUser,
+  provider: unknown,
+): Promise<Response> {
+  if (!isExternalProvider(provider)) throw new HttpError(400, 'Service externe invalide.')
+  await env.DB.prepare(
+    'DELETE FROM external_profile_connections WHERE firebase_uid = ? AND provider = ?',
+  ).bind(user.uid, provider).run()
+  return response({ disconnected: true, provider })
+}
+
+async function refreshSpotifyAccessToken(env: Env, firebaseUid: string, refreshToken: string): Promise<string | null> {
+  const basic = btoa(`${env.SPOTIFY_CLIENT_ID}:${env.SPOTIFY_CLIENT_SECRET}`)
+  const tokenResponse = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST',
+    headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken }).toString(),
+  })
+  const token = await tokenResponse.json().catch(() => null) as {
+    access_token?: string
+    refresh_token?: string
+    expires_in?: number
+  } | null
+  if (!tokenResponse.ok || !token?.access_token) return null
+  const now = new Date()
+  const expiresAt = new Date(now.getTime() + Math.max(60, token.expires_in ?? 3600) * 1000).toISOString()
+  await env.DB.prepare(
+    `UPDATE external_profile_connections
+     SET access_token = ?, refresh_token = COALESCE(?, refresh_token), token_expires_at = ?, updated_at = ?
+     WHERE firebase_uid = ? AND provider = 'spotify'`,
+  ).bind(token.access_token, token.refresh_token ?? null, expiresAt, now.toISOString(), firebaseUid).run()
+  return token.access_token
+}
+
+async function getSpotifyActivity(env: Env, firebaseUid: string): Promise<Record<string, unknown> | null> {
+  const row = await env.DB.prepare(
+    `SELECT access_token, refresh_token, token_expires_at
+     FROM external_profile_connections
+     WHERE firebase_uid = ? AND provider = 'spotify'`,
+  ).bind(firebaseUid).first<{ access_token: string | null; refresh_token: string | null; token_expires_at: string | null }>()
+  if (!row?.access_token) return null
+
+  let accessToken = row.access_token
+  if (row.token_expires_at && Date.parse(row.token_expires_at) <= Date.now() + 60_000 && row.refresh_token) {
+    accessToken = await refreshSpotifyAccessToken(env, firebaseUid, row.refresh_token) ?? accessToken
+  }
+
+  const response = await fetch('https://api.spotify.com/v1/me/player/currently-playing', {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  })
+  if (response.status === 204) return null
+  if (response.status === 401 && row.refresh_token) {
+    accessToken = await refreshSpotifyAccessToken(env, firebaseUid, row.refresh_token) ?? ''
+    if (!accessToken) return null
+    const retry = await fetch('https://api.spotify.com/v1/me/player/currently-playing', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
+    if (retry.status === 204) return null
+    if (!retry.ok) return null
+    const retryBody = await retry.json().catch(() => null) as {
+      is_playing?: boolean
+      item?: { name?: string; artists?: Array<{ name?: string }>; album?: { name?: string; images?: Array<{ url?: string }> }; external_urls?: { spotify?: string } }
+    } | null
+    if (!retryBody?.is_playing || !retryBody.item) return null
+    const item = retryBody.item
+    return {
+      provider: 'spotify',
+      title: item.name ?? 'Musique',
+      artist: item.artists?.map((artist) => artist.name).filter(Boolean).join(', ') || 'Spotify',
+      album: item.album?.name ?? '',
+      coverUrl: item.album?.images?.[0]?.url ?? null,
+      url: item.external_urls?.spotify ?? null,
+    }
+  }
+  if (!response.ok) return null
+  const body = await response.json().catch(() => null) as {
+    is_playing?: boolean
+    item?: { name?: string; artists?: Array<{ name?: string }>; album?: { name?: string; images?: Array<{ url?: string }> }; external_urls?: { spotify?: string } }
+  } | null
+  if (!body?.is_playing || !body.item) return null
+  const item = body.item
+  return {
+    provider: 'spotify',
+    title: item.name ?? 'Musique',
+    artist: item.artists?.map((artist) => artist.name).filter(Boolean).join(', ') || 'Spotify',
+    album: item.album?.name ?? '',
+    coverUrl: item.album?.images?.[0]?.url ?? null,
+    url: item.external_urls?.spotify ?? null,
+  }
+}
+
+async function handleExternalOAuthCallback(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url)
+  const providerSegment = url.pathname.split('/').filter(Boolean).at(-2) ?? ''
+  if (!isExternalProvider(providerSegment)) {
+    return Response.redirect(`${externalOAuthCallbackOrigin()}/?external_connection=invalid&status=failed`, 302)
+  }
+  const code = url.searchParams.get('code') ?? ''
+  const state = url.searchParams.get('state') ?? ''
+  const stateRow = await env.DB.prepare(
+    'SELECT provider, firebase_uid, expires_at FROM external_oauth_states WHERE state = ?',
+  ).bind(state).first<{ provider: string; firebase_uid: string; expires_at: string }>()
+  if (!code || !stateRow || stateRow.provider !== providerSegment || Date.parse(stateRow.expires_at) <= Date.now()) {
+    return Response.redirect(`${externalOAuthCallbackOrigin()}/?external_connection=${providerSegment}&status=failed`, 302)
+  }
+  const redirectUri = externalOAuthRedirectUri(env, providerSegment)
+  let profileUserId = ''
+  let username: string | null = null
+  let displayName: string | null = null
+  let avatarUrl: string | null = null
+  let accessToken: string | null = null
+  let refreshToken: string | null = null
+  let tokenExpiresAt: string | null = null
+  try {
+    if (providerSegment === 'github') {
+      const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: env.GITHUB_CLIENT_ID,
+          client_secret: env.GITHUB_CLIENT_SECRET,
+          code,
+          redirect_uri: redirectUri,
+        }).toString(),
+      })
+      const token = await tokenResponse.json() as { access_token?: string }
+      if (!token.access_token) throw new Error('GitHub token missing')
+      accessToken = token.access_token
+      const profileResponse = await fetch('https://api.github.com/user', {
+        headers: { Authorization: `Bearer ${token.access_token}`, 'User-Agent': 'NovaCord' },
+      })
+      const profile = await profileResponse.json() as { id?: number; login?: string; name?: string; avatar_url?: string }
+      if (!profileResponse.ok || !profile.id) throw new Error('GitHub profile missing')
+      profileUserId = String(profile.id)
+      username = profile.login ?? null
+      displayName = profile.name ?? profile.login ?? null
+      avatarUrl = profile.avatar_url ?? null
+    } else if (providerSegment === 'spotify') {
+      const basic = btoa(`${env.SPOTIFY_CLIENT_ID}:${env.SPOTIFY_CLIENT_SECRET}`)
+      const tokenResponse = await fetch('https://accounts.spotify.com/api/token', {
+        method: 'POST',
+        headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri }).toString(),
+      })
+      const tokenBody = await tokenResponse.text()
+      let token: { access_token?: string; refresh_token?: string; expires_in?: number; error?: string; error_description?: string } = {}
+      try {
+        token = JSON.parse(tokenBody) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string; error_description?: string }
+      } catch {
+        throw new Error(`Spotify token exchange returned non-JSON (${tokenResponse.status}): ${tokenBody.slice(0, 160)}`)
+      }
+      if (!tokenResponse.ok || !token.access_token) {
+        throw new Error(`Spotify token exchange failed (${tokenResponse.status}): ${token.error_description || token.error || 'missing access token'}`)
+      }
+      accessToken = token.access_token
+      refreshToken = token.refresh_token ?? null
+      tokenExpiresAt = new Date(Date.now() + Math.max(60, token.expires_in ?? 3600) * 1000).toISOString()
+      const profileResponse = await fetch('https://api.spotify.com/v1/me', {
+        headers: { Authorization: `Bearer ${token.access_token}` },
+      })
+      const profileBody = await profileResponse.text()
+      let profile: { id?: string; display_name?: string; images?: Array<{ url?: string }>; error?: { message?: string } } = {}
+      try {
+        profile = JSON.parse(profileBody) as { id?: string; display_name?: string; images?: Array<{ url?: string }>; error?: { message?: string } }
+      } catch {
+        throw new Error(`Spotify profile returned non-JSON (${profileResponse.status}): ${profileBody.slice(0, 160)}`)
+      }
+      if (!profileResponse.ok || !profile.id) {
+        throw new Error(`Spotify profile failed (${profileResponse.status}): ${profile.error?.message || 'missing profile id'}`)
+      }
+      profileUserId = profile.id
+      username = profile.id
+      displayName = profile.display_name ?? profile.id
+      avatarUrl = profile.images?.[0]?.url ?? null
+    } else if (providerSegment === 'youtube') {
+      const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          client_id: env.GOOGLE_OAUTH_CLIENT_ID,
+          client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET,
+          redirect_uri: redirectUri,
+        }).toString(),
+      })
+      const token = await tokenResponse.json() as { access_token?: string; refresh_token?: string; expires_in?: number }
+      if (!token.access_token) throw new Error('Google token missing')
+      accessToken = token.access_token
+      refreshToken = token.refresh_token ?? null
+      tokenExpiresAt = new Date(Date.now() + Math.max(60, token.expires_in ?? 3600) * 1000).toISOString()
+      const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${token.access_token}` },
+      })
+      const profile = await profileResponse.json() as { sub?: string; name?: string; picture?: string }
+      if (!profileResponse.ok || !profile.sub) throw new Error('Google profile missing')
+      profileUserId = profile.sub
+      displayName = profile.name ?? null
+      avatarUrl = profile.picture ?? null
+    } else {
+      const tokenResponse = await fetch('https://id.twitch.tv/oauth2/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          client_id: env.TWITCH_CLIENT_ID,
+          client_secret: env.TWITCH_CLIENT_SECRET,
+          redirect_uri: redirectUri,
+        }).toString(),
+      })
+      const token = await tokenResponse.json() as { access_token?: string; refresh_token?: string; expires_in?: number }
+      if (!token.access_token) throw new Error('Twitch token missing')
+      accessToken = token.access_token
+      refreshToken = token.refresh_token ?? null
+      tokenExpiresAt = new Date(Date.now() + Math.max(60, token.expires_in ?? 3600) * 1000).toISOString()
+      const profileResponse = await fetch('https://api.twitch.tv/helix/users', {
+        headers: { Authorization: `Bearer ${token.access_token}`, 'Client-Id': env.TWITCH_CLIENT_ID },
+      })
+      const profileResult = await profileResponse.json() as { data?: Array<{ id?: string; login?: string; display_name?: string; profile_image_url?: string }> }
+      const profile = profileResult.data?.[0]
+      if (!profileResponse.ok || !profile?.id) throw new Error('Twitch profile missing')
+      profileUserId = profile.id
+      username = profile.login ?? null
+      displayName = profile.display_name ?? profile.login ?? null
+      avatarUrl = profile.profile_image_url ?? null
+    }
+  } catch (error) {
+    console.error(`OAuth ${providerSegment} callback failed`, error)
+    const detail = error instanceof Error ? error.message : ''
+    const reason = providerSegment === 'spotify' && detail.includes('Active premium subscription required')
+      ? '&reason=spotify-premium-required'
+      : ''
+    return Response.redirect(`${externalOAuthCallbackOrigin()}/?external_connection=${providerSegment}&status=failed${reason}`, 302)
+  }
+  const now = new Date().toISOString()
+  await env.DB.prepare(`
+    INSERT INTO external_profile_connections
+      (firebase_uid, provider, provider_user_id, username, display_name, avatar_url, connected_at, updated_at, access_token, refresh_token, token_expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(firebase_uid, provider) DO UPDATE SET
+      provider_user_id = excluded.provider_user_id,
+      username = excluded.username,
+      display_name = excluded.display_name,
+      avatar_url = excluded.avatar_url,
+      updated_at = excluded.updated_at,
+      access_token = excluded.access_token,
+      refresh_token = excluded.refresh_token,
+      token_expires_at = excluded.token_expires_at
+  `).bind(stateRow.firebase_uid, providerSegment, profileUserId, username, displayName, avatarUrl, now, now, accessToken, refreshToken, tokenExpiresAt).run()
+  await env.DB.prepare('DELETE FROM external_oauth_states WHERE state = ?').bind(state).run()
+  return Response.redirect(`${externalOAuthCallbackOrigin()}/?external_connection=${providerSegment}&status=connected`, 302)
+}
+
+async function handleProfileBannerBackend(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url)
+  if (request.method === 'GET') {
+    const uid = url.searchParams.get('uid') ?? ''
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) throw new HttpError(400, 'Identifiant de profil invalide.')
+    const object = await env.ATTACHMENTS.get(`profiles/${uid}/banner`)
+    if (!object) throw new HttpError(404, 'Aucune bannière de profil trouvée.')
+    const contentType = object.httpMetadata?.contentType ?? 'application/octet-stream'
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(contentType)) {
+      throw new HttpError(415, 'Type de bannière invalide.')
+    }
+    return new Response(object.body, {
+      headers: {
+        'Content-Type': contentType,
+        'Cache-Control': 'public, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    })
+  }
+  if (request.method !== 'POST') throw new HttpError(405, 'Méthode non autorisée.')
+  const user = await authenticate(request, env)
+  const declaredLength = Number(request.headers.get('Content-Length') ?? 0)
+  if (declaredLength > 10 * 1024 * 1024 + 65_536) throw new HttpError(413, 'La bannière ne peut pas dépasser 10 Mo.')
+  let form: FormData
+  try {
+    form = await request.formData()
+  } catch {
+    throw new HttpError(400, 'Le formulaire de bannière est invalide.')
+  }
+  const file = form.get('file')
+  if (!(file instanceof File)) throw new HttpError(400, 'Sélectionne une bannière.')
+  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+    throw new HttpError(415, 'Formats de bannière acceptés : PNG, JPG, WEBP ou GIF.')
+  }
+  if (file.size < 1 || file.size > 10 * 1024 * 1024) throw new HttpError(413, 'La bannière doit faire au maximum 10 Mo.')
+  const objectKey = `profiles/${user.uid}/banner`
+  await env.ATTACHMENTS.put(objectKey, file.stream(), { httpMetadata: { contentType: file.type } })
+  const publicUrl = `${new URL(request.url).origin}/api/backend/profile-banner?uid=${encodeURIComponent(user.uid)}&v=${Date.now()}`
+  return response({ url: publicUrl })
+}
+
 async function handleAttachmentBackend(request: Request, env: Env): Promise<Response> {
   try {
     if (request.method === 'POST') return await uploadAttachment(request, env)
@@ -1960,6 +3092,140 @@ async function handleAttachmentBackend(request: Request, env: Env): Promise<Resp
       { error: error instanceof HttpError ? error.message : 'Le service de fichiers est momentanément indisponible.' },
       status,
     )
+  }
+}
+
+async function handleNativeBotPackageBackend(request: Request, env: Env): Promise<Response> {
+  try {
+    if (request.method !== 'POST') return response({ error: 'Méthode non autorisée.' }, 405)
+    const user = await authenticate(request, env)
+    const form = await request.formData()
+    const communityId = form.get('communityId')
+    const file = form.get('package')
+    const manifestText = form.get('manifest')
+    const source = form.get('source')
+    const language = form.get('language')
+    const entrypoint = form.get('entrypoint')
+    if (typeof communityId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(communityId)) {
+      throw new HttpError(400, 'Identifiant du serveur invalide.')
+    }
+    if (
+      !file
+      || typeof file !== 'object'
+      || !('name' in file)
+      || !('arrayBuffer' in file)
+      || typeof (file as { name?: unknown }).name !== 'string'
+      || !(file as { name: string }).name.toLowerCase().endsWith('.zip')
+    ) {
+      throw new HttpError(400, 'Sélectionne un fichier ZIP.')
+    }
+    const packageFile = file as Blob & { name: string }
+    if (packageFile.size > 100 * 1024 * 1024) throw new HttpError(413, 'Le package doit faire 100 Mo maximum.')
+    const community = await getCommunity(env, communityId)
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare(
+      'SELECT id FROM native_bots WHERE community_id = ?',
+    ).bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+
+    let manifest: Record<string, unknown> = {}
+    if (typeof manifestText === 'string') {
+      try { manifest = JSON.parse(manifestText) as Record<string, unknown> } catch {}
+    }
+    const fileCount = Array.isArray(manifest.files) ? manifest.files.length : 0
+    const buffer = await packageFile.arrayBuffer()
+    const digest = await crypto.subtle.digest('SHA-256', buffer)
+    const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    const objectKey = `native-bots/${communityId}/${bot.id}/${sha256}.zip`
+    await env.ATTACHMENTS.put(objectKey, buffer, {
+      httpMetadata: { contentType: 'application/zip' },
+    })
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `INSERT INTO native_bot_packages
+        (bot_id, community_id, file_name, object_key, file_size, sha256, file_count, manifest_json, imported_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(bot_id) DO UPDATE SET
+        community_id = excluded.community_id,
+        file_name = excluded.file_name,
+        object_key = excluded.object_key,
+        file_size = excluded.file_size,
+        sha256 = excluded.sha256,
+        file_count = excluded.file_count,
+        manifest_json = excluded.manifest_json,
+        imported_at = excluded.imported_at,
+        updated_at = excluded.updated_at`,
+    ).bind(
+      bot.id,
+      communityId,
+      packageFile.name.slice(0, 255),
+      objectKey,
+      file.size,
+      sha256,
+      fileCount,
+      JSON.stringify({
+        ...manifest,
+        entrypoint: typeof entrypoint === 'string' ? entrypoint : '',
+      }),
+      now,
+      now,
+    ).run()
+    await env.DB.prepare('DELETE FROM native_bot_package_files WHERE bot_id = ?').bind(bot.id).run()
+    if (Array.isArray(manifest.files)) {
+      const inserts = manifest.files.filter((item): item is Record<string, unknown> => isRecord(item))
+      for (const item of inserts) {
+        const path = typeof item.path === 'string' ? item.path.slice(0, 500) : ''
+        if (!path || path.includes('../') || path.startsWith('/')) continue
+        await env.DB.prepare(
+          `INSERT INTO native_bot_package_files
+            (bot_id, community_id, path, content_type, file_size, source_code)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          bot.id,
+          communityId,
+          path,
+          typeof item.contentType === 'string' ? item.contentType : 'application/octet-stream',
+          typeof item.size === 'number' ? item.size : 0,
+          item.sourceCode === true ? 1 : 0,
+        ).run()
+      }
+    }
+    if (language === 'javascript' || language === 'python') {
+      await env.DB.prepare(
+        `UPDATE native_bots
+         SET code_language = ?, code_source = ?, code_status = 'draft', updated_at = ?
+         WHERE id = ? AND community_id = ?`,
+      ).bind(language, typeof source === 'string' ? source.slice(0, 100_000) : '', now, bot.id, communityId).run()
+    }
+    await addNativeBotHistory(env, bot.id, communityId, user.uid, 'package-imported', {
+      fileName: packageFile.name,
+      fileSize: packageFile.size,
+      fileCount,
+      sha256,
+    })
+    return response({
+      package: {
+        fileName: packageFile.name,
+        fileSize: packageFile.size,
+        sha256,
+        fileCount,
+        objectKey,
+        entrypoint: typeof entrypoint === 'string' ? entrypoint : '',
+        files: Array.isArray(manifest.files)
+          ? manifest.files.filter((item): item is Record<string, unknown> => isRecord(item)).map((item) => ({
+            path: typeof item.path === 'string' ? item.path : '',
+            contentType: typeof item.contentType === 'string' ? item.contentType : 'application/octet-stream',
+            size: typeof item.size === 'number' ? item.size : 0,
+            sourceCode: item.sourceCode === true,
+          }))
+          : [],
+        importedAt: now,
+      },
+    })
+  } catch (error) {
+    const status = error instanceof HttpError ? error.status : 500
+    if (!(error instanceof HttpError)) console.error('Native bot package import failed.', error)
+    return response({ error: error instanceof HttpError ? error.message : 'Impossible d’importer le package.' }, status)
   }
 }
 
@@ -2026,6 +3292,7 @@ async function getCommunityBoostStatus(
   available: number
   spent: number
   total: number
+  unlimited: boolean
 }> {
   const total = await getUserBoostQuota(env, user)
   await env.DB.prepare(
@@ -2051,7 +3318,1025 @@ async function getCommunityBoostStatus(
     available: Math.max(0, total - spentCount),
     spent: spentCount,
     total,
+    unlimited: false,
   }
+}
+
+function supportRoleName(roleId: string, roleName: string | undefined): 'support' | 'responsible' | 'admin' | 'founder' | null {
+  const id = roleId.toLowerCase()
+  const name = (roleName ?? '').toLowerCase()
+  if (id.includes('founder') || name.includes('fondateur')) return 'founder'
+  if (id.includes('admin') || name.includes('administrateur')) return 'admin'
+  if (id.includes('responsible') || name.includes('responsable support')) return 'responsible'
+  if (id.includes('support') || name === 'support') return 'support'
+  return null
+}
+
+async function getCommunityRoleIds(env: Env, community: CommunityRow, uid: string): Promise<string[]> {
+  if (community.owner_uid === uid) return []
+  const member = await env.DB.prepare(
+    'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+  ).bind(community.id, uid).first<{ role_ids_json: string }>()
+  return parseRoleIds(member?.role_ids_json ?? '[]')
+}
+
+async function isSupportTicketStaff(
+  env: Env,
+  community: CommunityRow,
+  uid: string,
+): Promise<boolean> {
+  if (community.owner_uid === uid) return true
+  const data = parseCommunityJson(community.community_json)
+  const roleIds = await getCommunityRoleIds(env, community, uid)
+  const roles = Array.isArray(data.roles) ? data.roles : []
+  return roleIds.some((roleId) => {
+    const role = roles.find((entry: unknown) => isRecord(entry) && entry.id === roleId)
+    if (!isRecord(role)) return false
+    return supportRoleName(roleId, typeof role.name === 'string' ? role.name : '') !== null
+  })
+}
+
+async function canAccessSupportTicket(
+  env: Env,
+  community: CommunityRow,
+  user: AuthenticatedUser,
+  ticketId: string,
+): Promise<{ allowed: boolean; staff: boolean }> {
+  if (community.id !== 'novacord-support') return { allowed: false, staff: false }
+  const staff = await isSupportTicketStaff(env, community, user.uid)
+  if (staff) return { allowed: true, staff: true }
+  const participant = await env.DB.prepare(
+    'SELECT uid FROM support_ticket_participants WHERE ticket_id = ? AND uid = ?',
+  ).bind(ticketId, user.uid).first<{ uid: string }>()
+  return { allowed: Boolean(participant), staff: false }
+}
+
+async function logSupportTicketAction(
+  env: Env,
+  ticketId: string,
+  actorUid: string,
+  action: string,
+  details: string,
+): Promise<void> {
+  await env.DB.prepare(
+    'INSERT INTO support_ticket_history (id, ticket_id, actor_uid, action, details, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  ).bind(crypto.randomUUID(), ticketId, actorUid, action, details, new Date().toISOString()).run()
+}
+
+async function createSupportTicketChannel(
+  env: Env,
+  communityId: string,
+  humanId: string,
+  title: string,
+): Promise<string> {
+  const communityRow = await getCommunity(env, communityId)
+  const communityData = parseCommunityJson(communityRow.community_json)
+  const channels = Array.isArray(communityData.channels) ? communityData.channels : []
+  const categories = Array.isArray(communityData.categories) ? communityData.categories : []
+  let ticketsCategory = categories.find((entry) =>
+    isRecord(entry) && typeof entry.id === 'string' && typeof entry.name === 'string'
+    && entry.name.toLowerCase().includes('ticket')) as Record<string, unknown> | undefined
+  if (!ticketsCategory) {
+    ticketsCategory = { id: 'tickets-support', name: 'Tickets Support' }
+    categories.push(ticketsCategory)
+  }
+  const channelId = `ticket-${humanId.replace(/[^A-Za-z0-9_-]/g, '-').toLowerCase()}`
+  if (!channels.some((entry) => isRecord(entry) && entry.id === channelId)) {
+    channels.push({
+      id: channelId,
+      name: humanId.toLowerCase(),
+      type: 'text',
+      categoryId: ticketsCategory.id,
+      private: true,
+      topic: `Ticket NovaCord : ${title}`,
+    })
+  }
+  communityData.channels = channels
+  communityData.categories = categories
+  await env.DB.prepare(
+    'UPDATE communities SET community_json = ?, updated_at = ? WHERE id = ?',
+  ).bind(JSON.stringify(communityData), new Date().toISOString(), communityId).run()
+  return channelId
+}
+
+async function removeSupportTicketChannel(
+  env: Env,
+  communityId: string,
+  channelId: string | null,
+): Promise<void> {
+  if (!channelId) return
+  const communityRow = await getCommunity(env, communityId)
+  const communityData = parseCommunityJson(communityRow.community_json)
+  if (Array.isArray(communityData.channels)) {
+    communityData.channels = communityData.channels.filter((entry) =>
+      !(isRecord(entry) && entry.id === channelId))
+  }
+  await env.DB.prepare(
+    'UPDATE communities SET community_json = ?, updated_at = ? WHERE id = ?',
+  ).bind(JSON.stringify(communityData), new Date().toISOString(), communityId).run()
+}
+
+async function addSupportNotification(
+  env: Env,
+  communityId: string,
+  recipientUid: string,
+  ticketId: string | null,
+  type: string,
+  title: string,
+  body: string,
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO support_notifications
+      (id, community_id, recipient_uid, ticket_id, type, title, body, read_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+  ).bind(
+    crypto.randomUUID(),
+    communityId,
+    recipientUid,
+    ticketId,
+    type,
+    title,
+    body,
+    new Date().toISOString(),
+  ).run()
+}
+
+export async function resolveChannelPermission(
+  env: Env,
+  community: CommunityRow,
+  uid: string,
+  channelId: string,
+  permission: string,
+): Promise<boolean> {
+  if (community.owner_uid === uid) return true
+  const data = parseCommunityJson(community.community_json)
+  const channel = Array.isArray(data.channels)
+    ? data.channels.find((entry: unknown) => isRecord(entry) && entry.id === channelId)
+    : null
+  if (!isRecord(channel)) return false
+  const category = Array.isArray(data.categories)
+    ? data.categories.find((entry: unknown) => isRecord(entry) && entry.id === channel.categoryId)
+    : null
+  const roleIds = await getCommunityRoleIds(env, community, uid)
+  const everyone = Array.isArray(data.roles)
+    ? data.roles.find((entry: unknown) => isRecord(entry) && entry.name === '@everyone')
+    : null
+  const effectiveRoleIds = new Set(roleIds)
+  if (isRecord(everyone) && typeof everyone.id === 'string') effectiveRoleIds.add(everyone.id)
+
+  const inherited: Array<Record<string, unknown>> = []
+  if (channel.syncPermissions !== false && isRecord(category) && Array.isArray(category.overwrites)) {
+    inherited.push(...category.overwrites.filter(isRecord))
+  }
+  const channelOverrides = Array.isArray(channel.overwrites)
+    ? channel.overwrites.filter(isRecord)
+    : []
+  const tableOverrides = await env.DB.prepare(
+    `SELECT target_type, target_id, permission, state
+     FROM channel_permission_overrides
+     WHERE community_id = ? AND channel_id = ?`,
+  ).bind(community.id, channelId).all<{
+    target_type: 'role' | 'member'
+    target_id: string
+    permission: string
+    state: 'allow' | 'deny' | 'inherit'
+  }>()
+
+  let result: 'allow' | 'deny' | 'inherit' = 'inherit'
+  const applyTargets = (overwrites: readonly Record<string, unknown>[]) => {
+    for (const overwrite of overwrites) {
+      if (overwrite.type === 'member' && overwrite.id === uid) {
+        if (Array.isArray(overwrite.allow) && overwrite.allow.includes(permission)) result = 'allow'
+        if (Array.isArray(overwrite.deny) && overwrite.deny.includes(permission)) result = 'deny'
+      }
+      if (overwrite.type === 'role'
+        && typeof overwrite.id === 'string'
+        && effectiveRoleIds.has(overwrite.id)) {
+        if (Array.isArray(overwrite.allow) && overwrite.allow.includes(permission)) result = 'allow'
+        if (Array.isArray(overwrite.deny) && overwrite.deny.includes(permission)) result = 'deny'
+      }
+    }
+  }
+  applyTargets(inherited)
+  applyTargets(channelOverrides)
+  for (const override of tableOverrides.results) {
+    if (override.permission !== permission) continue
+    if (override.target_type === 'member' && override.target_id === uid) result = override.state
+    if (override.target_type === 'role' && effectiveRoleIds.has(override.target_id)) {
+      if (override.state !== 'inherit') result = override.state
+    }
+  }
+  if (result === 'inherit') return false
+  return result === 'allow'
+}
+
+function firestoreString(value: unknown, fallback = ''): { stringValue: string } {
+  return { stringValue: typeof value === 'string' ? value : fallback }
+}
+
+function firestoreInteger(value: unknown, fallback = 0): { integerValue: string } {
+  const number = typeof value === 'number' && Number.isInteger(value) ? value : fallback
+  return { integerValue: String(number) }
+}
+
+function firestoreDouble(value: unknown, fallback = 0): { doubleValue: number } {
+  const number = typeof value === 'number' && Number.isFinite(value) ? value : fallback
+  return { doubleValue: number }
+}
+
+type NitroPlanId = 'perqui' | 'deluxe' | 'kaitoune'
+
+async function getUserNitroPlan(env: Env, user: AuthenticatedUser): Promise<NitroPlanId | null> {
+  const subscription = await env.DB.prepare(
+    'SELECT plan, status, current_period_end FROM nitro_subscriptions WHERE firebase_uid = ?',
+  ).bind(user.uid).first<{ plan: NitroPlanId | null; status: string | null; current_period_end: number | null }>()
+  if (
+    subscription?.plan
+    && (subscription.status === 'active' || subscription.status === 'trialing')
+    && (subscription.current_period_end === null || subscription.current_period_end * 1000 > Date.now())
+  ) {
+    return subscription.plan
+  }
+  if (await hasFreeNitroEntitlement(user.uid, user.idToken, env.FIREBASE_PROJECT_ID)) {
+    return 'perqui'
+  }
+  return null
+}
+
+function isHexColor(value: unknown): value is string {
+  return typeof value === 'string' && /^#[0-9A-Fa-f]{6}$/.test(value)
+}
+
+async function updatePublicProfileViaAdmin(
+  env: Env,
+  user: AuthenticatedUser,
+  profile: Record<string, unknown>,
+): Promise<Response> {
+  const name = typeof profile.name === 'string' ? profile.name.trim() : ''
+  if (name.length < 2 || name.length > 32) throw new HttpError(400, 'Le pseudo public doit contenir entre 2 et 32 caractères.')
+
+  const stringFields: Record<string, unknown> = {
+    nickname: name,
+    status: typeof profile.status === 'string' ? profile.status.trim().slice(0, 60) : '',
+    about: typeof profile.about === 'string' ? profile.about.trim().slice(0, 190) : '',
+    avatar: typeof profile.avatar === 'string'
+      ? (profile.avatar.startsWith('https://') ? profile.avatar.slice(0, 2048) : profile.avatar)
+      : '',
+    banner: typeof profile.banner === 'string'
+      ? (profile.banner.startsWith('https://') ? profile.banner.slice(0, 2048) : profile.banner)
+      : '',
+    avatarOverlay: typeof profile.avatarOverlay === 'string' ? profile.avatarOverlay.slice(0, 100_000) : '',
+    bannerColor: typeof profile.bannerColor === 'string' ? profile.bannerColor : '#111218',
+    avatarFrame: typeof profile.avatarFrame === 'string' ? profile.avatarFrame : 'none',
+    avatarEffect: typeof profile.avatarEffect === 'string' ? profile.avatarEffect : 'none',
+    effectColor: typeof profile.effectColor === 'string' ? profile.effectColor : '#806cff',
+    nameColor: typeof profile.nameColor === 'string' ? profile.nameColor : '#ffffff',
+    nameStyle: typeof profile.nameStyle === 'string' ? profile.nameStyle : 'normal',
+    nameEffect: typeof profile.nameEffect === 'string' ? profile.nameEffect : 'none',
+    nameGradientEnd: typeof profile.nameGradientEnd === 'string' ? profile.nameGradientEnd : '#806cff',
+    nameDecoration: typeof profile.nameDecoration === 'string' ? profile.nameDecoration : 'none',
+    badgeStyle: typeof profile.badgeStyle === 'string' ? profile.badgeStyle : 'subtle',
+    statsStyle: typeof profile.statsStyle === 'string' ? profile.statsStyle : 'pills',
+    themeColor: typeof profile.themeColor === 'string' ? profile.themeColor : '#806cff',
+    textColor: typeof profile.textColor === 'string' ? profile.textColor : '#ffffff',
+    cardGradientStart: typeof profile.cardGradientStart === 'string' ? profile.cardGradientStart : '#806cff',
+    cardGradientEnd: typeof profile.cardGradientEnd === 'string' ? profile.cardGradientEnd : '#251c28',
+    cardBorderColor: typeof profile.cardBorderColor === 'string' ? profile.cardBorderColor : '#806cff',
+    cardShadow: typeof profile.cardShadow === 'string' ? profile.cardShadow : 'soft',
+  }
+
+  const integerFields: Record<string, unknown> = {
+    accountLevel: typeof profile.accountLevel === 'number' ? profile.accountLevel : 1,
+    nameSize: typeof profile.nameSize === 'number' ? profile.nameSize : 26,
+    nameWeight: typeof profile.nameWeight === 'number' ? profile.nameWeight : 700,
+    cardBorderWidth: typeof profile.cardBorderWidth === 'number' ? profile.cardBorderWidth : 1,
+    cardRadius: typeof profile.cardRadius === 'number' ? profile.cardRadius : 18,
+    cardOpacity: typeof profile.cardOpacity === 'number' ? profile.cardOpacity : 100,
+  }
+
+  const doubleFields: Record<string, unknown> = {
+    avatarScale: typeof profile.avatarScale === 'number' ? profile.avatarScale : 1,
+    avatarPositionX: typeof profile.avatarPositionX === 'number' ? profile.avatarPositionX : 50,
+    avatarPositionY: typeof profile.avatarPositionY === 'number' ? profile.avatarPositionY : 50,
+    bannerScale: typeof profile.bannerScale === 'number' ? profile.bannerScale : 1,
+    bannerPositionX: typeof profile.bannerPositionX === 'number' ? profile.bannerPositionX : 50,
+    bannerPositionY: typeof profile.bannerPositionY === 'number' ? profile.bannerPositionY : 50,
+  }
+
+  const combinedLength =
+    (/^https:\/\/[^ ]+$/i.test(String(stringFields.avatar)) ? 0 : String(stringFields.avatar).length)
+    + (/^https:\/\/[^ ]+$/i.test(String(stringFields.banner)) ? 0 : String(stringFields.banner).length)
+    + String(stringFields.avatarOverlay).length
+  if (combinedLength > 850_000) throw new HttpError(413, 'Les images du profil dépassent la limite partagée.')
+  const accountLevel = Number(integerFields.accountLevel)
+  if (!Number.isInteger(accountLevel) || accountLevel < 1 || accountLevel > 100) {
+    throw new HttpError(400, 'Le niveau personnalisé doit être compris entre 1 et 100.')
+  }
+  if (typeof integerFields.nameSize !== 'number'
+    || !Number.isInteger(integerFields.nameSize)
+    || integerFields.nameSize < 18
+    || integerFields.nameSize > 40
+    || typeof integerFields.nameWeight !== 'number'
+    || ![400, 500, 600, 700, 800, 900].includes(integerFields.nameWeight)) {
+    throw new HttpError(400, 'Le style du pseudonyme est invalide.')
+  }
+  if (typeof integerFields.cardBorderWidth !== 'number'
+    || integerFields.cardBorderWidth < 0
+    || integerFields.cardBorderWidth > 3
+    || typeof integerFields.cardRadius !== 'number'
+    || integerFields.cardRadius < 8
+    || integerFields.cardRadius > 28
+    || typeof integerFields.cardOpacity !== 'number'
+    || integerFields.cardOpacity < 40
+    || integerFields.cardOpacity > 100) {
+    throw new HttpError(400, 'Le style de la carte est invalide.')
+  }
+  const enumValues: Record<string, readonly string[]> = {
+    avatarFrame: ['none', 'violet', 'gold'],
+    avatarEffect: ['none', 'glow', 'pulse', 'orbit'],
+    nameStyle: ['normal', 'bold', 'italic', 'bold-italic', 'underline', 'strike', 'small-caps', 'monospace', 'serif', 'spaced'],
+    nameEffect: ['none', 'gradient', 'glow'],
+    nameDecoration: ['none', 'sparkles', 'crown', 'stars', 'brackets', 'hearts', 'glitch', 'code'],
+    badgeStyle: ['subtle', 'solid', 'outline'],
+    statsStyle: ['pills', 'cards', 'minimal'],
+    cardShadow: ['none', 'soft', 'glow'],
+  }
+  for (const [key, allowed] of Object.entries(enumValues)) {
+    if (!allowed.includes(String(stringFields[key]))) {
+      throw new HttpError(400, 'Un effet ou style du profil est invalide.')
+    }
+  }
+  for (const key of [
+    'bannerColor', 'effectColor', 'nameColor', 'nameGradientEnd', 'themeColor', 'textColor',
+    'cardGradientStart', 'cardGradientEnd', 'cardBorderColor',
+  ]) {
+    if (!isHexColor(stringFields[key])) throw new HttpError(400, 'Une couleur du profil est invalide.')
+  }
+
+  const accessToken = await getAdminAccessToken(env)
+  const existing = await getFirestoreDocument(env, accessToken, `users/${user.uid}`)
+  const existingFields = existing?.fields ? firestoreFields(existing.fields) : {}
+  const nitroPlan = await getUserNitroPlan(env, user)
+  const premiumProfileFields = [
+    'nameEffect',
+    'nameColor',
+    'nameGradientEnd',
+    'themeColor',
+    'textColor',
+    'cardGradientStart',
+    'cardGradientEnd',
+    'cardBorderColor',
+    'cardBorderWidth',
+    'cardRadius',
+    'cardOpacity',
+    'cardShadow',
+    'accountLevel',
+  ] as const
+  if (!nitroPlan) {
+    const premiumDefaults: Record<string, unknown> = {
+      nameColor: '#ffffff',
+      nameGradientEnd: '#806cff',
+      themeColor: '#806cff',
+      textColor: '#ffffff',
+      cardGradientStart: '#806cff',
+      cardGradientEnd: '#251c28',
+      cardBorderColor: '#806cff',
+      cardBorderWidth: 1,
+      cardRadius: 18,
+      cardOpacity: 100,
+      cardShadow: 'soft',
+    }
+    for (const key of premiumProfileFields) {
+      if (key === 'accountLevel') {
+        if (Number(integerFields.accountLevel) !== (typeof existingFields.accountLevel === 'number' ? existingFields.accountLevel : 1)) {
+          throw new HttpError(403, 'Un abonnement Nitro actif est requis pour modifier ce niveau.')
+        }
+        continue
+      }
+      if (key === 'nameEffect') {
+        if (String(stringFields.nameEffect) !== (typeof existingFields.nameEffect === 'string' ? existingFields.nameEffect : 'none')) {
+          throw new HttpError(403, 'Le pseudo animé nécessite un abonnement Nitro actif.')
+        }
+        continue
+      }
+      const desired = key in stringFields
+        ? String(stringFields[key as keyof typeof stringFields])
+        : key in integerFields
+          ? String(integerFields[key as keyof typeof integerFields])
+          : String(premiumDefaults[key])
+      const fallback = premiumDefaults[key] ?? ''
+      if (desired !== String(typeof existingFields[key] === 'string' || typeof existingFields[key] === 'number'
+        ? existingFields[key]
+        : fallback)) {
+        throw new HttpError(403, 'Cet avantage de profil nécessite un abonnement Nitro actif.')
+      }
+    }
+  }
+  const fields: Record<string, unknown> = {
+    nickname: firestoreString(stringFields.nickname),
+    avatar: firestoreString(stringFields.avatar),
+    status: firestoreString(stringFields.status),
+    about: firestoreString(stringFields.about),
+    banner: firestoreString(stringFields.banner),
+    bannerColor: firestoreString(stringFields.bannerColor),
+    avatarOverlay: firestoreString(stringFields.avatarOverlay),
+    avatarFrame: firestoreString(stringFields.avatarFrame),
+    avatarEffect: firestoreString(stringFields.avatarEffect),
+    effectColor: firestoreString(stringFields.effectColor),
+    avatarScale: firestoreDouble(doubleFields.avatarScale, 1),
+    avatarPositionX: firestoreDouble(doubleFields.avatarPositionX, 50),
+    avatarPositionY: firestoreDouble(doubleFields.avatarPositionY, 50),
+    bannerScale: firestoreDouble(doubleFields.bannerScale, 1),
+    bannerPositionX: firestoreDouble(doubleFields.bannerPositionX, 50),
+    bannerPositionY: firestoreDouble(doubleFields.bannerPositionY, 50),
+    nameColor: firestoreString(stringFields.nameColor),
+    nameStyle: firestoreString(stringFields.nameStyle),
+    nameSize: firestoreInteger(integerFields.nameSize, 26),
+    nameWeight: firestoreInteger(integerFields.nameWeight, 700),
+    nameEffect: firestoreString(stringFields.nameEffect),
+    nameGradientEnd: firestoreString(stringFields.nameGradientEnd),
+    nameDecoration: firestoreString(stringFields.nameDecoration),
+    badgeStyle: firestoreString(stringFields.badgeStyle),
+    statsStyle: firestoreString(stringFields.statsStyle),
+    themeColor: firestoreString(stringFields.themeColor),
+    textColor: firestoreString(stringFields.textColor),
+    cardGradientStart: firestoreString(stringFields.cardGradientStart),
+    cardGradientEnd: firestoreString(stringFields.cardGradientEnd),
+    cardBorderColor: firestoreString(stringFields.cardBorderColor),
+    cardBorderWidth: firestoreInteger(integerFields.cardBorderWidth, 1),
+    cardRadius: firestoreInteger(integerFields.cardRadius, 18),
+    cardOpacity: firestoreInteger(integerFields.cardOpacity, 100),
+    cardShadow: firestoreString(stringFields.cardShadow),
+    accountLevel: firestoreInteger(integerFields.accountLevel, 1),
+  }
+
+  const fieldPaths = Object.keys(fields)
+  if (!existing) {
+    fields.username = firestoreString(existingFields.username, user.uid)
+    fields.usernameLower = firestoreString(existingFields.usernameLower, user.uid.toLowerCase())
+    fields.publicId = firestoreString(existingFields.publicId, '')
+    fields.createdAt = firestoreString(existingFields.createdAt, new Date().toISOString())
+    fields.hideFromSearch = { booleanValue: typeof existingFields.hideFromSearch === 'boolean' ? existingFields.hideFromSearch : false }
+    fieldPaths.push('username', 'usernameLower', 'publicId', 'createdAt', 'hideFromSearch')
+  }
+
+  const documentPath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/users/${encodeURIComponent(user.uid)}`
+  const updateUrl = new URL(`https://firestore.googleapis.com/v1/${documentPath}`)
+  for (const fieldPath of fieldPaths) {
+    updateUrl.searchParams.append('updateMask.fieldPaths', fieldPath)
+  }
+  const update = await fetch(updateUrl, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields }),
+  })
+  if (!update.ok) {
+    const details = await update.text().catch(() => '')
+    console.error('Public profile Firestore update failed.', update.status, details)
+    throw new HttpError(502, 'La sauvegarde du profil a échoué côté Firestore.')
+  }
+  return response({ updated: true })
+}
+
+function defaultServerSettings(): Record<string, unknown> {
+  return {
+    welcomeSettings: {
+      enabled: false,
+      channelId: '',
+      title: 'Bienvenue',
+      description: 'Bienvenue {user} sur {server}.',
+      showAvatar: true,
+      accentColor: '#806cff',
+      imageUrl: '',
+    },
+    farewellSettings: {
+      enabled: false,
+      channelId: '',
+      message: '{username} a quitté {server}.',
+    },
+    ticketSettings: {
+      enabled: true,
+      channelId: 'support-open-ticket',
+      openingMessage: 'Ouvre un ticket pour obtenir de l’aide.',
+      buttonLabel: 'Créer un ticket',
+      categories: ['Assistance générale', 'Problème technique', 'Signalement', 'Compte et connexion', 'Paiement et Premium', 'Proposition et partenariat', 'Autre demande'],
+      maxOpenPerUser: 3,
+      closeConfirmation: true,
+      autoCloseEnabled: false,
+      inactivityDays: 7,
+      transcriptsEnabled: true,
+    },
+    suggestionSettings: {
+      enabled: false,
+      channelId: '',
+      welcomeMessage: 'Propose une idée à la communauté.',
+      positiveVotes: true,
+      negativeVotes: true,
+      commentsEnabled: true,
+      notificationsEnabled: true,
+      statuses: ['pending', 'accepted', 'rejected', 'progress', 'completed'],
+    },
+    logSettings: {
+      enabled: true,
+      channelId: '',
+      categories: {
+        memberJoin: true,
+        memberLeave: true,
+        messageDeleted: true,
+        messageEdited: true,
+        profileChanged: true,
+        roleChanged: true,
+        permissionChanged: true,
+        channelChanged: true,
+        settingsChanged: true,
+        moderation: true,
+        ticket: true,
+        suggestion: true,
+        administrative: true,
+      },
+      retentionDays: 30,
+    },
+    moderationSettings: {
+      enabled: true,
+      warningsEnabled: true,
+      sanctionsEnabled: true,
+      spamProtection: true,
+      suspiciousLinkProtection: true,
+      abuseProtection: true,
+      roleIds: [],
+    },
+    automationSettings: {
+      enabled: false,
+      scheduledMessagesEnabled: false,
+      autoRepliesEnabled: false,
+      notificationsEnabled: true,
+      rules: [],
+    },
+    securitySettings: {
+      enabled: true,
+      antiSpam: true,
+      antiFlood: true,
+      suspiciousBehaviorDetection: true,
+      accessAttemptLimit: 5,
+      administrativeAccessRestricted: true,
+      sensitiveAccessLog: true,
+    },
+    customizationSettings: {
+      accentColor: '#806cff',
+      allowServerTag: true,
+      allowServerBanner: true,
+      allowCustomRoles: true,
+    },
+  }
+}
+
+function parseServerSettings(value: unknown): Record<string, unknown> {
+  if (!isRecord(value)) return defaultServerSettings()
+  const defaults = defaultServerSettings()
+  for (const key of Object.keys(defaults)) {
+    if (!isRecord(value[key])) continue
+    const base = defaults[key]
+    if (isRecord(base)) {
+      defaults[key] = { ...base, ...value[key] }
+    }
+  }
+  return defaults
+}
+
+async function getServerSettings(env: Env, community: CommunityRow): Promise<Record<string, unknown>> {
+  const row = await env.DB.prepare(
+    `SELECT welcome_settings, farewell_settings, ticket_settings, suggestion_settings, log_settings,
+      moderation_settings, automation_settings, security_settings, customization_settings, updated_at
+     FROM community_server_settings WHERE server_id = ?`,
+  ).bind(community.id).first<{
+    welcome_settings: string
+    farewell_settings: string
+    ticket_settings: string
+    suggestion_settings: string
+    log_settings: string
+    moderation_settings: string
+    automation_settings: string
+    security_settings: string
+    customization_settings: string
+    updated_at: string
+  }>()
+  if (!row) {
+    const defaults = defaultServerSettings()
+    if (community.id === officialCommunityId) {
+      defaults.welcomeSettings = {
+        enabled: true,
+        channelId: 'support-open-ticket',
+        title: 'Bienvenue sur NovaCord Officiel',
+        description: 'Bienvenue {user} sur {server}. Vous êtes le membre n°{memberCount}.',
+        showAvatar: true,
+        accentColor: '#806cff',
+        imageUrl: '',
+      }
+      defaults.ticketSettings = {
+        ...(isRecord(defaults.ticketSettings) ? defaults.ticketSettings : {}),
+        enabled: true,
+        channelId: 'support-open-ticket',
+      }
+    }
+    return { ...defaults, serverId: community.id, updatedAt: null }
+  }
+  let stored: Record<string, unknown>
+  try {
+    stored = {
+      welcomeSettings: JSON.parse(row.welcome_settings),
+      farewellSettings: JSON.parse(row.farewell_settings),
+      ticketSettings: JSON.parse(row.ticket_settings),
+      suggestionSettings: JSON.parse(row.suggestion_settings),
+      logSettings: JSON.parse(row.log_settings),
+      moderationSettings: JSON.parse(row.moderation_settings),
+      automationSettings: JSON.parse(row.automation_settings),
+      securitySettings: JSON.parse(row.security_settings),
+      customizationSettings: JSON.parse(row.customization_settings),
+    }
+  } catch {
+    stored = {}
+  }
+  const settings = parseServerSettings(stored)
+  if (community.id === officialCommunityId) {
+    const welcome = isRecord(settings.welcomeSettings) ? settings.welcomeSettings : {}
+    settings.welcomeSettings = {
+      enabled: true,
+      channelId: typeof welcome.channelId === 'string' && welcome.channelId ? welcome.channelId : 'support-open-ticket',
+      title: typeof welcome.title === 'string' && welcome.title ? welcome.title : 'Bienvenue sur NovaCord Officiel',
+      description: typeof welcome.description === 'string' && welcome.description ? welcome.description : 'Bienvenue {user} sur {server}.',
+      showAvatar: welcome.showAvatar !== false,
+      accentColor: typeof welcome.accentColor === 'string' ? welcome.accentColor : '#806cff',
+      imageUrl: typeof welcome.imageUrl === 'string' ? welcome.imageUrl : '',
+    }
+  }
+  return { ...settings, serverId: community.id, updatedAt: row.updated_at }
+}
+
+async function saveServerSettings(
+  env: Env,
+  user: AuthenticatedUser,
+  community: CommunityRow,
+  data: Record<string, unknown>,
+): Promise<Response> {
+  await requireCommunityPermission(env, user, community, 'settings.manage')
+  const raw = data.settings
+  if (!isRecord(raw) || JSON.stringify(raw).length > 100_000) {
+    throw new HttpError(400, 'Configuration du serveur invalide.')
+  }
+  const settings = parseServerSettings(raw)
+  const now = new Date().toISOString()
+  await env.DB.prepare(
+    `INSERT INTO community_server_settings
+      (server_id, welcome_settings, farewell_settings, ticket_settings, suggestion_settings,
+       log_settings, moderation_settings, automation_settings, security_settings, customization_settings, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(server_id) DO UPDATE SET
+      welcome_settings = excluded.welcome_settings,
+      farewell_settings = excluded.farewell_settings,
+      ticket_settings = excluded.ticket_settings,
+      suggestion_settings = excluded.suggestion_settings,
+      log_settings = excluded.log_settings,
+      moderation_settings = excluded.moderation_settings,
+      automation_settings = excluded.automation_settings,
+      security_settings = excluded.security_settings,
+      customization_settings = excluded.customization_settings,
+      updated_at = excluded.updated_at`,
+  ).bind(
+    community.id,
+    JSON.stringify(settings.welcomeSettings),
+    JSON.stringify(settings.farewellSettings),
+    JSON.stringify(settings.ticketSettings),
+    JSON.stringify(settings.suggestionSettings),
+    JSON.stringify(settings.logSettings),
+    JSON.stringify(settings.moderationSettings),
+    JSON.stringify(settings.automationSettings),
+    JSON.stringify(settings.securitySettings),
+    JSON.stringify(settings.customizationSettings),
+    now,
+  ).run()
+  await logCommunityAction(env, community.id, user.uid, 'server-settings-updated', 'Configuration du serveur mise à jour.')
+  return response({ settings: { ...settings, serverId: community.id, updatedAt: now } })
+}
+
+async function addNativeBotHistory(
+  env: Env,
+  botId: string,
+  communityId: string,
+  actorUid: string,
+  action: string,
+  changes: Record<string, unknown>,
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO native_bot_history
+      (id, bot_id, community_id, actor_uid, action, changes_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    crypto.randomUUID(),
+    botId,
+    communityId,
+    actorUid,
+    action,
+    JSON.stringify(changes),
+    new Date().toISOString(),
+  ).run()
+}
+
+async function requireNativeBotManager(
+  env: Env,
+  user: AuthenticatedUser,
+  community: CommunityRow,
+): Promise<void> {
+  if (community.owner_uid === user.uid) return
+  await requireOneOfCommunityPermissions(env, user, community, ['settings.manage', 'customization.manage'])
+}
+
+async function runNativeBotCode(
+  env: Env,
+  botId: string,
+  communityId: string,
+  userUid: string,
+  language: 'javascript' | 'python',
+  source: string,
+  event: Record<string, unknown>,
+): Promise<{ status: 'ok' | 'error'; result: unknown; output: string; resources: { cpuUsagePct: number; memoryUsageMb: number } }> {
+  if (!env.BOT_RUNNER_URL || !env.BOT_RUNNER_SECRET) {
+    return { status: 'error', result: null, output: 'Le runner NovaCord n’est pas configuré.', resources: { cpuUsagePct: 0, memoryUsageMb: 0 } }
+  }
+  let runnerUrl: URL
+  try {
+    runnerUrl = new URL(env.BOT_RUNNER_URL)
+  } catch {
+    return { status: 'error', result: null, output: 'L’adresse du runner NovaCord est invalide.', resources: { cpuUsagePct: 0, memoryUsageMb: 0 } }
+  }
+  const response = await fetch(runnerUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${env.BOT_RUNNER_SECRET}`,
+    },
+    body: JSON.stringify({
+      botId,
+      communityId,
+      userUid,
+      language,
+      source,
+      event,
+    }),
+  })
+  const body = await response.json().catch(() => null) as Record<string, unknown> | null
+  if (!response.ok || !body) {
+    return { status: 'error', result: null, output: typeof body?.error === 'string' ? body.error : `Runner indisponible (${response.status}).`, resources: { cpuUsagePct: 0, memoryUsageMb: 0 } }
+  }
+  const resources = isRecord(body.resources)
+    ? {
+        cpuUsagePct: typeof body.resources.cpuUsagePct === 'number' ? body.resources.cpuUsagePct : 0,
+        memoryUsageMb: typeof body.resources.memoryUsageMb === 'number' ? body.resources.memoryUsageMb : 0,
+      }
+    : { cpuUsagePct: 0, memoryUsageMb: 0 }
+  return {
+    status: body.status === 'ok' ? 'ok' : 'error',
+    result: body.result ?? null,
+    output: typeof body.output === 'string' ? body.output : '',
+    resources,
+  }
+}
+
+async function addNativeBotHostLog(
+    env: Env,
+    botId: string,
+    communityId: string,
+    level: 'info' | 'warning' | 'error' | 'success',
+    category: string,
+    message: string,
+    details: Record<string, unknown> = {},
+): Promise<void> {
+    await env.DB.prepare(
+      `INSERT INTO native_bot_host_logs
+        (id, bot_id, community_id, level, category, message, details_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      crypto.randomUUID(),
+      botId,
+      communityId,
+      level,
+      category,
+      message.slice(0, 1000),
+      JSON.stringify(details),
+      new Date().toISOString(),
+    ).run()
+    await env.DB.prepare(
+      `DELETE FROM native_bot_host_logs
+       WHERE bot_id = ?
+         AND id NOT IN (
+           SELECT id FROM native_bot_host_logs
+           WHERE bot_id = ?
+           ORDER BY created_at DESC
+           LIMIT 500
+         )`,
+    ).bind(botId, botId).run()
+}
+
+async function ensureNativeBotHostingInstance(
+    env: Env,
+    botId: string,
+    communityId: string,
+    ownerUid: string,
+): Promise<void> {
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `INSERT INTO native_bot_hosting_instances
+        (bot_id, community_id, owner_uid, status, health, updated_at)
+       VALUES (?, ?, ?, 'stopped', 'unknown', ?)
+       ON CONFLICT(bot_id) DO UPDATE SET
+        community_id = excluded.community_id,
+        owner_uid = excluded.owner_uid,
+        updated_at = excluded.updated_at`,
+    ).bind(botId, communityId, ownerUid, now).run()
+    await env.DB.prepare(
+      `INSERT INTO native_bot_host_quotas
+        (owner_uid, bot_count_limit, cpu_limit_pct, memory_limit_mb, disk_limit_mb, tasks_per_hour, updated_at)
+       VALUES (?, 3, 25, 128, 256, 20, ?)
+       ON CONFLICT(owner_uid) DO NOTHING`,
+    ).bind(ownerUid, now).run()
+}
+
+async function enqueueNativeBotHostingTask(
+    env: Env,
+    botId: string,
+    communityId: string,
+    ownerUid: string,
+    action: 'start' | 'stop' | 'restart' | 'redeploy' | 'pause' | 'resume',
+    payload: Record<string, unknown> = {},
+): Promise<void> {
+    const now = new Date().toISOString()
+    const recentTasks = await env.DB.prepare(
+      `SELECT COUNT(*) AS count
+       FROM native_bot_host_tasks
+       WHERE owner_uid = ? AND created_at >= ?`,
+    ).bind(ownerUid, new Date(Date.now() - 60 * 60 * 1000).toISOString()).first<{ count: number }>()
+    const quota = await env.DB.prepare(
+      'SELECT tasks_per_hour FROM native_bot_host_quotas WHERE owner_uid = ?',
+    ).bind(ownerUid).first<{ tasks_per_hour: number }>()
+    if ((recentTasks?.count ?? 0) >= (quota?.tasks_per_hour ?? 20)) {
+      throw new HttpError(429, 'La limite de tâches d’hébergement par heure est atteinte.')
+    }
+    await env.DB.prepare(
+      `INSERT INTO native_bot_host_tasks
+        (id, bot_id, community_id, owner_uid, action, status, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`,
+    ).bind(
+      crypto.randomUUID(),
+      botId,
+      communityId,
+      ownerUid,
+      action,
+      JSON.stringify(payload),
+      now,
+    ).run()
+}
+
+async function processNativeBotHostingTasks(env: Env): Promise<void> {
+    const tasks = await env.DB.prepare(
+      `SELECT id, bot_id, community_id, owner_uid, action
+       FROM native_bot_host_tasks
+       WHERE status = 'queued'
+       ORDER BY created_at ASC
+       LIMIT 20`,
+    ).all<{ id: string; bot_id: string; community_id: string; owner_uid: string; action: 'start' | 'stop' | 'restart' | 'redeploy' | 'pause' | 'resume' }>()
+    for (const task of tasks.results) {
+      const now = new Date().toISOString()
+      await env.DB.prepare(
+        `UPDATE native_bot_host_tasks
+         SET status = 'running', attempts = attempts + 1, started_at = ?
+         WHERE id = ? AND status = 'queued'`,
+      ).bind(now, task.id).run()
+      await ensureNativeBotHostingInstance(env, task.bot_id, task.community_id, task.owner_uid)
+
+      if (task.action === 'stop' || task.action === 'pause') {
+        const status = task.action === 'pause' ? 'paused' : 'stopped'
+        const providerResult = await callHostingProvider(env, task.bot_id, task.community_id, task.action, {})
+        if (!providerResult.ok) {
+          await env.DB.prepare(
+            `UPDATE native_bot_host_tasks SET status='failed', error=?, completed_at=? WHERE id=?`,
+          ).bind(providerResult.error, now, task.id).run()
+          await env.DB.prepare(
+            `UPDATE native_bot_hosting_instances SET status='error', health='unknown', last_error=?, updated_at=? WHERE bot_id=?`,
+          ).bind(providerResult.error, now, task.bot_id).run()
+          await addNativeBotHostLog(env, task.bot_id, task.community_id, 'error', 'hosting', providerResult.error)
+          continue
+        }
+        await env.DB.prepare(
+          `UPDATE native_bot_hosting_instances
+           SET status = ?, health='unknown', process_id=NULL, stopped_at=?, updated_at=?
+           WHERE bot_id = ?`,
+        ).bind(status, now, now, task.bot_id).run()
+        await env.DB.prepare(
+          `UPDATE native_bot_host_tasks
+           SET status = 'completed', result_json = ?, completed_at = ?
+           WHERE id = ?`,
+        ).bind(JSON.stringify({ status }), now, task.id).run()
+        await addNativeBotHostLog(env, task.bot_id, task.community_id, 'success', 'hosting', status === 'paused' ? 'Bot mis en pause.' : 'Bot arrêté.')
+        continue
+      }
+
+      const bot = await env.DB.prepare(
+        `SELECT id, enabled, code_language, code_source
+         FROM native_bots WHERE id = ? AND community_id = ?`,
+      ).bind(task.bot_id, task.community_id).first<{ id: string; enabled: number; code_language: 'javascript' | 'python'; code_source: string }>()
+      if (!bot) {
+        await env.DB.prepare(
+          `UPDATE native_bot_host_tasks SET status='failed', error='Bot introuvable.', completed_at=? WHERE id=?`,
+        ).bind(now, task.id).run()
+        continue
+      }
+      if (task.action !== 'resume' && bot.enabled !== 1) {
+        await env.DB.prepare(
+          `UPDATE native_bot_host_tasks SET status='failed', error='Bot désactivé.', completed_at=? WHERE id=?`,
+        ).bind(now, task.id).run()
+        await env.DB.prepare(
+          `UPDATE native_bot_hosting_instances SET status='stopped', health='unknown', last_error='Bot désactivé.', updated_at=? WHERE bot_id=?`,
+        ).bind(now, task.bot_id).run()
+        await addNativeBotHostLog(env, task.bot_id, task.community_id, 'warning', 'hosting', 'Le bot est désactivé.')
+        continue
+      }
+      const packageRow = await env.DB.prepare(
+        'SELECT file_name, object_key, manifest_json FROM native_bot_packages WHERE bot_id = ?',
+      ).bind(task.bot_id).first<{ file_name: string; object_key: string; manifest_json: string }>()
+      let manifest: Record<string, unknown> = {}
+      if (packageRow) {
+        try { manifest = JSON.parse(packageRow.manifest_json) as Record<string, unknown> } catch {}
+      }
+      const variables = await env.DB.prepare(
+        'SELECT variable_key, secret FROM native_bot_host_variables WHERE bot_id = ?',
+      ).bind(task.bot_id).all<{ variable_key: string; secret: number }>()
+      const providerResult = await callHostingProvider(
+        env,
+        bot.id,
+        task.community_id,
+        task.action,
+        {
+          language: bot.code_language,
+          sourceLength: bot.code_source.length,
+          package: packageRow ? { fileName: packageRow.file_name, objectKey: packageRow.object_key, manifest } : null,
+          variables: variables.results.map((variable) => ({ key: variable.variable_key, secret: variable.secret === 1 })),
+        },
+      )
+      if (!providerResult.ok) {
+        await env.DB.prepare(
+          `UPDATE native_bot_hosting_instances
+           SET status='error', health='unhealthy', last_error=?, updated_at=?
+           WHERE bot_id=?`,
+        ).bind(providerResult.error.slice(0, 1000), now, task.bot_id).run()
+        await env.DB.prepare(
+          `UPDATE native_bot_host_tasks SET status='failed', error=?, completed_at=? WHERE id=?`,
+        ).bind(providerResult.error.slice(0, 1000), now, task.id).run()
+        await addNativeBotHostLog(env, task.bot_id, task.community_id, 'error', 'hosting', providerResult.error)
+        continue
+      }
+      await env.DB.prepare(
+        `UPDATE native_bot_hosting_instances
+         SET status='running', health='unknown', process_id=?, deployment_id=?,
+             started_at=COALESCE(started_at, ?), stopped_at=NULL,
+             cpu_usage_pct=0, memory_usage_mb=0, measured_at=?, last_error='', updated_at=?
+         WHERE bot_id=?`,
+      ).bind(providerResult.processId ?? null, providerResult.deploymentId ?? null, now, now, now, task.bot_id).run()
+      await env.DB.prepare(
+        `UPDATE native_bot_host_tasks
+         SET status='completed', result_json=?, completed_at=?
+         WHERE id=?`,
+      ).bind(JSON.stringify({ status: 'running', processId: providerResult.processId ?? null, deploymentId: providerResult.deploymentId ?? null }), now, task.id).run()
+      await addNativeBotHostLog(env, task.bot_id, task.community_id, 'success', 'hosting', 'Orchestrateur confirmé : processus demandé.')
+    }
+}
+
+async function encryptHostingVariable(env: Env, value: string): Promise<string> {
+  const secret = env.HOSTING_PROVIDER_SECRET || env.BOT_RUNNER_SECRET
+  if (!secret) throw new HttpError(503, 'La clé de chiffrement des variables n’est pas configurée.')
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret))
+  const key = await crypto.subtle.importKey('raw', digest, 'AES-GCM', false, ['encrypt'])
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(value))
+  const bytes = new Uint8Array(encrypted)
+  const ivText = encodeBase64Url(iv)
+  const valueText = encodeBase64Url(bytes)
+  return `${ivText}.${valueText}`
+}
+
+async function isNativeBotModuleEnabled(
+  env: Env,
+  communityId: string,
+  moduleId: 'welcome' | 'farewell' | 'tickets' | 'suggestions' | 'moderation' | 'logs' | 'automations' | 'commands',
+): Promise<boolean | null> {
+  const row = await env.DB.prepare(
+    `SELECT m.enabled
+     FROM native_bot_modules m
+     JOIN native_bots b ON b.id = m.bot_id
+     WHERE b.community_id = ? AND m.community_id = ? AND m.module_id = ?`,
+  ).bind(communityId, communityId, moduleId).first<{ enabled: number }>()
+  return row ? row.enabled === 1 : null
 }
 
 async function communityAction(request: Request, env: Env): Promise<Response> {
@@ -2065,6 +4350,75 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     throw new HttpError(400, 'Le corps de la requête est invalide.')
   }
   const action = typeof data.action === 'string' ? data.action : ''
+  if (action === 'start-external-oauth') {
+    const provider = data.provider
+    if (!isExternalProvider(provider)) throw new HttpError(400, 'Service externe invalide.')
+    return response(await startExternalOAuth(env, user, provider))
+  }
+  if (action === 'list-external-connections') {
+    return listExternalProfileConnections(env, user)
+  }
+  if (action === 'disconnect-external-profile') {
+    return disconnectExternalProfileConnection(env, user, data.provider)
+  }
+  if (action === 'public-external-activity') {
+    const providerUserUid = typeof data.providerUserUid === 'string' ? data.providerUserUid : ''
+    if (!providerUserUid || providerUserUid.length > 128) {
+      throw new HttpError(400, 'Identifiant du profil externe invalide.')
+    }
+    return response({ activity: await getSpotifyActivity(env, providerUserUid) })
+  }
+  if (action === 'preview-custom-invite') {
+    return previewCustomCommunityInvite(env, data)
+  }
+  if (action === 'join-custom-invite') {
+    return joinCustomCommunityInvite(env, user, data)
+  }
+  if (action === 'owner-list-custom-invite-access') {
+    if (!await isNovaCordOwner(env, user)) throw new HttpError(403, 'Réservé aux Owner NovaCord.')
+    const rows = await env.DB.prepare(`
+      SELECT c.id, c.owner_uid, c.community_json,
+             COALESCE(p.allowed, 0) AS allowed,
+             p.updated_at
+      FROM communities c
+      LEFT JOIN community_custom_invite_permissions p ON p.community_id = c.id
+      ORDER BY c.created_at DESC
+    `).all<{ id: string; owner_uid: string; community_json: string; allowed: number; updated_at: string | null }>()
+    return response({
+      servers: rows.results.map((row) => {
+        const parsed = parseCommunityJson(row.community_json)
+        return {
+          id: row.id,
+          name: String(parsed.name ?? 'Serveur NovaCord'),
+          icon: typeof parsed.icon === 'string' ? parsed.icon : '',
+          color: typeof parsed.color === 'string' ? parsed.color : '#806cff',
+          ownerUid: row.owner_uid,
+          allowed: row.allowed === 1,
+          updatedAt: row.updated_at,
+        }
+      }),
+    })
+  }
+  if (action === 'owner-set-custom-invite-access') {
+    if (!await isNovaCordOwner(env, user)) throw new HttpError(403, 'Réservé aux Owner NovaCord.')
+    const targetCommunityId = typeof data.communityId === 'string' ? data.communityId : ''
+    if (!targetCommunityId) throw new HttpError(400, 'Serveur invalide.')
+    await getCommunity(env, targetCommunityId)
+    const allowed = data.allowed === true
+    const now = new Date().toISOString()
+    await env.DB.prepare(`
+      INSERT INTO community_custom_invite_permissions (community_id, allowed, granted_by_uid, granted_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(community_id) DO UPDATE SET
+        allowed = excluded.allowed,
+        granted_by_uid = excluded.granted_by_uid,
+        granted_at = CASE WHEN excluded.allowed = 1 THEN excluded.granted_at ELSE community_custom_invite_permissions.granted_at END,
+        updated_at = excluded.updated_at
+    `).bind(targetCommunityId, allowed ? 1 : 0, user.uid, now, now).run()
+    await logCommunityAction(env, targetCommunityId, user.uid, 'custom-invite-access-updated',
+      allowed ? 'Invitations personnalisées autorisées par NovaCord.' : 'Invitations personnalisées désactivées par NovaCord.')
+    return response({ allowed })
+  }
   if (action === 'list') return listCommunities(env, user)
   if (action === 'search-all') return searchAllCommunities(env, user, data)
   if (action === 'official-invite') return officialCommunityInvite(env, user)
@@ -2073,17 +4427,1801 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
   if (action === 'join') return joinCommunity(env, user, data)
   if (action === 'preview-invite') return previewCommunityInvite(env, user, data)
   if (action === 'update') return updateCommunity(env, user, data)
+  if (action === 'owner-announcement') {
+    if (user.uid !== rootOwnerUid) throw new HttpError(403, 'Seul l’Owner peut publier une annonce globale.')
+    const kind = data.kind === 'update' ? 'update' : 'announcement'
+    const title = typeof data.title === 'string' ? data.title.trim().slice(0, 120) : ''
+    const message = typeof data.message === 'string' ? data.message.trim().slice(0, 2000) : ''
+    if (!title || !message) throw new HttpError(400, 'Titre ou message d’annonce invalide.')
+    const accessToken = await getAdminAccessToken(env)
+    const projectPath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents`
+    const queryResponse = await fetch(`https://firestore.googleapis.com/v1/${projectPath}:runQuery`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'users' }],
+          limit: 500,
+        },
+      }),
+    })
+    const queryResult: unknown = await queryResponse.json().catch(() => null)
+    if (!queryResponse.ok || !Array.isArray(queryResult)) throw new HttpError(502, 'Impossible de récupérer les utilisateurs pour l’annonce.')
+    const recipientIds = queryResult.flatMap((entry) => (
+      isRecord(entry) && isRecord(entry.document) && typeof entry.document.name === 'string'
+        ? [entry.document.name.split('/').at(-1) ?? '']
+        : []
+    )).filter((uid) => uid && uid !== NOVACORD_SYSTEM_UID)
+    for (const recipientUid of recipientIds) {
+      await sendModerationSystemMessage(
+        env,
+        recipientUid,
+        kind,
+        `${title}\n${message}`,
+      )
+    }
+    await env.DB.prepare(
+      'INSERT INTO global_staff_audit_logs (id, actor_uid, target_type, target_id, details, action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).bind(
+      crypto.randomUUID(),
+      user.uid,
+      'global',
+      'all-users',
+      `${kind === 'update' ? 'Mise à jour' : 'Annonce'} : ${title}`,
+      'owner-announcement',
+      new Date().toISOString(),
+    ).run()
+    return response({ sent: true, recipients: recipientIds.length })
+  }
+  if (action === 'warn-community') {
+    const communityId = typeof data.communityId === 'string' ? data.communityId : ''
+    const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 500) : ''
+    if (!communityId || !reason) throw new HttpError(400, 'Serveur ou motif d’avertissement invalide.')
+    await requireGlobalCommunityManager(env, user)
+    const community = await getCommunity(env, communityId)
+    await sendModerationSystemMessage(
+      env,
+      community.owner_uid,
+      'warning',
+      `Avertissement officiel pour le serveur « ${String(parseCommunityJson(community.community_json).name)} » : ${reason}`,
+    )
+    await env.DB.prepare(
+      'INSERT INTO global_staff_audit_logs (id, actor_uid, target_type, target_id, details, action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).bind(
+      crypto.randomUUID(),
+      user.uid,
+      'community',
+      communityId,
+      `Serveur averti : ${reason}`,
+      'community-warned',
+      new Date().toISOString(),
+    ).run()
+    return response({ warned: true })
+  }
+  if (action === 'leave-community') {
+    const communityId = typeof data.communityId === 'string' ? data.communityId : ''
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(communityId)) {
+      throw new HttpError(400, 'Identifiant de serveur invalide.')
+    }
+    const community = await getCommunity(env, communityId)
+    if (community.owner_uid === user.uid) {
+      throw new HttpError(403, 'Le propriétaire ne peut pas quitter son serveur. Supprimez-le ou transférez la propriété.')
+    }
+    const member = await env.DB.prepare(
+      'SELECT display_name, username FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(communityId, user.uid).first<{ display_name: string; username: string }>()
+    if (!member) throw new HttpError(404, 'Vous ne faites pas partie de ce serveur.')
+    await env.DB.prepare(
+      'DELETE FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(communityId, user.uid).run()
+    const settings = await getServerSettings(env, community)
+    const farewell = isRecord(settings.farewellSettings) ? settings.farewellSettings : {}
+    const farewellModuleEnabled = await isNativeBotModuleEnabled(env, communityId, 'farewell')
+    if (farewellModuleEnabled !== false && farewell.enabled === true && typeof farewell.channelId === 'string' && farewell.channelId) {
+      const serverName = String(parseCommunityJson(community.community_json).name)
+      const messageText = String(farewell.message ?? '{username} a quitté {server}.')
+        .replaceAll('{username}', member.username)
+        .replaceAll('{user}', `@${member.username}`)
+        .replaceAll('{server}', serverName)
+        .replaceAll('{memberCount}', '1')
+      await env.DB.prepare(
+        'INSERT INTO community_messages (id, community_id, channel_id, sender_uid, author, message_text, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ).bind(
+        crypto.randomUUID(),
+        communityId,
+        farewell.channelId,
+        NOVACORD_SYSTEM_UID,
+        'NovaCord',
+        messageText,
+        '[]',
+        new Date().toISOString(),
+      ).run()
+    }
+    await logCommunityAction(env, communityId, user.uid, 'member-left', `${member.display_name} a quitté le serveur.`, user.uid)
+    return response({ left: true })
+  }
   if (action === 'delete') return deleteCommunity(env, user, data)
+  if (action === 'update-direct-call') {
+    const callId = typeof data.callId === 'string' ? data.callId : ''
+    const status = typeof data.status === 'string' ? data.status : ''
+    if (!/^[A-Za-z0-9_-]{1,128}__[A-Za-z0-9_-]{1,128}$/.test(callId)
+      || !['accepted', 'declined', 'cancelled', 'ended'].includes(status)) {
+      throw new HttpError(400, 'Appel privé invalide.')
+    }
+    const accessToken = await getAdminAccessToken(env)
+    const callDocument = await getFirestoreDocument(env, accessToken, `directCalls/${callId}`)
+    const call = callDocument?.fields ? firestoreFields(callDocument.fields) : null
+    if (!call
+      || !Array.isArray(call.memberUids)
+      || !call.memberUids.includes(user.uid)) {
+      throw new HttpError(403, 'Cet appel ne t’est pas destiné.')
+    }
+    const documentPath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/directCalls/${encodeURIComponent(callId)}`
+    const updateUrl = new URL(`https://firestore.googleapis.com/v1/${documentPath}`)
+    updateUrl.searchParams.append('updateMask.fieldPaths', 'status')
+    const update = await fetch(updateUrl, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        fields: {
+          callerUid: { stringValue: String(call.callerUid ?? '') },
+          calleeUid: { stringValue: String(call.calleeUid ?? '') },
+          callerName: { stringValue: String(call.callerName ?? 'Membre NovaCord') },
+          roomName: { stringValue: String(call.roomName ?? '') },
+          memberUids: { arrayValue: { values: (call.memberUids as string[]).map((uid) => ({ stringValue: uid })) } },
+          status: { stringValue: status },
+        },
+      }),
+    })
+    if (!update.ok) throw new HttpError(502, 'La mise à jour de l’appel a échoué.')
+    return response({ updated: true })
+  }
+  if (action === 'update-public-profile') {
+    if (!isRecord(data.profile)) throw new HttpError(400, 'Les données du profil sont invalides.')
+    return updatePublicProfileViaAdmin(env, user, data.profile)
+  }
+  if (action === 'grant-nitro') {
+    const publicId = typeof data.targetPublicId === 'string' ? data.targetPublicId.trim() : ''
+    const plan = typeof data.plan === 'string' ? data.plan : ''
+    const durationMonths = data.durationMonths === null
+      ? null
+      : typeof data.durationMonths === 'number' && Number.isInteger(data.durationMonths)
+        ? data.durationMonths
+        : 1
+    if (
+      !/^\d{18}$/.test(publicId)
+      || !['perqui', 'deluxe', 'kaitoune'].includes(plan)
+      || (durationMonths !== null && (durationMonths < 1 || durationMonths > 60))
+    ) {
+      throw new HttpError(400, 'Identifiant, offre ou durée Nitro invalide.')
+    }
+    const actorBadges = await getUserBadges(env, user.uid)
+    if (!actorBadges.has('owner') && user.uid !== rootOwnerUid) {
+      throw new HttpError(403, 'Seul l’Owner peut attribuer un Nitro.')
+    }
+    const accessToken = await getAdminAccessToken(env)
+    const target = await findUserByPublicId(env, accessToken, publicId)
+    const now = Math.floor(Date.now() / 1000)
+    let currentPeriodEnd: number | null = null
+    if (durationMonths !== null) {
+      const expiration = new Date(Date.now())
+      expiration.setUTCMonth(expiration.getUTCMonth() + durationMonths)
+      currentPeriodEnd = Math.floor(expiration.getTime() / 1000)
+    }
+    await env.DB.prepare(
+      `INSERT INTO nitro_subscriptions
+        (firebase_uid, plan, status, current_period_end, updated_at)
+       VALUES (?, ?, 'active', ?, ?)
+       ON CONFLICT(firebase_uid) DO UPDATE SET
+        plan = excluded.plan,
+        status = 'active',
+        current_period_end = excluded.current_period_end,
+        updated_at = excluded.updated_at`,
+    ).bind(target.uid, plan, currentPeriodEnd, now).run()
+
+    const badgeDocument = await getFirestoreDocument(env, accessToken, `badgeAssignments/${target.uid}`)
+    const badgeFields = badgeDocument?.fields ? firestoreFields(badgeDocument.fields) : {}
+    const existingBadges = Array.isArray(badgeFields.badges)
+      ? badgeFields.badges.filter((badge): badge is string => typeof badge === 'string')
+      : []
+    const planBadge = `nitro-${plan}`
+    const grantedBadges = [...new Set([
+      ...existingBadges.filter((badge) => ![
+        'nitro',
+        'nitro-perqui',
+        'nitro-deluxe',
+        'nitro-kaitoune',
+        'exclusive',
+      ].includes(badge)),
+      planBadge,
+      ...(plan === 'perqui' || plan === 'deluxe' ? ['exclusive'] : []),
+    ])]
+    const badgePath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/badgeAssignments/${encodeURIComponent(target.uid)}`
+    const badgeUpdate = await fetch(`https://firestore.googleapis.com/v1/${badgePath}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          publicId: { stringValue: publicId },
+          badges: { arrayValue: { values: grantedBadges.map((badge) => ({ stringValue: badge })) } },
+          updatedAt: { timestampValue: new Date().toISOString() },
+        },
+      }),
+    })
+    if (!badgeUpdate.ok) throw new HttpError(502, 'Impossible d’attribuer les badges Nitro.')
+
+    await env.DB.prepare(
+      'INSERT INTO global_staff_audit_logs (id, actor_uid, target_type, target_id, details, action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).bind(crypto.randomUUID(), user.uid, 'nitro-grant', target.uid,
+      `Nitro ${plan} attribué.`, 'nitro-granted', new Date().toISOString()).run()
+    return response({ granted: true, plan })
+  }
+  if (action === 'revoke-nitro') {
+    const publicId = typeof data.targetPublicId === 'string' ? data.targetPublicId.trim() : ''
+    if (!/^\d{18}$/.test(publicId)) {
+      throw new HttpError(400, 'Identifiant public NovaCord invalide.')
+    }
+    const actorBadges = await getUserBadges(env, user.uid)
+    if (!actorBadges.has('owner') && user.uid !== rootOwnerUid) {
+      throw new HttpError(403, 'Seul l’Owner peut retirer un Nitro.')
+    }
+    const accessToken = await getAdminAccessToken(env)
+    const target = await findUserByPublicId(env, accessToken, publicId)
+    await env.DB.prepare(
+      'DELETE FROM nitro_subscriptions WHERE firebase_uid = ?',
+    ).bind(target.uid).run()
+
+    const badgeDocument = await getFirestoreDocument(env, accessToken, `badgeAssignments/${target.uid}`)
+    const badgeFields = badgeDocument?.fields ? firestoreFields(badgeDocument.fields) : {}
+    const existingBadges = Array.isArray(badgeFields.badges)
+      ? badgeFields.badges.filter((badge): badge is string => typeof badge === 'string')
+      : []
+    const cleanedBadges = existingBadges.filter((badge) => ![
+      'nitro',
+      'nitro-perqui',
+      'nitro-deluxe',
+      'nitro-kaitoune',
+      'exclusive',
+    ].includes(badge))
+    await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/badgeAssignments/${encodeURIComponent(target.uid)}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          publicId: { stringValue: publicId },
+          badges: { arrayValue: { values: cleanedBadges.map((badge) => ({ stringValue: badge })) } },
+          updatedAt: { timestampValue: new Date().toISOString() },
+        },
+      }),
+    })
+    await env.DB.prepare(
+      'INSERT INTO global_staff_audit_logs (id, actor_uid, target_type, target_id, details, action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).bind(crypto.randomUUID(), user.uid, 'nitro-revoke', target.uid,
+      `Nitro retiré.`, 'nitro-revoked', new Date().toISOString()).run()
+    return response({ revoked: true })
+  }
+  if (action === 'revoke-nitro-all') {
+    const actorBadges = await getUserBadges(env, user.uid)
+    if (!actorBadges.has('owner') && user.uid !== rootOwnerUid) {
+      throw new HttpError(403, 'Seul l’Owner peut retirer les Nitro.')
+    }
+    const subscriptions = await env.DB.prepare(
+      'SELECT firebase_uid FROM nitro_subscriptions',
+    ).all<{ firebase_uid: string }>()
+    const accessToken = await getAdminAccessToken(env)
+    for (const subscription of subscriptions.results) {
+      const badges = await getUserBadges(env, subscription.firebase_uid)
+      if (badges.has('owner') || subscription.firebase_uid === rootOwnerUid) continue
+      const badgeDocument = await getFirestoreDocument(env, accessToken, `badgeAssignments/${subscription.firebase_uid}`)
+      const badgeFields = badgeDocument?.fields ? firestoreFields(badgeDocument.fields) : {}
+      const existingBadges = Array.isArray(badgeFields.badges)
+        ? badgeFields.badges.filter((badge): badge is string => typeof badge === 'string')
+        : []
+      const cleanedBadges = existingBadges.filter((badge) => ![
+        'nitro',
+        'nitro-perqui',
+        'nitro-deluxe',
+        'nitro-kaitoune',
+        'exclusive',
+      ].includes(badge))
+      await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/badgeAssignments/${encodeURIComponent(subscription.firebase_uid)}`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            publicId: badgeFields.publicId ? { stringValue: String(badgeFields.publicId) } : {},
+            badges: { arrayValue: { values: cleanedBadges.map((badge) => ({ stringValue: badge })) } },
+            updatedAt: { timestampValue: new Date().toISOString() },
+          },
+        }),
+      })
+    }
+    await env.DB.prepare(
+      'DELETE FROM nitro_subscriptions',
+    ).run()
+    await env.DB.prepare(
+      'INSERT INTO global_staff_audit_logs (id, actor_uid, target_type, target_id, details, action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).bind(crypto.randomUUID(), user.uid, 'nitro-global', 'all',
+      'Tous les Nitro ont été retirés sauf les Owners.', 'nitro-revoke-all', new Date().toISOString()).run()
+    return response({ revoked: true })
+  }
+  if (action === 'set-search-visibility') {
+    const hide = data.hideFromSearch
+    if (typeof hide !== 'boolean') throw new HttpError(400, 'Valeur de visibilité invalide.')
+    if (hide) {
+      const plan = await getUserNitroPlan(env, user)
+      if (!plan) throw new HttpError(403, 'Cette option nécessite un abonnement Nitro actif.')
+    }
+    const accessToken = await getAdminAccessToken(env)
+    const documentPath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/users/${encodeURIComponent(user.uid)}`
+    const updateUrl = new URL(`https://firestore.googleapis.com/v1/${documentPath}`)
+    updateUrl.searchParams.append('updateMask.fieldPaths', 'hideFromSearch')
+    const update = await fetch(updateUrl, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        fields: { hideFromSearch: { booleanValue: hide } },
+      }),
+    })
+    if (!update.ok) throw new HttpError(502, 'Impossible de modifier la visibilité du profil.')
+    return response({ updated: true })
+  }
 
   const communityId = typeof data.communityId === 'string' ? data.communityId : ''
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(communityId)) throw new HttpError(400, 'Identifiant de serveur invalide.')
   const community = await getCommunity(env, communityId)
 
+  if (action === 'get-native-bot') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare(
+      `SELECT id, name, description, avatar_url, accent_color, enabled, configuration_json,
+              code_language, code_source, code_status, last_execution_at, last_execution_result,
+              created_at, updated_at
+       FROM native_bots WHERE community_id = ?`,
+    ).bind(communityId).first<{
+      id: string
+      name: string
+      description: string
+      avatar_url: string
+      accent_color: string
+      enabled: number
+      configuration_json: string
+      code_language: 'javascript' | 'python'
+      code_source: string
+      code_status: string
+      last_execution_at: string | null
+      last_execution_result: string
+      created_at: string
+      updated_at: string
+    }>()
+    if (!bot) return response({ bot: null })
+    const modules = await env.DB.prepare(
+      `SELECT module_id, enabled, configuration_json, updated_at
+       FROM native_bot_modules WHERE bot_id = ? ORDER BY module_id`,
+    ).bind(bot.id).all<{ module_id: string; enabled: number; configuration_json: string; updated_at: string }>()
+    const commands = await env.DB.prepare(
+      `SELECT id, name, description, trigger_text, response_text, permissions_json,
+              conditions_json, actions_json, enabled, created_at, updated_at
+       FROM native_bot_commands WHERE community_id = ? AND bot_id = ? ORDER BY created_at DESC`,
+    ).bind(communityId, bot.id).all()
+    const automations = await env.DB.prepare(
+      `SELECT id, name, trigger_type, trigger_value, conditions_json, actions_json,
+              enabled, created_at, updated_at
+       FROM native_bot_automations WHERE community_id = ? AND bot_id = ? ORDER BY created_at DESC`,
+    ).bind(communityId, bot.id).all()
+    const history = await env.DB.prepare(
+      `SELECT id, actor_uid, action, changes_json, created_at
+       FROM native_bot_history WHERE community_id = ? AND bot_id = ? ORDER BY created_at DESC LIMIT 100`,
+    ).bind(communityId, bot.id).all()
+    let configuration: Record<string, unknown> = {}
+    try { configuration = JSON.parse(bot.configuration_json) as Record<string, unknown> } catch {}
+    const packageRow = await env.DB.prepare(
+      `SELECT file_name, file_size, sha256, file_count, manifest_json, imported_at, updated_at
+       FROM native_bot_packages WHERE bot_id = ?`,
+    ).bind(bot.id).first<{
+      file_name: string
+      file_size: number
+      sha256: string
+      file_count: number
+      manifest_json: string
+      imported_at: string
+      updated_at: string
+    }>()
+    const packageFiles = await env.DB.prepare(
+      `SELECT path, content_type, file_size, source_code
+       FROM native_bot_package_files WHERE bot_id = ? ORDER BY path`,
+    ).bind(bot.id).all<{ path: string; content_type: string; file_size: number; source_code: number }>()
+    let packageManifest: Record<string, unknown> = {}
+    if (packageRow) {
+      try { packageManifest = JSON.parse(packageRow.manifest_json) as Record<string, unknown> } catch {}
+    }
+    return response({
+      bot: {
+        id: bot.id,
+        name: bot.name,
+        description: bot.description,
+        avatarUrl: bot.avatar_url,
+        accentColor: bot.accent_color,
+        enabled: bot.enabled === 1,
+        configuration,
+        codeLanguage: bot.code_language,
+        codeSource: bot.code_source,
+        codeStatus: bot.code_status,
+        lastExecutionAt: bot.last_execution_at,
+        lastExecutionResult: bot.last_execution_result,
+        createdAt: bot.created_at,
+        updatedAt: bot.updated_at,
+      },
+      package: packageRow ? {
+        fileName: packageRow.file_name,
+        fileSize: packageRow.file_size,
+        sha256: packageRow.sha256,
+        fileCount: packageRow.file_count,
+        entrypoint: typeof packageManifest.entrypoint === 'string' ? packageManifest.entrypoint : '',
+        files: packageFiles.results.map((item) => ({
+          path: item.path,
+          contentType: item.content_type,
+          size: item.file_size,
+          sourceCode: item.source_code === 1,
+        })),
+        importedAt: packageRow.imported_at,
+      } : null,
+      modules: modules.results.map((module) => {
+        let config: Record<string, unknown> = {}
+        try { config = JSON.parse(module.configuration_json) as Record<string, unknown> } catch {}
+        return { id: module.module_id, enabled: module.enabled === 1, configuration: config, updatedAt: module.updated_at }
+      }),
+      commands: commands.results.map((row: any) => ({
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        trigger: row.trigger_text,
+        response: row.response_text,
+        permissions: JSON.parse(row.permissions_json || '[]'),
+        conditions: JSON.parse(row.conditions_json || '{}'),
+        actions: JSON.parse(row.actions_json || '[]'),
+        enabled: row.enabled === 1,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      })),
+      automations: automations.results.map((row: any) => ({
+        id: row.id,
+        name: row.name,
+        triggerType: row.trigger_type,
+        triggerValue: row.trigger_value,
+        conditions: JSON.parse(row.conditions_json || '{}'),
+        actions: JSON.parse(row.actions_json || '[]'),
+        enabled: row.enabled === 1,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      })),
+      history: history.results.map((row: any) => ({
+        id: row.id,
+        actorUid: row.actor_uid,
+        action: row.action,
+        changes: JSON.parse(row.changes_json || '{}'),
+        createdAt: row.created_at,
+      })),
+    })
+  }
+
+  if (action === 'get-native-bot-hosting') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare(
+      'SELECT id, name, description, avatar_url, enabled, created_at, updated_at FROM native_bots WHERE community_id = ?',
+    ).bind(communityId).first<{ id: string; name: string; description: string; avatar_url: string; enabled: number; created_at: string; updated_at: string }>()
+    if (!bot) return response({ hosting: null, logs: [], quota: null })
+    await ensureNativeBotHostingInstance(env, bot.id, communityId, user.uid)
+    const instance = await env.DB.prepare(
+      `SELECT process_id, deployment_id, status, health, started_at, stopped_at, uptime_seconds,
+              restart_count, max_restarts, last_error, cpu_limit_pct, memory_limit_mb,
+              disk_limit_mb, network_restricted, cpu_usage_pct, memory_usage_mb,
+              disk_usage_mb, commands_executed, events_processed, messages_sent,
+              measured_at, updated_at
+       FROM native_bot_hosting_instances WHERE bot_id = ?`,
+    ).bind(bot.id).first<Record<string, unknown>>()
+    let uptimeSeconds = typeof instance?.uptime_seconds === 'number' ? instance.uptime_seconds : 0
+    const logs = await env.DB.prepare(
+      `SELECT id, level, category, message, details_json, created_at
+       FROM native_bot_host_logs WHERE bot_id = ? ORDER BY created_at DESC LIMIT 300`,
+    ).bind(bot.id).all<{ id: string; level: string; category: string; message: string; details_json: string; created_at: string }>()
+    let quota = await env.DB.prepare(
+      `SELECT bot_count_limit, cpu_limit_pct, memory_limit_mb, disk_limit_mb,
+              tasks_per_hour, commands_per_hour, events_per_hour, actions_per_hour,
+              max_log_lines, max_log_size_kb
+       FROM native_bot_host_quotas WHERE owner_uid = ?`,
+    ).bind(user.uid).first<{
+      bot_count_limit: number
+      cpu_limit_pct: number
+      memory_limit_mb: number
+      disk_limit_mb: number
+      tasks_per_hour: number
+      commands_per_hour: number
+      events_per_hour: number
+      actions_per_hour: number
+      max_log_lines: number
+      max_log_size_kb: number
+    }>()
+    if (!quota) {
+      await env.DB.prepare(
+        `INSERT INTO native_bot_host_quotas
+          (owner_uid, bot_count_limit, cpu_limit_pct, memory_limit_mb, disk_limit_mb, tasks_per_hour, updated_at)
+         VALUES (?, 3, 25, 128, 256, 20, ?)`,
+      ).bind(user.uid, new Date().toISOString()).run()
+      quota = {
+        bot_count_limit: 3,
+        cpu_limit_pct: 25,
+        memory_limit_mb: 128,
+        disk_limit_mb: 256,
+        tasks_per_hour: 20,
+        commands_per_hour: 1000,
+        events_per_hour: 5000,
+        actions_per_hour: 1000,
+        max_log_lines: 500,
+        max_log_size_kb: 512,
+      }
+    }
+    const botCount = await env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM native_bots WHERE community_id IN (SELECT id FROM communities WHERE owner_uid = ?)',
+    ).bind(user.uid).first<{ count: number }>()
+    return response({
+      hosting: instance ? {
+        processId: typeof instance.process_id === 'string' ? instance.process_id : null,
+        deploymentId: typeof instance.deployment_id === 'string' ? instance.deployment_id : null,
+        status: typeof instance.status === 'string' ? instance.status : 'stopped',
+        health: typeof instance.health === 'string' ? instance.health : 'unknown',
+        startedAt: typeof instance.started_at === 'string' ? instance.started_at : null,
+        stoppedAt: typeof instance.stopped_at === 'string' ? instance.stopped_at : null,
+        uptimeSeconds,
+        restartCount: typeof instance.restart_count === 'number' ? instance.restart_count : 0,
+        maxRestarts: typeof instance.max_restarts === 'number' ? instance.max_restarts : 3,
+        lastError: typeof instance.last_error === 'string' ? instance.last_error : '',
+        cpuLimitPct: typeof instance.cpu_limit_pct === 'number' ? instance.cpu_limit_pct : 25,
+        memoryLimitMb: typeof instance.memory_limit_mb === 'number' ? instance.memory_limit_mb : 128,
+        diskLimitMb: typeof instance.disk_limit_mb === 'number' ? instance.disk_limit_mb : 256,
+        networkRestricted: instance.network_restricted === 1,
+        cpuUsagePct: typeof instance.cpu_usage_pct === 'number' ? instance.cpu_usage_pct : 0,
+        memoryUsageMb: typeof instance.memory_usage_mb === 'number' ? instance.memory_usage_mb : 0,
+        diskUsageMb: typeof instance.disk_usage_mb === 'number' ? instance.disk_usage_mb : 0,
+        commandsExecuted: typeof instance.commands_executed === 'number' ? instance.commands_executed : 0,
+        eventsProcessed: typeof instance.events_processed === 'number' ? instance.events_processed : 0,
+        messagesSent: typeof instance.messages_sent === 'number' ? instance.messages_sent : 0,
+        measuredAt: typeof instance.measured_at === 'string' ? instance.measured_at : null,
+        updatedAt: typeof instance.updated_at === 'string' ? instance.updated_at : new Date().toISOString(),
+        bot: { id: bot.id, name: bot.name, description: bot.description, avatarUrl: bot.avatar_url, enabled: bot.enabled === 1, createdAt: bot.created_at, updatedAt: bot.updated_at },
+        botCount: botCount?.count ?? 0,
+      } : null,
+      logs: logs.results.map((log) => {
+        let details: Record<string, unknown> = {}
+        try { details = JSON.parse(log.details_json) as Record<string, unknown> } catch {}
+        return { id: log.id, level: log.level, category: log.category, message: log.message, details, createdAt: log.created_at }
+      }),
+      quota: {
+        botCountLimit: quota.bot_count_limit,
+        cpuLimitPct: quota.cpu_limit_pct,
+        memoryLimitMb: quota.memory_limit_mb,
+        diskLimitMb: quota.disk_limit_mb,
+        tasksPerHour: quota.tasks_per_hour,
+        commandsPerHour: quota.commands_per_hour,
+        eventsPerHour: quota.events_per_hour,
+        actionsPerHour: quota.actions_per_hour,
+        maxLogLines: quota.max_log_lines,
+        maxLogSizeKb: quota.max_log_size_kb,
+        botCount: botCount?.count ?? 0,
+      },
+    })
+  }
+
+  if (action === 'native-bot-host-action') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const hostAction = data.hostAction
+    if (!['start', 'stop', 'restart', 'redeploy', 'pause', 'resume'].includes(String(hostAction))) {
+      throw new HttpError(400, 'Action d’hébergement invalide.')
+    }
+    await ensureNativeBotHostingInstance(env, bot.id, communityId, user.uid)
+    await enqueueNativeBotHostingTask(env, bot.id, communityId, user.uid, hostAction as 'start' | 'stop' | 'restart' | 'redeploy' | 'pause' | 'resume')
+    const statusMap: Record<string, string> = { start: 'error', stop: 'stopped', restart: 'error', redeploy: 'error', pause: 'paused', resume: 'error' }
+    const message = String(hostAction) === 'stop' || String(hostAction) === 'pause'
+      ? `Action ${String(hostAction)} enregistrée. Aucun processus permanent n’est exécuté.`
+      : 'Hébergement permanent indisponible : aucun runner persistant n’est provisionné.'
+    await env.DB.prepare(`UPDATE native_bot_hosting_instances SET status=?, last_error=?, health='unknown', updated_at=? WHERE bot_id=?`)
+      .bind(statusMap[String(hostAction)], message, new Date().toISOString(), bot.id).run()
+    await addNativeBotHostLog(env, bot.id, communityId, 'warning', 'hosting', message)
+    return response({ queued: true, action: hostAction })
+  }
+
+  if (action === 'update-native-bot-hosting-resources') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    await ensureNativeBotHostingInstance(env, bot.id, communityId, user.uid)
+    const cpuLimit = typeof data.cpuLimitPct === 'number' ? data.cpuLimitPct : 25
+    const memoryLimit = typeof data.memoryLimitMb === 'number' ? data.memoryLimitMb : 128
+    const diskLimit = typeof data.diskLimitMb === 'number' ? data.diskLimitMb : 256
+    if (!Number.isInteger(cpuLimit) || cpuLimit < 1 || cpuLimit > 100
+      || !Number.isInteger(memoryLimit) || memoryLimit < 32 || memoryLimit > 4096
+      || !Number.isInteger(diskLimit) || diskLimit < 64 || diskLimit > 10240) {
+      throw new HttpError(400, 'Limites d’hébergement invalides.')
+    }
+    await env.DB.prepare(
+      `UPDATE native_bot_hosting_instances
+       SET cpu_limit_pct=?, memory_limit_mb=?, disk_limit_mb=?,
+           network_restricted=?, updated_at=? WHERE bot_id=?`,
+    ).bind(cpuLimit, memoryLimit, diskLimit, data.networkRestricted !== false ? 1 : 0, new Date().toISOString(), bot.id).run()
+    await addNativeBotHostLog(env, bot.id, communityId, 'info', 'resources', 'Limites de ressources mises à jour.', {
+      cpuLimitPct: cpuLimit,
+      memoryLimitMb: memoryLimit,
+      diskLimitMb: diskLimit,
+    })
+    return response({ updated: true })
+  }
+
+  if (action === 'clear-native-bot-host-logs') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    await env.DB.prepare('DELETE FROM native_bot_host_logs WHERE bot_id=? AND community_id=?').bind(bot.id, communityId).run()
+    return response({ cleared: true })
+  }
+
+  if (action === 'update-native-bot-hosting-quota') {
+    if (community.owner_uid !== user.uid) throw new HttpError(403, 'Seul le propriétaire du serveur peut modifier les quotas.')
+    const botCountLimit = typeof data.botCountLimit === 'number' ? data.botCountLimit : 3
+    const cpuLimitPct = typeof data.cpuLimitPct === 'number' ? data.cpuLimitPct : 25
+    const memoryLimitMb = typeof data.memoryLimitMb === 'number' ? data.memoryLimitMb : 128
+    const diskLimitMb = typeof data.diskLimitMb === 'number' ? data.diskLimitMb : 256
+    const tasksPerHour = typeof data.tasksPerHour === 'number' ? data.tasksPerHour : 20
+    const commandsPerHour = typeof data.commandsPerHour === 'number' ? data.commandsPerHour : 1000
+    const eventsPerHour = typeof data.eventsPerHour === 'number' ? data.eventsPerHour : 5000
+    const actionsPerHour = typeof data.actionsPerHour === 'number' ? data.actionsPerHour : 1000
+    const maxLogLines = typeof data.maxLogLines === 'number' ? data.maxLogLines : 500
+    const maxLogSizeKb = typeof data.maxLogSizeKb === 'number' ? data.maxLogSizeKb : 512
+    const values = [botCountLimit, cpuLimitPct, memoryLimitMb, diskLimitMb, tasksPerHour, commandsPerHour, eventsPerHour, actionsPerHour, maxLogLines, maxLogSizeKb]
+    if (values.some((value) => !Number.isInteger(value) || value < 1)
+      || botCountLimit > 100 || cpuLimitPct > 100 || memoryLimitMb > 4096
+      || diskLimitMb > 10240 || maxLogLines > 10000 || maxLogSizeKb > 10240) {
+      throw new HttpError(400, 'Quota d’hébergement invalide.')
+    }
+    await env.DB.prepare(
+      `INSERT INTO native_bot_host_quotas
+        (owner_uid, bot_count_limit, cpu_limit_pct, memory_limit_mb, disk_limit_mb,
+         tasks_per_hour, commands_per_hour, events_per_hour, actions_per_hour,
+         max_log_lines, max_log_size_kb, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(owner_uid) DO UPDATE SET
+        bot_count_limit=excluded.bot_count_limit,
+        cpu_limit_pct=excluded.cpu_limit_pct,
+        memory_limit_mb=excluded.memory_limit_mb,
+        disk_limit_mb=excluded.disk_limit_mb,
+        tasks_per_hour=excluded.tasks_per_hour,
+        commands_per_hour=excluded.commands_per_hour,
+        events_per_hour=excluded.events_per_hour,
+        actions_per_hour=excluded.actions_per_hour,
+        max_log_lines=excluded.max_log_lines,
+        max_log_size_kb=excluded.max_log_size_kb,
+        updated_at=excluded.updated_at`,
+    ).bind(
+      user.uid,
+      botCountLimit,
+      cpuLimitPct,
+      memoryLimitMb,
+      diskLimitMb,
+      tasksPerHour,
+      commandsPerHour,
+      eventsPerHour,
+      actionsPerHour,
+      maxLogLines,
+      maxLogSizeKb,
+      new Date().toISOString(),
+    ).run()
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id=?').bind(communityId).first<{ id: string }>()
+    if (bot) await addNativeBotHostLog(env, bot.id, communityId, 'info', 'quotas', 'Quotas d’hébergement mis à jour.')
+    return response({ updated: true })
+  }
+
+  if (action === 'list-native-bot-host-files') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const packageFiles = await env.DB.prepare(
+      `SELECT path, content_type, file_size, source_code
+       FROM native_bot_package_files WHERE bot_id=? ORDER BY path`,
+    ).bind(bot.id).all<{ path: string; content_type: string; file_size: number; source_code: number }>()
+    const hostFiles = await env.DB.prepare(
+      `SELECT path, is_directory, content_type, size_bytes, updated_at
+       FROM native_bot_host_files WHERE bot_id=? ORDER BY is_directory DESC, path`,
+    ).bind(bot.id).all<{ path: string; is_directory: number; content_type: string; size_bytes: number; updated_at: string }>()
+    const combined = [
+      ...packageFiles.results.map((file) => ({
+        path: file.path,
+        isDirectory: false,
+        contentType: file.content_type,
+        size: file.file_size,
+        source: 'package',
+        updatedAt: null,
+      })),
+      ...hostFiles.results.map((file) => ({
+        path: file.path,
+        isDirectory: file.is_directory === 1,
+        contentType: file.content_type,
+        size: file.size_bytes,
+        source: 'host',
+        updatedAt: file.updated_at,
+      })),
+    ]
+    const unique = new Map(combined.map((file) => [file.path, file]))
+    return response({ files: [...unique.values()].sort((a, b) => a.path.localeCompare(b.path)) })
+  }
+
+  if (action === 'write-native-bot-host-file') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const path = typeof data.path === 'string' ? data.path.trim().replace(/^\/+/, '').slice(0, 500) : ''
+    if (!path || path.includes('../') || path.includes('/..')) throw new HttpError(400, 'Chemin de fichier invalide.')
+    if (path.includes('\u0000')) throw new HttpError(400, 'Chemin de fichier invalide.')
+    const content = typeof data.content === 'string' ? data.content.slice(0, 100_000) : ''
+    const now = new Date().toISOString()
+    const objectKey = `native-bots/${communityId}/${bot.id}/host-files/${encodeURIComponent(path)}`
+    await env.ATTACHMENTS.put(objectKey, content, { httpMetadata: { contentType: 'text/plain; charset=utf-8' } })
+    await env.DB.prepare(
+      `INSERT INTO native_bot_host_files
+        (bot_id, community_id, path, is_directory, content_type, size_bytes, object_key, updated_at)
+       VALUES (?, ?, ?, 0, 'text/plain', ?, ?, ?)
+       ON CONFLICT(bot_id, path) DO UPDATE SET
+        content_type = excluded.content_type,
+        size_bytes = excluded.size_bytes,
+        object_key = excluded.object_key,
+        updated_at = excluded.updated_at`,
+    ).bind(bot.id, communityId, path, new TextEncoder().encode(content).length, objectKey, now).run()
+    await addNativeBotHostLog(env, bot.id, communityId, 'info', 'files', `Fichier enregistré : ${path}.`)
+    return response({ written: true, path })
+  }
+
+  if (action === 'get-native-bot-host-file') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const path = typeof data.path === 'string' ? data.path.trim().replace(/^\/+/, '').slice(0, 500) : ''
+    if (!path || path.includes('../') || path.includes('/..')) throw new HttpError(400, 'Chemin de fichier invalide.')
+    const row = await env.DB.prepare(
+      'SELECT object_key, size_bytes FROM native_bot_host_files WHERE bot_id=? AND path=?',
+    ).bind(bot.id, path).first<{ object_key: string; size_bytes: number }>()
+    if (!row) throw new HttpError(404, 'Ce fichier n’existe pas dans le stockage du bot.')
+    if (row.size_bytes > 2_000_000) throw new HttpError(413, 'Le fichier est trop volumineux pour être ouvert ici.')
+    const object = await env.ATTACHMENTS.get(row.object_key)
+    if (!object) throw new HttpError(404, 'Le fichier est introuvable dans le stockage.')
+    const content = await object.text()
+    return response({ content })
+  }
+
+  if (action === 'delete-native-bot-host-file') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const path = typeof data.path === 'string' ? data.path.trim().replace(/^\/+/, '').slice(0, 500) : ''
+    if (!path || path.includes('../') || path.includes('/..')) throw new HttpError(400, 'Chemin de fichier invalide.')
+    const row = await env.DB.prepare(
+      'SELECT object_key FROM native_bot_host_files WHERE bot_id=? AND path=?',
+    ).bind(bot.id, path).first<{ object_key: string }>()
+    if (row?.object_key) await env.ATTACHMENTS.delete(row.object_key)
+    const deleted = await env.DB.prepare(
+      'DELETE FROM native_bot_host_files WHERE bot_id=? AND community_id=? AND path=?',
+    ).bind(bot.id, communityId, path).run()
+    if (!deleted.meta.changes) throw new HttpError(404, 'Ce fichier n’existe pas.')
+    await addNativeBotHostLog(env, bot.id, communityId, 'info', 'files', `Fichier supprimé : ${path}.`)
+    return response({ deleted: true })
+  }
+
+  if (action === 'list-native-bot-host-variables') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const rows = await env.DB.prepare(
+      'SELECT variable_key, secret, updated_at FROM native_bot_host_variables WHERE bot_id=? ORDER BY variable_key',
+    ).bind(bot.id).all<{ variable_key: string; secret: number; updated_at: string }>()
+    return response({ variables: rows.results.map((row) => ({ key: row.variable_key, secret: row.secret === 1, updatedAt: row.updated_at })) })
+  }
+
+  if (action === 'set-native-bot-host-variable') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const key = typeof data.key === 'string' ? data.key.trim().replace(/[^A-Za-z0-9_]/g, '').slice(0, 64) : ''
+    const value = typeof data.value === 'string' ? data.value.slice(0, 4096) : ''
+    if (!key) throw new HttpError(400, 'Nom de variable invalide.')
+    const ciphertext = await encryptHostingVariable(env, value)
+    await env.DB.prepare(
+      `INSERT INTO native_bot_host_variables
+        (bot_id, community_id, variable_key, secret, value_ciphertext, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(bot_id, variable_key) DO UPDATE SET
+        secret=excluded.secret, value_ciphertext=excluded.value_ciphertext, updated_at=excluded.updated_at`,
+    ).bind(bot.id, communityId, key, data.secret === true ? 1 : 0, ciphertext, new Date().toISOString()).run()
+    await addNativeBotHostLog(env, bot.id, communityId, 'info', 'variables', `Variable ${key} enregistrée.`, { secret: data.secret === true })
+    return response({ saved: true, key })
+  }
+
+  if (action === 'delete-native-bot-host-variable') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const key = typeof data.key === 'string' ? data.key.trim().slice(0, 64) : ''
+    if (!key) throw new HttpError(400, 'Variable invalide.')
+    const deleted = await env.DB.prepare(
+      'DELETE FROM native_bot_host_variables WHERE bot_id=? AND community_id=? AND variable_key=?',
+    ).bind(bot.id, communityId, key).run()
+    if (!deleted.meta.changes) throw new HttpError(404, 'Cette variable n’existe pas.')
+    await addNativeBotHostLog(env, bot.id, communityId, 'info', 'variables', `Variable ${key} supprimée.`)
+    return response({ deleted: true })
+  }
+
+  if (action === 'list-native-bot-host-schedules') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const schedules = await env.DB.prepare(
+      'SELECT id, name, cron_expression, payload_json, enabled, last_run_at, next_run_at, created_at, updated_at FROM native_bot_host_schedules WHERE bot_id=? ORDER BY created_at DESC',
+    ).bind(bot.id).all<{ id: string; name: string; cron_expression: string; payload_json: string; enabled: number; last_run_at: string | null; next_run_at: string | null; created_at: string; updated_at: string }>()
+    return response({ schedules: schedules.results.map((schedule) => {
+      let payload: Record<string, unknown> = {}
+      try { payload = JSON.parse(schedule.payload_json) as Record<string, unknown> } catch {}
+      return { id: schedule.id, name: schedule.name, cronExpression: schedule.cron_expression, payload, enabled: schedule.enabled === 1, lastRunAt: schedule.last_run_at, nextRunAt: schedule.next_run_at, createdAt: schedule.created_at, updatedAt: schedule.updated_at }
+    }) })
+  }
+
+  if (action === 'save-native-bot-host-schedule') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const name = typeof data.name === 'string' ? data.name.trim().slice(0, 64) : ''
+    const cronExpression = typeof data.cronExpression === 'string' ? data.cronExpression.trim().slice(0, 128) : ''
+    if (!name || cronExpression.split(/\s+/).length < 5) throw new HttpError(400, 'Nom ou expression cron invalide.')
+    const id = typeof data.scheduleId === 'string' ? data.scheduleId : crypto.randomUUID()
+    const payload = isRecord(data.payload) ? data.payload : {}
+    const enabled = data.enabled !== false
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `INSERT INTO native_bot_host_schedules
+        (id, bot_id, community_id, name, cron_expression, payload_json, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+        name=excluded.name, cron_expression=excluded.cron_expression,
+        payload_json=excluded.payload_json, enabled=excluded.enabled, updated_at=excluded.updated_at`,
+    ).bind(id, bot.id, communityId, name, cronExpression, JSON.stringify(payload), enabled ? 1 : 0, now, now).run()
+    await addNativeBotHostLog(env, bot.id, communityId, 'info', 'schedules', `Planification ${name} enregistrée.`, { cronExpression })
+    return response({ saved: true, id })
+  }
+
+  if (action === 'delete-native-bot-host-schedule') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const id = typeof data.scheduleId === 'string' ? data.scheduleId : ''
+    if (!/^[\da-f-]{36}$/i.test(id)) throw new HttpError(400, 'Planification invalide.')
+    const deleted = await env.DB.prepare('DELETE FROM native_bot_host_schedules WHERE id=? AND bot_id=? AND community_id=?').bind(id, bot.id, communityId).run()
+    if (!deleted.meta.changes) throw new HttpError(404, 'Planification introuvable.')
+    return response({ deleted: true })
+  }
+
+  if (action === 'create-native-bot-backup') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const packageRow = await env.DB.prepare('SELECT file_name, object_key, file_size FROM native_bot_packages WHERE bot_id=?').bind(bot.id).first<{ file_name: string; object_key: string; file_size: number }>()
+    const now = new Date().toISOString()
+    const backupId = crypto.randomUUID()
+    const fileName = `${packageRow?.file_name ?? 'bot-package'}.backup.zip`
+    const objectKey = `native-bots/${communityId}/${bot.id}/backups/${backupId}.zip`
+    if (packageRow?.object_key) {
+      const source = await env.ATTACHMENTS.get(packageRow.object_key)
+      if (source) await env.ATTACHMENTS.put(objectKey, source.body)
+    }
+    await env.DB.prepare(
+      `INSERT INTO native_bot_host_backups
+        (id, bot_id, community_id, file_name, object_key, file_size, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(backupId, bot.id, communityId, fileName, objectKey, packageRow?.file_size ?? 0, now).run()
+    await addNativeBotHostLog(env, bot.id, communityId, 'success', 'backups', 'Sauvegarde créée.', { backupId })
+    return response({ backup: { id: backupId, fileName, fileSize: packageRow?.file_size ?? 0, createdAt: now } })
+  }
+
+  if (action === 'list-native-bot-host-backups') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const backups = await env.DB.prepare(
+      'SELECT id, file_name, file_size, created_at FROM native_bot_host_backups WHERE bot_id=? ORDER BY created_at DESC LIMIT 100',
+    ).bind(bot.id).all<{ id: string; file_name: string; file_size: number; created_at: string }>()
+    return response({ backups: backups.results.map((backup) => ({ id: backup.id, fileName: backup.file_name, fileSize: backup.file_size, createdAt: backup.created_at })) })
+  }
+
+  if (action === 'save-native-bot') {
+    await requireNativeBotManager(env, user, community)
+    const name = typeof data.name === 'string' ? data.name.trim().slice(0, 48) : ''
+    if (!name) throw new HttpError(400, 'Le nom du bot est requis.')
+    const description = typeof data.description === 'string' ? data.description.trim().slice(0, 500) : ''
+    const avatarUrl = typeof data.avatarUrl === 'string' && /^https:\/\/[^ ]+$/.test(data.avatarUrl) ? data.avatarUrl : ''
+    const accentColor = typeof data.accentColor === 'string' && /^#[\da-f]{6}$/i.test(data.accentColor) ? data.accentColor : '#806cff'
+    const enabled = data.enabled === true
+    const configuration = isRecord(data.configuration) ? data.configuration : {}
+    const now = new Date().toISOString()
+    let bot = await env.DB.prepare(
+      'SELECT id FROM native_bots WHERE community_id = ?',
+    ).bind(communityId).first<{ id: string }>()
+    let botId = bot?.id
+    if (!botId) {
+      botId = crypto.randomUUID()
+      await env.DB.prepare(
+        `INSERT INTO native_bots
+          (id, community_id, name, description, avatar_url, accent_color, enabled, configuration_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(botId, communityId, name, description, avatarUrl, accentColor, enabled ? 1 : 0, JSON.stringify(configuration), now, now).run()
+      await addNativeBotHistory(env, botId, communityId, user.uid, 'bot-created', { name, enabled })
+    } else {
+      await env.DB.prepare(
+        `UPDATE native_bots
+         SET name = ?, description = ?, avatar_url = ?, accent_color = ?, enabled = ?, configuration_json = ?, updated_at = ?
+         WHERE id = ? AND community_id = ?`,
+      ).bind(name, description, avatarUrl, accentColor, enabled ? 1 : 0, JSON.stringify(configuration), now, botId, communityId).run()
+      await addNativeBotHistory(env, botId, communityId, user.uid, 'bot-updated', { name, enabled })
+    }
+    return response({ bot: { id: botId, name, description, avatarUrl, accentColor, enabled, configuration, createdAt: bot ? now : now, updatedAt: now } })
+  }
+
+  if (action === 'save-native-bot-code') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const language = data.language
+    if (language !== 'javascript' && language !== 'python') throw new HttpError(400, 'Langage du bot invalide.')
+    const source = typeof data.source === 'string' ? data.source.slice(0, 100_000) : ''
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `UPDATE native_bots
+       SET code_language = ?, code_source = ?, code_status = 'draft', updated_at = ?
+       WHERE id = ? AND community_id = ?`,
+    ).bind(language, source, now, bot.id, communityId).run()
+    await addNativeBotHistory(env, bot.id, communityId, user.uid, 'code-saved', { language, length: source.length })
+    return response({ codeLanguage: language, codeSource: source, codeStatus: 'draft', updated: true })
+  }
+
+  if (action === 'test-native-bot-code') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare(
+      'SELECT id, code_language, code_source FROM native_bots WHERE community_id = ?',
+    ).bind(communityId).first<{ id: string; code_language: 'javascript' | 'python'; code_source: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const result = await runNativeBotCode(
+      env,
+      bot.id,
+      communityId,
+      user.uid,
+      bot.code_language,
+      bot.code_source,
+      { type: 'test', message: 'Test NovaCord', channelId: null },
+    )
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `UPDATE native_bots
+       SET code_status = ?, last_execution_at = ?, last_execution_result = ?, updated_at = ?
+       WHERE id = ? AND community_id = ?`,
+    ).bind(result.status, now, result.output.slice(0, 5000), now, bot.id, communityId).run()
+    await addNativeBotHistory(env, bot.id, communityId, user.uid, 'code-tested', { status: result.status, output: result.output.slice(0, 500) })
+    return response(result)
+  }
+
+  if (action === 'execute-native-bot-code') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare(
+      'SELECT id, enabled, code_language, code_source FROM native_bots WHERE community_id = ?',
+    ).bind(communityId).first<{ id: string; enabled: number; code_language: 'javascript' | 'python'; code_source: string }>()
+    if (!bot) throw new HttpError(404, 'Aucun bot NovaCord n’existe pour ce serveur.')
+    if (bot.enabled !== 1) throw new HttpError(403, 'Le bot NovaCord est désactivé.')
+    const event = isRecord(data.event) ? data.event : { type: 'manual', message: '' }
+    const result = await runNativeBotCode(env, bot.id, communityId, user.uid, bot.code_language, bot.code_source, event)
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `UPDATE native_bots
+       SET code_status = ?, last_execution_at = ?, last_execution_result = ?, updated_at = ?
+       WHERE id = ? AND community_id = ?`,
+    ).bind(result.status, now, result.output.slice(0, 5000), now, bot.id, communityId).run()
+    await addNativeBotHistory(env, bot.id, communityId, user.uid, 'code-executed', { status: result.status, eventType: typeof event.type === 'string' ? event.type : 'unknown' })
+    return response(result)
+  }
+
+  if (action === 'delete-native-bot') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Aucun bot NovaCord n’existe pour ce serveur.')
+    await env.DB.prepare('DELETE FROM native_bots WHERE id = ? AND community_id = ?').bind(bot.id, communityId).run()
+    await logCommunityAction(env, communityId, user.uid, 'native-bot-deleted', 'Bot NovaCord supprimé.')
+    return response({ deleted: true })
+  }
+
+  if (action === 'save-native-bot-module') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const moduleId = typeof data.moduleId === 'string' ? data.moduleId.trim().slice(0, 32) : ''
+    if (!['welcome', 'farewell', 'tickets', 'suggestions', 'moderation', 'logs', 'automations', 'commands'].includes(moduleId)) {
+      throw new HttpError(400, 'Module du bot invalide.')
+    }
+    const configuration = isRecord(data.configuration) ? data.configuration : {}
+    const enabled = data.enabled === true
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `INSERT INTO native_bot_modules
+        (id, bot_id, community_id, module_id, enabled, configuration_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(bot_id, module_id) DO UPDATE SET
+        enabled = excluded.enabled,
+        configuration_json = excluded.configuration_json,
+        updated_at = excluded.updated_at`,
+    ).bind(crypto.randomUUID(), bot.id, communityId, moduleId, enabled ? 1 : 0, JSON.stringify(configuration), now).run()
+    await addNativeBotHistory(env, bot.id, communityId, user.uid, 'module-updated', { moduleId, enabled, configuration })
+    return response({ updated: true })
+  }
+
+  if (action === 'save-native-bot-command') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const id = typeof data.commandId === 'string' ? data.commandId : crypto.randomUUID()
+    const name = typeof data.name === 'string' ? data.name.trim().slice(0, 48) : ''
+    const trigger = typeof data.trigger === 'string' ? data.trigger.trim().slice(0, 64).replace(/^[!/]/, '') : ''
+    const responseText = typeof data.response === 'string' ? data.response.trim().slice(0, 2000) : ''
+    if (!name || !trigger || !responseText) throw new HttpError(400, 'Nom, déclencheur et réponse sont requis.')
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(trigger)) throw new HttpError(400, 'Le déclencheur contient des caractères invalides.')
+    const permissions = Array.isArray(data.permissions) ? data.permissions.filter((item): item is string => typeof item === 'string').slice(0, 20) : []
+    const conditions = isRecord(data.conditions) ? data.conditions : {}
+    const actions = Array.isArray(data.actions) ? data.actions.slice(0, 20) : []
+    const enabled = data.enabled !== false
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `INSERT INTO native_bot_commands
+        (id, bot_id, community_id, name, description, trigger_text, response_text,
+         permissions_json, conditions_json, actions_json, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        trigger_text = excluded.trigger_text,
+        response_text = excluded.response_text,
+        permissions_json = excluded.permissions_json,
+        conditions_json = excluded.conditions_json,
+        actions_json = excluded.actions_json,
+        enabled = excluded.enabled,
+        updated_at = excluded.updated_at`,
+    ).bind(
+      id, bot.id, communityId, name,
+      typeof data.description === 'string' ? data.description.trim().slice(0, 500) : '',
+      trigger, responseText, JSON.stringify(permissions), JSON.stringify(conditions), JSON.stringify(actions),
+      enabled ? 1 : 0, now, now,
+    ).run()
+    await addNativeBotHistory(env, bot.id, communityId, user.uid, 'command-saved', { commandId: id, name, trigger, enabled })
+    return response({ command: { id, name, trigger, response: responseText, enabled } })
+  }
+
+  if (action === 'delete-native-bot-command') {
+    await requireNativeBotManager(env, user, community)
+    const commandId = typeof data.commandId === 'string' ? data.commandId : ''
+    if (!/^[\da-f-]{36}$/i.test(commandId)) throw new HttpError(400, 'Commande invalide.')
+    const deleted = await env.DB.prepare(
+      'DELETE FROM native_bot_commands WHERE id = ? AND community_id = ?',
+    ).bind(commandId, communityId).run()
+    if (!deleted.meta.changes) throw new HttpError(404, 'Commande introuvable.')
+    await logCommunityAction(env, communityId, user.uid, 'native-bot-command-deleted', 'Commande personnalisée supprimée.')
+    return response({ deleted: true })
+  }
+
+  if (action === 'save-native-bot-automation') {
+    await requireNativeBotManager(env, user, community)
+    const bot = await env.DB.prepare('SELECT id FROM native_bots WHERE community_id = ?').bind(communityId).first<{ id: string }>()
+    if (!bot) throw new HttpError(404, 'Crée d’abord le bot NovaCord.')
+    const id = typeof data.automationId === 'string' ? data.automationId : crypto.randomUUID()
+    const name = typeof data.name === 'string' ? data.name.trim().slice(0, 48) : ''
+    const triggerType = typeof data.triggerType === 'string' ? data.triggerType.trim().slice(0, 32) : ''
+    if (!name || !['member_join', 'member_leave', 'message', 'reaction', 'schedule'].includes(triggerType)) {
+      throw new HttpError(400, 'Nom ou déclencheur d’automatisation invalide.')
+    }
+    const triggerValue = typeof data.triggerValue === 'string' ? data.triggerValue.trim().slice(0, 500) : ''
+    const conditions = isRecord(data.conditions) ? data.conditions : {}
+    const actions = Array.isArray(data.actions) ? data.actions.slice(0, 20) : []
+    const enabled = data.enabled !== false
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `INSERT INTO native_bot_automations
+        (id, bot_id, community_id, name, trigger_type, trigger_value, conditions_json, actions_json, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        trigger_type = excluded.trigger_type,
+        trigger_value = excluded.trigger_value,
+        conditions_json = excluded.conditions_json,
+        actions_json = excluded.actions_json,
+        enabled = excluded.enabled,
+        updated_at = excluded.updated_at`,
+    ).bind(id, bot.id, communityId, name, triggerType, triggerValue, JSON.stringify(conditions), JSON.stringify(actions), enabled ? 1 : 0, now, now).run()
+    await addNativeBotHistory(env, bot.id, communityId, user.uid, 'automation-saved', { automationId: id, name, triggerType, enabled })
+    return response({ automation: { id, name, triggerType, triggerValue, enabled } })
+  }
+
+  if (action === 'delete-native-bot-automation') {
+    await requireNativeBotManager(env, user, community)
+    const automationId = typeof data.automationId === 'string' ? data.automationId : ''
+    if (!/^[\da-f-]{36}$/i.test(automationId)) throw new HttpError(400, 'Automatisation invalide.')
+    const deleted = await env.DB.prepare(
+      'DELETE FROM native_bot_automations WHERE id = ? AND community_id = ?',
+    ).bind(automationId, communityId).run()
+    if (!deleted.meta.changes) throw new HttpError(404, 'Automatisation introuvable.')
+    await logCommunityAction(env, communityId, user.uid, 'native-bot-automation-deleted', 'Automatisation supprimée.')
+    return response({ deleted: true })
+  }
+
   if (action === 'my-permissions') {
     return response(await getCommunityPermissionContext(env, user, community))
   }
+  if (action === 'get-server-settings') {
+    await requireOneOfCommunityPermissions(env, user, community, [
+      'settings.manage',
+      'customization.manage',
+      'channels.manage',
+    ])
+    return response({ settings: await getServerSettings(env, community) })
+  }
+  if (action === 'save-server-settings') {
+    return saveServerSettings(env, user, community, data)
+  }
+  if (action === 'get-channel-permissions') {
+    await requireOneOfCommunityPermissions(env, user, community, [
+      'channels.permissions.view',
+      'channels.permissions.edit',
+      'channels.manage',
+    ])
+    const channelId = typeof data.channelId === 'string' ? data.channelId : ''
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(channelId)) throw new HttpError(400, 'Identifiant de salon invalide.')
+    const dataServer = parseCommunityJson(community.community_json)
+    const channel = Array.isArray(dataServer.channels)
+      ? dataServer.channels.find((entry: unknown) => isRecord(entry) && entry.id === channelId)
+      : null
+    if (!isRecord(channel)) throw new HttpError(404, 'Ce salon est introuvable.')
+    const overrides = await env.DB.prepare(
+      `SELECT target_type, target_id, permission, state
+       FROM channel_permission_overrides
+       WHERE community_id = ? AND channel_id = ?`,
+    ).bind(communityId, channelId).all<{
+      target_type: 'role' | 'member'
+      target_id: string
+      permission: string
+      state: 'allow' | 'deny' | 'inherit'
+    }>()
+    return response({ overrides: overrides.results, channel })
+  }
+  if (action === 'save-channel-permissions') {
+    await requireOneOfCommunityPermissions(env, user, community, [
+      'channels.permissions.edit',
+      'channels.manage',
+      'channels.manage_overwrites',
+    ])
+    const channelId = typeof data.channelId === 'string' ? data.channelId : ''
+    const targetType = data.targetType
+    const targetId = typeof data.targetId === 'string' ? data.targetId : ''
+    const permission = typeof data.permission === 'string' ? data.permission.trim() : ''
+    const state = data.state
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(channelId)
+      || (targetType !== 'role' && targetType !== 'member')
+      || !/^[A-Za-z0-9_-]{1,80}$/.test(targetId)
+      || !permission
+      || (state !== 'allow' && state !== 'deny' && state !== 'inherit')) {
+      throw new HttpError(400, 'La configuration de permissions est invalide.')
+    }
+    const allowedPermissions = new Set([
+      'channel.view', 'channel.connect', 'channel.manage', 'channel.edit', 'channel.delete',
+      'channel.manage_permissions', 'message.send', 'message.read', 'message.edit_own',
+      'message.delete_own', 'message.delete_all', 'message.pin', 'message.attach_files',
+      'message.embed_links', 'message.mention_everyone', 'message.use_emojis',
+      'messages.send', 'messages.delete_own', 'messages.delete_all',
+      'members.view', 'members.manage', 'members.timeout', 'members.kick', 'members.ban',
+      'voice.connect', 'voice.speak', 'voice.stream', 'voice.mute_members',
+      'voice.deafen_members', 'voice.move_members',
+    ])
+    if (!allowedPermissions.has(permission)) throw new HttpError(400, 'Permission inconnue.')
+    const serverData = parseCommunityJson(community.community_json)
+    const channelExists = Array.isArray(serverData.channels)
+      && serverData.channels.some((entry: unknown) => isRecord(entry) && entry.id === channelId)
+    if (!channelExists) throw new HttpError(404, 'Ce salon est introuvable.')
+    if (targetType === 'role') {
+      const targetRole = Array.isArray(serverData.roles)
+        ? serverData.roles.find((entry: unknown) => isRecord(entry) && entry.id === targetId)
+        : null
+      if (!isRecord(targetRole)) throw new HttpError(404, 'Ce rôle est introuvable.')
+      if (community.owner_uid !== user.uid) {
+        const actorMember = await env.DB.prepare(
+          'SELECT role_ids_json FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+        ).bind(communityId, user.uid).first<{ role_ids_json: string }>()
+        const actorRoleIds = parseRoleIds(actorMember?.role_ids_json ?? '[]')
+        const roles = serverData.roles as CommunityRoleConfiguration[]
+        const targetIndex = roles.findIndex((role) => role.id === targetId)
+        const actorIndexes = actorRoleIds.map((roleId) => roles.findIndex((role) => role.id === roleId)).filter((index) => index >= 0)
+        const actorHighest = actorIndexes.length ? Math.max(...actorIndexes) : -1
+        if (targetIndex >= 0 && targetIndex <= actorHighest) {
+          throw new HttpError(403, 'Tu ne peux pas modifier les permissions d’un rôle supérieur ou égal au tien.')
+        }
+      }
+    }
+    if (state === 'inherit') {
+      await env.DB.prepare(
+        `DELETE FROM channel_permission_overrides
+         WHERE community_id = ? AND channel_id = ? AND target_type = ? AND target_id = ? AND permission = ?`,
+      ).bind(communityId, channelId, targetType, targetId, permission).run()
+    } else {
+      await env.DB.prepare(
+        `INSERT INTO channel_permission_overrides
+          (community_id, channel_id, target_type, target_id, permission, state, updated_by_uid, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(community_id, channel_id, target_type, target_id, permission)
+         DO UPDATE SET state = excluded.state, updated_by_uid = excluded.updated_by_uid, updated_at = excluded.updated_at`,
+      ).bind(communityId, channelId, targetType, targetId, permission, state, user.uid, new Date().toISOString()).run()
+    }
+    await logCommunityAction(env, communityId, user.uid, 'channel-permissions-updated',
+      `Permission ${permission} du salon ${channelId} configurée sur ${state}.`)
+    return response({ effective: await resolveChannelPermission(env, community, user.uid, channelId, permission) })
+  }
+  if (action === 'create-user-report-ticket') {
+    if (community.id !== 'novacord-support' && community.id !== 'novacord-official') {
+      throw new HttpError(400, 'Les signalements doivent être traités sur Novacord Officiel.')
+    }
+    const targetUid = typeof data.targetUid === 'string' ? data.targetUid.trim() : ''
+    const reporterUid = typeof data.reporterUid === 'string' ? data.reporterUid.trim() : ''
+    const reason = typeof data.reason === 'string' ? data.reason.trim() : ''
+    const details = typeof data.details === 'string' ? data.details.trim().slice(0, 1000) : ''
+    if (!targetUid || targetUid === user.uid || reporterUid !== user.uid) {
+      throw new HttpError(400, 'Le signalement est invalide.')
+    }
+    if (!['spam', 'harassment', 'inappropriate', 'other'].includes(reason)) {
+      throw new HttpError(400, 'Le motif du signalement est invalide.')
+    }
+
+    const existing = await env.DB.prepare(
+      `SELECT id FROM support_tickets
+       WHERE community_id = ? AND reporter_uid = ? AND target_uid = ? AND status NOT IN ('resolved', 'closed')
+       ORDER BY created_at DESC LIMIT 1`,
+    ).bind(communityId, user.uid, targetUid).first<{ id: string }>()
+    if (existing) throw new HttpError(409, 'Tu as déjà signalé ce membre dans un ticket ouvert.')
+
+    const accessToken = await getAdminAccessToken(env)
+    const [reporterDocument, targetDocument] = await Promise.all([
+      getFirestoreDocument(env, accessToken, `users/${user.uid}`),
+      getFirestoreDocument(env, accessToken, `users/${targetUid}`),
+    ])
+    const reporterFields = reporterDocument?.fields ? firestoreFields(reporterDocument.fields) : {}
+    const targetFields = targetDocument?.fields ? firestoreFields(targetDocument.fields) : {}
+    const reporterName = typeof reporterFields.nickname === 'string' && reporterFields.nickname.trim()
+      ? reporterFields.nickname.trim() : typeof reporterFields.username === 'string' ? reporterFields.username : user.uid
+    const targetName = typeof targetFields.nickname === 'string' && targetFields.nickname.trim()
+      ? targetFields.nickname.trim() : typeof targetFields.username === 'string' ? targetFields.username : targetUid
+
+    const count = await env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM support_tickets WHERE community_id = ?',
+    ).bind(communityId).first<{ count: number }>()
+    const humanId = `NC-${new Date().getUTCFullYear()}-${String((count?.count ?? 0) + 1).padStart(4, '0')}`
+    const ticketId = crypto.randomUUID()
+    const now = new Date().toISOString()
+    const reasonLabels: Record<string, string> = {
+      spam: 'Spam',
+      harassment: 'Harcèlement',
+      inappropriate: 'Contenu inapproprié',
+      other: 'Autre motif',
+    }
+    const title = `Signalement de ${targetName}`
+    const description = `Signalé par : ${reporterName} (${user.uid})\nMembre signalé : ${targetName} (${targetUid})\nMotif : ${reasonLabels[reason] ?? reason}\nDétails : ${details}`
+    const channelId = await createSupportTicketChannel(env, communityId, humanId, title)
+
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO support_tickets
+          (id, human_id, community_id, creator_uid, reporter_uid, target_uid, report_reason,
+           title, description, category, channel_id, status, assigned_uid, resolution_details, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Signalement', ?, 'open', NULL, NULL, ?, ?)`,
+      ).bind(ticketId, humanId, communityId, user.uid, user.uid, targetUid, reasonLabels[reason] ?? reason,
+        title, description, channelId, now, now),
+      env.DB.prepare(
+        `INSERT INTO support_ticket_participants
+          (ticket_id, uid, participant_role, added_by_uid, created_at)
+         VALUES (?, ?, 'creator', ?, ?)`,
+      ).bind(ticketId, user.uid, user.uid, now),
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO support_ticket_participants
+          (ticket_id, uid, participant_role, added_by_uid, created_at)
+         VALUES (?, ?, 'report-target', ?, ?)`,
+      ).bind(ticketId, targetUid, user.uid, now),
+    ])
+    await logSupportTicketAction(env, ticketId, user.uid, 'report-created',
+      `Signalement créé contre ${targetName} (${targetUid}) pour ${reasonLabels[reason] ?? reason}.`)
+    await logCommunityAction(env, communityId, user.uid, 'report-created',
+      `Signalement NC créé contre ${targetName} (${targetUid}).`)
+    await addSupportNotification(env, communityId, user.uid, ticketId, 'report-created',
+      `Signalement envoyé · ${humanId}`,
+      `Ton signalement contre ${targetName} a été transmis à l’équipe NovaCord Official.`)
+    await addSupportNotification(env, communityId, targetUid, ticketId, 'account-report',
+      `Compte signalé · ${humanId}`,
+      `Ton compte a été signalé pour ${reasonLabels[reason] ?? reason}. Une équipe NovaCord Official examine le signalement.`)
+
+    const staffMembers = await env.DB.prepare(
+      'SELECT firebase_uid, role_ids_json FROM community_members WHERE community_id = ?',
+    ).bind(communityId).all<{ firebase_uid: string; role_ids_json: string }>()
+    const staffRoles = new Set(['support-founder', 'support-admin', 'support-responsible', 'support-support'])
+    const notified = new Set<string>()
+    for (const member of staffMembers.results) {
+      if (parseRoleIds(member.role_ids_json).some((roleId) => staffRoles.has(roleId))) notified.add(member.firebase_uid)
+    }
+    for (const recipient of notified) {
+      await addSupportNotification(env, communityId, recipient, ticketId, 'ticket-created',
+        `Nouveau signalement ${humanId}`, `${targetName} · ${reasonLabels[reason] ?? reason}`)
+    }
+    return response({ ticket: { id: ticketId, humanId, title, description, category: 'Signalement', status: 'open', creatorUid: user.uid, targetUid, reporterUid: user.uid, reportReason: reasonLabels[reason] ?? reason, createdAt: now, updatedAt: now } })
+  }
+  if (action === 'create-ticket') {
+    if (community.id !== 'novacord-support') throw new HttpError(400, 'Les tickets ne sont disponibles que sur Novacord Support.')
+    await requireCommunityPermission(env, user, community, 'channels.view')
+    const title = typeof data.title === 'string' ? data.title.trim().slice(0, 120) : ''
+    const description = typeof data.description === 'string' ? data.description.trim().slice(0, 5000) : ''
+    const category = typeof data.category === 'string' ? data.category.trim().slice(0, 80) : ''
+    if (!title || !description || !['Assistance générale', 'Problème technique', 'Signalement', 'Compte et connexion', 'Paiement et Premium', 'Proposition et partenariat', 'Autre demande'].includes(category)) {
+      throw new HttpError(400, 'Le titre, la description ou la catégorie du ticket est invalide.')
+    }
+    const openCount = await env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM support_tickets
+       WHERE community_id = ? AND creator_uid = ? AND status NOT IN ('resolved', 'closed')`,
+    ).bind(communityId, user.uid).first<{ count: number }>()
+    if ((openCount?.count ?? 0) >= 3) throw new HttpError(429, 'Tu as déjà atteint la limite de 3 tickets ouverts.')
+    const count = await env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM support_tickets WHERE community_id = ?',
+    ).bind(communityId).first<{ count: number }>()
+    const humanId = `NC-${new Date().getUTCFullYear()}-${String((count?.count ?? 0) + 1).padStart(4, '0')}`
+    const ticketId = crypto.randomUUID()
+    const now = new Date().toISOString()
+    const channelId = await createSupportTicketChannel(env, communityId, humanId, title)
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO support_tickets
+          (id, human_id, community_id, creator_uid, title, description, category, channel_id, status, assigned_uid, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?)`,
+      ).bind(ticketId, humanId, communityId, user.uid, title, description, category, channelId, now, now),
+      env.DB.prepare(
+        `INSERT INTO support_ticket_participants
+          (ticket_id, uid, participant_role, added_by_uid, created_at)
+         VALUES (?, ?, 'creator', ?, ?)`,
+      ).bind(ticketId, user.uid, user.uid, now),
+    ])
+    await logSupportTicketAction(env, ticketId, user.uid, 'ticket-created', `Ticket ${humanId} créé dans ${category}.`)
+    await logCommunityAction(env, communityId, user.uid, 'ticket-created', `Ticket ${humanId} créé.`)
+
+    const staffMembers = await env.DB.prepare(
+      'SELECT firebase_uid, role_ids_json FROM community_members WHERE community_id = ?',
+    ).bind(communityId).all<{ firebase_uid: string; role_ids_json: string }>()
+    const staffRoles = new Set(['support-founder', 'support-admin', 'support-responsible', 'support-support'])
+    const notified = new Set<string>()
+    for (const member of staffMembers.results) {
+      const roleIds = parseRoleIds(member.role_ids_json)
+      if (roleIds.some((roleId) => staffRoles.has(roleId))) notified.add(member.firebase_uid)
+    }
+    for (const recipient of notified) {
+      await addSupportNotification(env, communityId, recipient, ticketId, 'ticket-created',
+        `Nouveau ticket ${humanId}`, `${title} — ${category}`)
+    }
+    return response({ ticket: { id: ticketId, humanId, title, description, category, status: 'open', creatorUid: user.uid, assignedUid: null, createdAt: now, updatedAt: now } })
+  }
+  if (action === 'list-tickets') {
+    if (community.id !== 'novacord-support') throw new HttpError(400, 'Les tickets ne sont disponibles que sur Novacord Support.')
+    const staff = await isSupportTicketStaff(env, community, user.uid)
+    const status = typeof data.status === 'string' ? data.status : ''
+    const category = typeof data.category === 'string' ? data.category : ''
+    const assignedUid = typeof data.assignedUid === 'string' ? data.assignedUid : ''
+    const conditions = ['community_id = ?']
+    const params: string[] = [communityId]
+    if (!staff) {
+      conditions.push(`id IN (SELECT ticket_id FROM support_ticket_participants WHERE uid = ?)`)
+      params.push(user.uid)
+    }
+    if (['open', 'claimed', 'waiting_user', 'waiting_staff', 'resolved', 'closed'].includes(status)) {
+      conditions.push('status = ?')
+      params.push(status)
+    }
+    if (category) {
+      conditions.push('category = ?')
+      params.push(category)
+    }
+    if (assignedUid && staff) {
+      conditions.push('assigned_uid = ?')
+      params.push(assignedUid)
+    }
+    const query = `SELECT id, human_id AS humanId, creator_uid AS creatorUid, reporter_uid AS reporterUid,
+      target_uid AS targetUid, report_reason AS reportReason, resolution_details AS resolutionDetails,
+      title, description, category, channel_id AS channelId, status, assigned_uid AS assignedUid,
+      created_at AS createdAt, updated_at AS updatedAt, closed_at AS closedAt,
+      closed_by_uid AS closedByUid
+      FROM support_tickets
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY updated_at DESC LIMIT 300`
+    const tickets = await env.DB.prepare(query).bind(...params).all<Record<string, unknown>>()
+    return response({ tickets: tickets.results, staff })
+  }
+  if (action === 'get-ticket' || action === 'ticket-history' || action === 'list-ticket-messages'
+    || action === 'send-ticket-message' || action === 'claim-ticket' || action === 'assign-ticket'
+    || action === 'set-ticket-status' || action === 'close-ticket' || action === 'reopen-ticket'
+    || action === 'remove-reported-profile-assets' || action === 'add-ticket-participant' || action === 'remove-ticket-participant'
+    || action === 'delete-ticket') {
+    const ticketId = typeof data.ticketId === 'string' ? data.ticketId : ''
+    if (!/^[\da-f-]{36}$/i.test(ticketId)) throw new HttpError(400, 'Identifiant de ticket invalide.')
+    const access = await canAccessSupportTicket(env, community, user, ticketId)
+    if (!access.allowed) throw new HttpError(403, 'Tu n’as pas accès à ce ticket.')
+    const ticket = await env.DB.prepare(
+      `SELECT id, human_id AS humanId, creator_uid AS creatorUid, reporter_uid AS reporterUid,
+        target_uid AS targetUid, report_reason AS reportReason, resolution_details AS resolutionDetails,
+        title, description, category, channel_id AS channelId, status, assigned_uid AS assignedUid,
+        created_at AS createdAt, updated_at AS updatedAt,
+        closed_at AS closedAt, closed_by_uid AS closedByUid
+       FROM support_tickets WHERE id = ? AND community_id = ?`,
+    ).bind(ticketId, communityId).first<Record<string, unknown>>()
+    if (!ticket) throw new HttpError(404, 'Ce ticket est introuvable.')
+
+    if (action === 'get-ticket') {
+      const participants = await env.DB.prepare(
+        `SELECT uid, participant_role AS participantRole, added_by_uid AS addedByUid, created_at AS createdAt
+         FROM support_ticket_participants WHERE ticket_id = ? ORDER BY created_at`,
+      ).bind(ticketId).all<Record<string, unknown>>()
+      return response({ ticket, participants: participants.results })
+    }
+    if (action === 'ticket-history') {
+      const history = await env.DB.prepare(
+        `SELECT id, actor_uid AS actorUid, action, details, created_at AS createdAt
+         FROM support_ticket_history WHERE ticket_id = ? ORDER BY created_at DESC`,
+      ).bind(ticketId).all<Record<string, unknown>>()
+      return response({ history: history.results })
+    }
+    if (action === 'list-ticket-messages') {
+      let query = `SELECT id, sender_uid AS senderUid, body, is_internal AS isInternal, attachments_json AS attachmentsJson, created_at AS createdAt
+                   FROM support_ticket_messages WHERE ticket_id = ?`
+      if (!access.staff) query += ' AND is_internal = 0'
+      query += ' ORDER BY created_at ASC'
+      const messages = await env.DB.prepare(query).bind(ticketId).all<Record<string, unknown>>()
+      return response({ messages: messages.results })
+    }
+    if (action === 'send-ticket-message') {
+      const body = typeof data.body === 'string' ? data.body.trim().slice(0, 5000) : ''
+      const internal = data.internal === true
+      if (!body) throw new HttpError(400, 'Le message ne peut pas être vide.')
+      if (internal && !access.staff) throw new HttpError(403, 'Seul le personnel peut publier une note interne.')
+      if (ticket.status === 'closed' && !internal) throw new HttpError(409, 'Ce ticket est fermé.')
+      let attachments: unknown[] = []
+      if (Array.isArray(data.attachmentIds) && data.attachmentIds.length > 0) {
+        attachments = await validateUploadedAttachments(env, data.attachmentIds, user, {
+          type: 'server',
+          communityId,
+          channelId: 'support-open-ticket',
+        })
+      }
+      const now = new Date().toISOString()
+      const messageId = crypto.randomUUID()
+      await env.DB.prepare(
+        `INSERT INTO support_ticket_messages
+          (id, ticket_id, sender_uid, body, is_internal, attachments_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(messageId, ticketId, user.uid, body, internal ? 1 : 0, JSON.stringify(attachments), now).run()
+      await env.DB.prepare(
+        `UPDATE support_tickets SET status = CASE WHEN status = 'closed' THEN status ELSE 'waiting_staff' END,
+          updated_at = ? WHERE id = ?`,
+      ).bind(now, ticketId).run()
+      await logSupportTicketAction(env, ticketId, user.uid, internal ? 'internal-note-added' : 'ticket-message-added',
+        internal ? 'Note interne ajoutée.' : 'Message ajouté.')
+      if (!internal) {
+        const participants = await env.DB.prepare(
+          'SELECT uid FROM support_ticket_participants WHERE ticket_id = ?',
+        ).bind(ticketId).all<{ uid: string }>()
+        for (const participant of participants.results) {
+          if (participant.uid !== user.uid) {
+            await addSupportNotification(env, communityId, participant.uid, ticketId, 'ticket-message',
+              `Nouveau message · ${String(ticket.humanId)}`, body.slice(0, 160))
+          }
+        }
+      }
+      return response({ message: { id: messageId, senderUid: user.uid, body, isInternal: internal, attachmentsJson: JSON.stringify(attachments), createdAt: now } })
+    }
+    if (action === 'claim-ticket') {
+      if (!access.staff) throw new HttpError(403, 'Seul le personnel peut prendre en charge un ticket.')
+      const now = new Date().toISOString()
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE support_tickets SET assigned_uid = ?, status = 'claimed', updated_at = ? WHERE id = ?`,
+        ).bind(user.uid, now, ticketId),
+        env.DB.prepare(
+          `INSERT OR REPLACE INTO support_ticket_participants
+            (ticket_id, uid, participant_role, added_by_uid, created_at)
+           VALUES (?, ?, 'support', ?, ?)`,
+        ).bind(ticketId, user.uid, user.uid, now),
+      ])
+      await logSupportTicketAction(env, ticketId, user.uid, 'ticket-claimed', 'Ticket pris en charge.')
+      await addSupportNotification(env, communityId, String(ticket.creatorUid), ticketId, 'ticket-assigned',
+        `Ticket pris en charge · ${String(ticket.humanId)}`, 'Un membre du support a pris en charge votre demande.')
+      return response({ updated: true })
+    }
+    if (action === 'assign-ticket') {
+      if (!access.staff) throw new HttpError(403, 'Seul le personnel peut attribuer un ticket.')
+      const assignedUid = typeof data.assignedUid === 'string' ? data.assignedUid : ''
+      if (!assignedUid) throw new HttpError(400, 'Membre du support invalide.')
+      const assignedStaff = await isSupportTicketStaff(env, community, assignedUid)
+      if (!assignedStaff) throw new HttpError(403, 'Le membre ciblé ne fait pas partie du personnel Support autorisé.')
+      const now = new Date().toISOString()
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE support_tickets SET assigned_uid = ?, status = 'claimed', updated_at = ? WHERE id = ?`,
+        ).bind(assignedUid, now, ticketId),
+        env.DB.prepare(
+          `INSERT OR REPLACE INTO support_ticket_participants
+            (ticket_id, uid, participant_role, added_by_uid, created_at)
+           VALUES (?, ?, 'support', ?, ?)`,
+        ).bind(ticketId, assignedUid, user.uid, now),
+      ])
+      await logSupportTicketAction(env, ticketId, user.uid, 'ticket-assigned', `Ticket attribué à ${assignedUid}.`)
+      await addSupportNotification(env, communityId, assignedUid, ticketId, 'ticket-assigned',
+        `Ticket attribué · ${String(ticket.humanId)}`, 'Ce ticket vous a été attribué.')
+      return response({ updated: true })
+    }
+    if (action === 'remove-reported-profile-assets') {
+      if (!access.staff) throw new HttpError(403, 'Seul le personnel peut retirer des éléments du profil signalé.')
+      const targetUid = typeof ticket.targetUid === 'string' ? ticket.targetUid : ''
+      if (!targetUid) throw new HttpError(400, 'Ce ticket n’est pas lié à un compte signalé.')
+      const removeAvatar = data.removeAvatar === true
+      const removeBanner = data.removeBanner === true
+      if (!removeAvatar && !removeBanner) throw new HttpError(400, 'Sélectionne au moins une image à retirer.')
+      const accessToken = await getAdminAccessToken(env)
+      const fields: Record<string, unknown> = {}
+      const fieldPaths: string[] = []
+      if (removeAvatar) {
+        fields.avatar = firestoreString('')
+        fields.avatarOverlay = firestoreString('')
+        fields.avatarFrame = firestoreString('none')
+        fields.avatarEffect = firestoreString('none')
+        fieldPaths.push('avatar', 'avatarOverlay', 'avatarFrame', 'avatarEffect')
+      }
+      if (removeBanner) {
+        fields.banner = firestoreString('')
+        fieldPaths.push('banner')
+      }
+      const documentPath = `projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/users/${encodeURIComponent(targetUid)}`
+      const updateUrl = new URL(`https://firestore.googleapis.com/v1/${documentPath}`)
+      for (const fieldPath of fieldPaths) {
+        updateUrl.searchParams.append('updateMask.fieldPaths', fieldPath)
+      }
+      const update = await fetch(updateUrl, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields }),
+      })
+      if (!update.ok) {
+        await update.text().catch(() => '')
+        throw new HttpError(502, 'Impossible de retirer les éléments du profil signalé.')
+      }
+      const actionDetails = [
+        removeAvatar ? 'photo de profil retirée' : '',
+        removeBanner ? 'bannière retirée' : '',
+      ].filter(Boolean).join(' et ')
+      await logSupportTicketAction(env, ticketId, user.uid, 'reported-profile-assets-removed', actionDetails)
+      await logCommunityAction(env, communityId, user.uid, 'reported-profile-assets-removed',
+        `${actionDetails} pour le compte ${targetUid} depuis ${String(ticket.humanId)}.`)
+      await addSupportNotification(env, communityId, targetUid, ticketId, 'account-profile-action',
+        `Action sur ton profil · ${String(ticket.humanId)}`,
+        `L’équipe NovaCord Official a retiré : ${actionDetails}.`)
+      return response({ updated: true, removed: { avatar: removeAvatar, banner: removeBanner } })
+    }
+    if (action === 'set-ticket-status') {
+      if (!access.staff) throw new HttpError(403, 'Seul le personnel peut modifier le statut.')
+      const status = typeof data.status === 'string' ? data.status : ''
+      if (!['open', 'claimed', 'waiting_user', 'waiting_staff', 'resolved', 'closed'].includes(status)) {
+        throw new HttpError(400, 'Statut de ticket invalide.')
+      }
+      const now = new Date().toISOString()
+      await env.DB.prepare(
+        `UPDATE support_tickets SET status = ?, updated_at = ?, closed_at = CASE WHEN ? = 'closed' THEN ? ELSE closed_at END,
+          closed_by_uid = CASE WHEN ? = 'closed' THEN ? ELSE closed_by_uid END
+         WHERE id = ?`,
+      ).bind(status, now, status, now, status, user.uid, ticketId).run()
+      await logSupportTicketAction(env, ticketId, user.uid, 'ticket-status-updated', `Statut changé en ${status}.`)
+      await addSupportNotification(env, communityId, String(ticket.creatorUid), ticketId, 'ticket-status',
+        `Statut mis à jour · ${String(ticket.humanId)}`, `Le ticket est maintenant ${status}.`)
+      return response({ updated: true })
+    }
+    if (action === 'close-ticket' || action === 'reopen-ticket') {
+      if (!access.staff) throw new HttpError(403, 'Seul le personnel peut fermer ou rouvrir ce ticket.')
+      const closing = action === 'close-ticket'
+      const now = new Date().toISOString()
+      const resolutionDetails = closing
+        ? (typeof data.resolutionDetails === 'string' ? data.resolutionDetails.trim().slice(0, 2000) : '')
+        : ''
+      if (closing && !resolutionDetails) throw new HttpError(400, 'Indique la décision ou le motif de clôture.')
+      await env.DB.prepare(
+        `UPDATE support_tickets SET status = ?, updated_at = ?, closed_at = ?, closed_by_uid = ?,
+          resolution_details = ? WHERE id = ?`,
+      ).bind(closing ? 'closed' : 'open', now, closing ? now : null, closing ? user.uid : null,
+        closing ? resolutionDetails : null, ticketId).run()
+      await logSupportTicketAction(env, ticketId, user.uid, closing ? 'ticket-closed' : 'ticket-reopened',
+        closing ? `Ticket fermé. Décision : ${resolutionDetails}` : 'Ticket rouvert.')
+      await addSupportNotification(env, communityId, String(ticket.creatorUid), ticketId,
+        closing ? 'ticket-closed' : 'ticket-reopened',
+        closing ? `Ticket fermé · ${String(ticket.humanId)}` : `Ticket rouvert · ${String(ticket.humanId)}`,
+        closing ? `Votre signalement a été traité. Décision : ${resolutionDetails}` : 'Votre ticket a été rouvert.')
+      if (closing && ticket.targetUid) {
+        await addSupportNotification(env, communityId, String(ticket.targetUid), ticketId, 'account-report-resolved',
+          `Signalement traité · ${String(ticket.humanId)}`,
+          `Le signalement a été fermé. Action ou décision : ${resolutionDetails}`)
+      }
+      return response({ updated: true })
+    }
+    if (action === 'add-ticket-participant' || action === 'remove-ticket-participant') {
+      if (!access.staff) throw new HttpError(403, 'Seul le personnel peut gérer les participants.')
+      const participantUid = typeof data.participantUid === 'string' ? data.participantUid : ''
+      if (!participantUid) throw new HttpError(400, 'Participant invalide.')
+      if (participantUid === ticket.creatorUid && action === 'remove-ticket-participant') {
+        throw new HttpError(400, 'Le créateur ne peut pas être retiré du ticket.')
+      }
+      if (action === 'add-ticket-participant') {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO support_ticket_participants
+            (ticket_id, uid, participant_role, added_by_uid, created_at)
+           VALUES (?, ?, 'member', ?, ?)`,
+        ).bind(ticketId, participantUid, user.uid, new Date().toISOString()).run()
+        await logSupportTicketAction(env, ticketId, user.uid, 'ticket-participant-added', `Participant ajouté : ${participantUid}.`)
+        await addSupportNotification(env, communityId, participantUid, ticketId, 'ticket-participant',
+          `Accès autorisé · ${String(ticket.humanId)}`, 'Vous avez été ajouté à ce ticket.')
+      } else {
+        await env.DB.prepare(
+          'DELETE FROM support_ticket_participants WHERE ticket_id = ? AND uid = ?',
+        ).bind(ticketId, participantUid).run()
+        await logSupportTicketAction(env, ticketId, user.uid, 'ticket-participant-removed', `Participant retiré : ${participantUid}.`)
+      }
+      return response({ updated: true })
+    }
+    if (action === 'delete-ticket') {
+      if (community.owner_uid !== user.uid) {
+        await requireCommunityPermission(env, user, community, 'settings.manage')
+      }
+      await removeSupportTicketChannel(env, communityId, typeof ticket.channelId === 'string' ? ticket.channelId : null)
+      await env.DB.prepare('DELETE FROM support_tickets WHERE id = ? AND community_id = ?').bind(ticketId, communityId).run()
+      await logCommunityAction(env, communityId, user.uid, 'ticket-deleted', `Ticket ${String(ticket.humanId)} supprimé.`)
+      return response({ deleted: true })
+    }
+  }
+  if (action === 'ticket-dashboard') {
+    if (community.id !== 'novacord-support') throw new HttpError(400, 'Tableau Support indisponible pour ce serveur.')
+    const staff = await isSupportTicketStaff(env, community, user.uid)
+    if (!staff) throw new HttpError(403, 'Réservé à l’équipe Support.')
+    const [open, waiting, closed, assigned, unclaimed, recent] = await Promise.all([
+      env.DB.prepare(`SELECT COUNT(*) AS count FROM support_tickets WHERE community_id = ? AND status NOT IN ('resolved', 'closed')`).bind(communityId).first<{ count: number }>(),
+      env.DB.prepare(`SELECT COUNT(*) AS count FROM support_tickets WHERE community_id = ? AND status IN ('waiting_user', 'waiting_staff')`).bind(communityId).first<{ count: number }>(),
+      env.DB.prepare(`SELECT COUNT(*) AS count FROM support_tickets WHERE community_id = ? AND status = 'closed'`).bind(communityId).first<{ count: number }>(),
+      env.DB.prepare(`SELECT COUNT(*) AS count FROM support_tickets WHERE community_id = ? AND assigned_uid = ?`).bind(communityId, user.uid).first<{ count: number }>(),
+      env.DB.prepare(`SELECT COUNT(*) AS count FROM support_tickets WHERE community_id = ? AND assigned_uid IS NULL AND status NOT IN ('resolved', 'closed')`).bind(communityId).first<{ count: number }>(),
+      env.DB.prepare(`SELECT id, human_id AS humanId, title, category, status, assigned_uid AS assignedUid, created_at AS createdAt, updated_at AS updatedAt
+        FROM support_tickets WHERE community_id = ? ORDER BY updated_at DESC LIMIT 20`).bind(communityId).all<Record<string, unknown>>(),
+    ])
+    return response({
+      dashboard: {
+        open: open?.count ?? 0,
+        waiting: waiting?.count ?? 0,
+        closed: closed?.count ?? 0,
+        assigned: assigned?.count ?? 0,
+        unclaimed: unclaimed?.count ?? 0,
+        recent: recent.results,
+      },
+    })
+  }
+  if (action === 'list-notifications') {
+    const notifications = await env.DB.prepare(
+      `SELECT id, ticket_id AS ticketId, type, title, body, read_at AS readAt, created_at AS createdAt
+       FROM support_notifications WHERE community_id = ? AND recipient_uid = ?
+       ORDER BY created_at DESC LIMIT 100`,
+    ).bind(communityId, user.uid).all<Record<string, unknown>>()
+    return response({ notifications: notifications.results })
+  }
+  if (action === 'mark-notification-read') {
+    const notificationId = typeof data.notificationId === 'string' ? data.notificationId : ''
+    if (!notificationId) throw new HttpError(400, 'Notification invalide.')
+    await env.DB.prepare(
+      `UPDATE support_notifications SET read_at = ? WHERE id = ? AND community_id = ? AND recipient_uid = ?`,
+    ).bind(new Date().toISOString(), notificationId, communityId, user.uid).run()
+    return response({ updated: true })
+  }
+  if (action === 'list-suggestions') {
+    const settings = await getServerSettings(env, community)
+    const suggestionSettings = isRecord(settings.suggestionSettings) ? settings.suggestionSettings : {}
+    if (suggestionSettings.enabled !== true) return response({ suggestions: [] })
+    const rows = await env.DB.prepare(
+      `SELECT id, author_uid AS authorUid, title, description, status,
+        positive_votes AS positiveVotes, negative_votes AS negativeVotes,
+        created_at AS createdAt, updated_at AS updatedAt
+       FROM community_suggestions WHERE community_id = ? ORDER BY updated_at DESC LIMIT 300`,
+    ).bind(community.id).all<Record<string, unknown>>()
+    return response({ suggestions: rows.results })
+  }
+  if (action === 'create-suggestion') {
+    const settings = await getServerSettings(env, community)
+    const suggestionSettings = isRecord(settings.suggestionSettings) ? settings.suggestionSettings : {}
+    if (suggestionSettings.enabled !== true) throw new HttpError(403, 'Les suggestions sont désactivées sur ce serveur.')
+    await requireCommunityPermission(env, user, community, 'channels.view')
+    const title = typeof data.title === 'string' ? data.title.trim().slice(0, 120) : ''
+    const description = typeof data.description === 'string' ? data.description.trim().slice(0, 3000) : ''
+    if (!title || !description) throw new HttpError(400, 'Titre et description sont requis.')
+    const now = new Date().toISOString()
+    const id = crypto.randomUUID()
+    await env.DB.prepare(
+      `INSERT INTO community_suggestions
+        (id, community_id, author_uid, title, description, status, positive_votes, negative_votes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, ?, ?)`,
+    ).bind(id, community.id, user.uid, title, description, now, now).run()
+    await logCommunityAction(env, community.id, user.uid, 'suggestion-created', `Suggestion créée : ${title}.`)
+    return response({ suggestion: { id, authorUid: user.uid, title, description, status: 'pending', positiveVotes: 0, negativeVotes: 0, createdAt: now, updatedAt: now } })
+  }
+  if (action === 'vote-suggestion') {
+    const settings = await getServerSettings(env, community)
+    const suggestionSettings = isRecord(settings.suggestionSettings) ? settings.suggestionSettings : {}
+    if (suggestionSettings.enabled !== true) throw new HttpError(403, 'Les suggestions sont désactivées.')
+    const suggestionId = typeof data.suggestionId === 'string' ? data.suggestionId : ''
+    const vote = data.vote
+    if (!/^[\da-f-]{36}$/i.test(suggestionId) || (vote !== 1 && vote !== -1)) {
+      throw new HttpError(400, 'Vote de suggestion invalide.')
+    }
+    const suggestion = await env.DB.prepare(
+      'SELECT id FROM community_suggestions WHERE id = ? AND community_id = ?',
+    ).bind(suggestionId, community.id).first<{ id: string }>()
+    if (!suggestion) throw new HttpError(404, 'Suggestion introuvable.')
+    if (vote === -1 && suggestionSettings.negativeVotes !== true) {
+      throw new HttpError(403, 'Les votes négatifs sont désactivés.')
+    }
+    const now = new Date().toISOString()
+    await env.DB.prepare(
+      `INSERT INTO community_suggestion_votes (suggestion_id, uid, vote, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(suggestion_id, uid) DO UPDATE SET vote = excluded.vote, updated_at = excluded.updated_at`,
+    ).bind(suggestionId, user.uid, vote, now).run()
+    const counts = await env.DB.prepare(
+      `SELECT
+        COALESCE(SUM(CASE WHEN vote = 1 THEN 1 ELSE 0 END), 0) AS positive,
+        COALESCE(SUM(CASE WHEN vote = -1 THEN 1 ELSE 0 END), 0) AS negative
+       FROM community_suggestion_votes WHERE suggestion_id = ?`,
+    ).bind(suggestionId).first<{ positive: number; negative: number }>()
+    await env.DB.prepare(
+      'UPDATE community_suggestions SET positive_votes = ?, negative_votes = ?, updated_at = ? WHERE id = ?',
+    ).bind(counts?.positive ?? 0, counts?.negative ?? 0, now, suggestionId).run()
+    return response({ positiveVotes: counts?.positive ?? 0, negativeVotes: counts?.negative ?? 0 })
+  }
+  if (action === 'update-suggestion-status') {
+    await requireCommunityPermission(env, user, community, 'members.manage')
+    const suggestionId = typeof data.suggestionId === 'string' ? data.suggestionId : ''
+    const status = typeof data.status === 'string' ? data.status : ''
+    if (!/^[\da-f-]{36}$/i.test(suggestionId)
+      || !['pending', 'accepted', 'rejected', 'progress', 'completed'].includes(status)) {
+      throw new HttpError(400, 'Statut de suggestion invalide.')
+    }
+    const result = await env.DB.prepare(
+      'UPDATE community_suggestions SET status = ?, updated_at = ? WHERE id = ? AND community_id = ?',
+    ).bind(status, new Date().toISOString(), suggestionId, community.id).run()
+    if (!result.meta.changes) throw new HttpError(404, 'Suggestion introuvable.')
+    await logCommunityAction(env, community.id, user.uid, 'suggestion-status-updated', `Suggestion passée en ${status}.`)
+    return response({ updated: true })
+  }
   if (action === 'list-messages') return listCommunityMessages(env, user, community, data)
   if (action === 'send-message') return sendCommunityMessage(env, user, community, data)
+  if (action === 'delete-message') return deleteCommunityMessage(env, user, community, data)
   if (action === 'create-invite') return createCommunityInvite(env, user, data)
   if (action === 'list-members') {
     await requireOneOfCommunityPermissions(env, user, community, [
@@ -2103,6 +6241,81 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
       'SELECT code, expires_at, max_uses, uses, revoked, created_at FROM community_invites WHERE community_id = ? ORDER BY created_at DESC LIMIT 100',
     ).bind(communityId).all<CommunityInviteRow>()
     return response({ invites: invites.results })
+  }
+  if (action === 'get-custom-invite') {
+    if (community.owner_uid !== user.uid) throw new HttpError(403, 'Seul le propriétaire du serveur peut gérer son lien personnalisé.')
+    const permission = await getCustomInvitePermission(env, communityId)
+    const invite = await env.DB.prepare(
+      'SELECT slug, active, uses, unique_uses, created_at, updated_at FROM community_custom_invites WHERE community_id = ?',
+    ).bind(communityId).first<{ slug: string; active: number; uses: number; unique_uses: number; created_at: string; updated_at: string }>()
+    return response({
+      allowed: permission,
+      invite: invite ? {
+        slug: invite.slug,
+        active: invite.active === 1,
+        uses: invite.uses,
+        uniqueUses: invite.unique_uses,
+        createdAt: invite.created_at,
+        updatedAt: invite.updated_at,
+      } : null,
+    })
+  }
+  if (action === 'save-custom-invite') {
+    if (community.owner_uid !== user.uid) throw new HttpError(403, 'Seul le propriétaire du serveur peut gérer son lien personnalisé.')
+    if (!await getCustomInvitePermission(env, communityId)) throw new HttpError(403, 'NovaCord n’a pas autorisé les liens personnalisés pour ce serveur.')
+    const slug = normalizeCustomInviteSlug(data.slug)
+    const existingSame = await env.DB.prepare(
+      'SELECT community_id FROM community_custom_invites WHERE slug = ?',
+    ).bind(slug).first<{ community_id: string }>()
+    if (existingSame && existingSame.community_id !== communityId) throw new HttpError(409, 'Ce nom d’invitation est déjà utilisé.')
+    const now = new Date().toISOString()
+    const existing = await env.DB.prepare(
+      'SELECT slug FROM community_custom_invites WHERE community_id = ?',
+    ).bind(communityId).first<{ slug: string }>()
+    if (existing) {
+      if (existing.slug !== slug) {
+        await env.DB.prepare(
+          'DELETE FROM community_custom_invites WHERE community_id = ?',
+        ).bind(communityId).run()
+        await env.DB.prepare(
+          'INSERT INTO community_custom_invites (slug, community_id, created_by_uid, active, uses, unique_uses, created_at, updated_at) VALUES (?, ?, ?, 0, 0, 0, ?, ?)',
+        ).bind(slug, communityId, user.uid, now, now).run()
+      } else {
+        await env.DB.prepare(
+          'UPDATE community_custom_invites SET active = 0, updated_at = ? WHERE community_id = ?',
+        ).bind(now, communityId).run()
+      }
+    } else {
+      await env.DB.prepare(
+        'INSERT INTO community_custom_invites (slug, community_id, created_by_uid, active, uses, unique_uses, created_at, updated_at) VALUES (?, ?, ?, 0, 0, 0, ?, ?)',
+      ).bind(slug, communityId, user.uid, now, now).run()
+    }
+    await logCommunityAction(env, communityId, user.uid, 'custom-invite-updated', `Lien personnalisé enregistré : ${slug}.`)
+    return response({ slug, active: false })
+  }
+  if (action === 'set-custom-invite-active') {
+    if (community.owner_uid !== user.uid) throw new HttpError(403, 'Seul le propriétaire du serveur peut gérer son lien personnalisé.')
+    if (!await getCustomInvitePermission(env, communityId)) throw new HttpError(403, 'NovaCord n’a pas autorisé les liens personnalisés pour ce serveur.')
+    const invite = await env.DB.prepare(
+      'SELECT slug FROM community_custom_invites WHERE community_id = ?',
+    ).bind(communityId).first<{ slug: string }>()
+    if (!invite) throw new HttpError(404, 'Aucun lien personnalisé n’existe pour ce serveur.')
+    const active = data.active === true
+    await env.DB.prepare(
+      'UPDATE community_custom_invites SET active = ?, updated_at = ? WHERE community_id = ?',
+    ).bind(active ? 1 : 0, new Date().toISOString(), communityId).run()
+    await logCommunityAction(env, communityId, user.uid, 'custom-invite-status',
+      active ? `Lien personnalisé « ${invite.slug} » activé.` : `Lien personnalisé « ${invite.slug} » désactivé.`)
+    return response({ active })
+  }
+  if (action === 'delete-custom-invite') {
+    if (community.owner_uid !== user.uid) throw new HttpError(403, 'Seul le propriétaire du serveur peut gérer son lien personnalisé.')
+    const deleted = await env.DB.prepare(
+      'DELETE FROM community_custom_invites WHERE community_id = ?',
+    ).bind(communityId).run()
+    if (!deleted.meta.changes) throw new HttpError(404, 'Aucun lien personnalisé n’existe pour ce serveur.')
+    await logCommunityAction(env, communityId, user.uid, 'custom-invite-deleted', 'Lien personnalisé supprimé.')
+    return response({ deleted: true })
   }
   if (action === 'revoke-invite') {
     await requireCommunityPermission(env, user, community, 'invites.manage')
@@ -2157,10 +6370,37 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     await requireCommunityPermission(env, user, community, 'moderation.kick')
     const targetUid = typeof data.targetUid === 'string' ? data.targetUid : ''
     if (!targetUid || targetUid === community.owner_uid) throw new HttpError(400, 'Ce membre ne peut pas être expulsé.')
+    const targetMember = await env.DB.prepare(
+      'SELECT display_name, username FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(communityId, targetUid).first<{ display_name: string; username: string }>()
     const result = await env.DB.prepare(
       'DELETE FROM community_members WHERE community_id = ? AND firebase_uid = ?',
     ).bind(communityId, targetUid).run()
     if (!result.meta.changes) throw new HttpError(404, 'Ce membre est introuvable.')
+    const settings = await getServerSettings(env, community)
+    const farewell = isRecord(settings.farewellSettings) ? settings.farewellSettings : {}
+    const farewellModuleEnabled = await isNativeBotModuleEnabled(env, communityId, 'farewell')
+    if (farewellModuleEnabled !== false && farewell.enabled === true && typeof farewell.channelId === 'string' && farewell.channelId) {
+      const username = targetMember?.username || targetUid.slice(0, 24)
+      const serverName = String(parseCommunityJson(community.community_json).name)
+      const messageText = String(farewell.message ?? '{username} a quitté {server}.')
+        .replaceAll('{username}', username)
+        .replaceAll('{user}', `@${username}`)
+        .replaceAll('{server}', serverName)
+        .replaceAll('{memberCount}', '1')
+      await env.DB.prepare(
+        'INSERT INTO community_messages (id, community_id, channel_id, sender_uid, author, message_text, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ).bind(
+        crypto.randomUUID(),
+        communityId,
+        farewell.channelId,
+        NOVACORD_SYSTEM_UID,
+        'NovaCord',
+        messageText,
+        '[]',
+        new Date().toISOString(),
+      ).run()
+    }
     await logCommunityAction(env, communityId, user.uid, 'member-kicked', 'Membre expulsé.', targetUid)
     return response({ kicked: true })
   }
@@ -2176,6 +6416,24 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
       ).bind(communityId, targetUid, reason || 'Aucun motif fourni.', user.uid, now),
       env.DB.prepare('DELETE FROM community_members WHERE community_id = ? AND firebase_uid = ?').bind(communityId, targetUid),
     ])
+    const targetMember = await env.DB.prepare(
+      'SELECT username FROM community_members WHERE community_id = ? AND firebase_uid = ?',
+    ).bind(communityId, targetUid).first<{ username: string }>().catch(() => null)
+    const settings = await getServerSettings(env, community)
+    const farewell = isRecord(settings.farewellSettings) ? settings.farewellSettings : {}
+    const farewellModuleEnabled = await isNativeBotModuleEnabled(env, communityId, 'farewell')
+    if (farewellModuleEnabled !== false && farewell.enabled === true && typeof farewell.channelId === 'string' && farewell.channelId) {
+      const username = targetMember?.username || targetUid.slice(0, 24)
+      const serverName = String(parseCommunityJson(community.community_json).name)
+      const messageText = String(farewell.message ?? '{username} a quitté {server}.')
+        .replaceAll('{username}', username)
+        .replaceAll('{user}', `@${username}`)
+        .replaceAll('{server}', serverName)
+        .replaceAll('{memberCount}', '1')
+      await env.DB.prepare(
+        'INSERT INTO community_messages (id, community_id, channel_id, sender_uid, author, message_text, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ).bind(crypto.randomUUID(), communityId, farewell.channelId, NOVACORD_SYSTEM_UID, 'NovaCord', messageText, '[]', now).run()
+    }
     await logCommunityAction(env, communityId, user.uid, 'member-banned', reason || 'Aucun motif fourni.', targetUid)
     return response({ banned: true })
   }
@@ -2328,7 +6586,13 @@ export async function handleFirebaseBackend(
   env: Env,
 ): Promise<Response | null> {
   const pathname = new URL(request.url).pathname
+  if (/^\/api\/oauth\/(spotify|github|youtube|twitch)\/callback$/.test(pathname)) {
+    return handleExternalOAuthCallback(request, env)
+  }
   if (pathname === '/api/backend/attachment') return handleAttachmentBackend(request, env)
+  if (pathname === '/api/backend/native-bot-package') return handleNativeBotPackageBackend(request, env)
+  if (pathname === '/api/backend/profile-avatar') return handleProfileAvatarBackend(request, env)
+  if (pathname === '/api/backend/profile-banner') return handleProfileBannerBackend(request, env)
   const routes: Record<string, (request: Request, env: Env) => Promise<Response>> = {
     '/api/backend/account-status': getAccountStatus,
     '/api/backend/moderate-account': moderateAccount,
@@ -2356,4 +6620,5 @@ export async function handleFirebaseBackend(
 
 export async function handleScheduledFirebaseBackend(env: Env): Promise<void> {
   await purgeExpiredData(env)
+  await processNativeBotHostingTasks(env)
 }

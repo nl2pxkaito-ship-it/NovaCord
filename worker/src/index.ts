@@ -19,6 +19,19 @@ interface Env {
   LIVEKIT_URL: string
   LIVEKIT_API_KEY: string
   LIVEKIT_API_SECRET: string
+  WORKER_PUBLIC_URL: string
+  SPOTIFY_CLIENT_ID: string
+  SPOTIFY_CLIENT_SECRET: string
+  GITHUB_CLIENT_ID: string
+  GITHUB_CLIENT_SECRET: string
+  GOOGLE_OAUTH_CLIENT_ID: string
+  GOOGLE_OAUTH_CLIENT_SECRET: string
+  TWITCH_CLIENT_ID: string
+  TWITCH_CLIENT_SECRET: string
+  HOSTING_PROVIDER_URL: string
+  HOSTING_PROVIDER_SECRET: string
+  BOT_RUNNER_URL: string
+  BOT_RUNNER_SECRET: string
 }
 
 interface SubscriptionRow {
@@ -48,7 +61,15 @@ function corsHeaders(request: Request, env: Env): Headers {
     Vary: 'Origin',
   })
   const origin = request.headers.get('Origin')
-  if (origin && (origin === env.APP_ORIGIN || origin === 'http://localhost:5173' || origin === 'http://127.0.0.1:5173')) {
+  const allowedOrigins = new Set([
+    env.APP_ORIGIN,
+    'https://novacord.fr',
+    'https://www.novacord.fr',
+    'https://nova-cord-nine.vercel.app',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+  ])
+  if (origin && allowedOrigins.has(origin)) {
     headers.set('Access-Control-Allow-Origin', origin)
   }
   return headers
@@ -89,17 +110,6 @@ async function authenticatedUid(request: Request, env: Env): Promise<{ uid: stri
   }
 }
 
-function priceIdForPlan(env: Env, plan: NitroPlan): string {
-  const priceIds: Record<NitroPlan, string> = {
-    perqui: env.STRIPE_PRICE_NITRO_PERQUI,
-    deluxe: env.STRIPE_PRICE_NITRO_DELUXE,
-    kaitoune: env.STRIPE_PRICE_NITRO_KAITOUNE,
-  }
-  const priceId = priceIds[plan]
-  if (!priceId) throw new HttpError(503, 'Les offres Nitro ne sont pas encore configurées dans Stripe.')
-  return priceId
-}
-
 function planForPrice(env: Env, priceId: string | undefined): NitroPlan | null {
   if (!priceId) return null
   if (priceId === env.STRIPE_PRICE_NITRO_PERQUI) return 'perqui'
@@ -126,17 +136,17 @@ async function getStatus(request: Request, env: Env): Promise<Response> {
   )
   const active = free || paidSubscriptionActive
   return jsonResponse(request, env, {
-    plan: free ? 'perqui' : paidSubscriptionActive ? subscription?.plan ?? null : null,
+    plan: paidSubscriptionActive ? subscription?.plan ?? null : free ? 'perqui' : null,
     active,
     free,
     hasStripeCustomer: Boolean(subscription?.stripe_customer_id),
-    currentPeriodEnd: free || !paidSubscriptionActive ? null : subscription?.current_period_end ?? null,
+    currentPeriodEnd: !paidSubscriptionActive ? null : subscription?.current_period_end ?? null,
   })
 }
 
 async function createCheckout(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') throw new HttpError(405, 'Méthode non autorisée.')
-  const { uid, idToken, email } = await authenticatedUid(request, env)
+  const { uid, idToken } = await authenticatedUid(request, env)
   const body: unknown = await request.json().catch(() => null)
   if (typeof body !== 'object' || body === null || !('plan' in body)) {
     throw new HttpError(400, 'Sélectionne une offre Nitro valide.')
@@ -148,57 +158,13 @@ async function createCheckout(request: Request, env: Env): Promise<Response> {
   if (await hasFreeNitroEntitlement(uid, idToken, env.FIREBASE_PROJECT_ID)) {
     throw new HttpError(409, 'Nitro Perqui est offert gratuitement avec le badge Owner.')
   }
-
-  const existing = await getSubscription(env, uid)
-  if (existing?.plan && (existing.status === 'active' || existing.status === 'trialing')) {
-    throw new HttpError(409, 'Un abonnement Nitro est déjà actif. Utilise le bouton de gestion de l’abonnement.')
-  }
-
-  const stripe = getStripe(env)
-  let customerId = existing?.stripe_customer_id
-  if (!customerId) {
-    const customer = await stripe.customers.create({
-      ...(email ? { email } : {}),
-      metadata: { firebaseUid: uid },
-    })
-    customerId = customer.id
-    await env.DB.prepare(
-      `INSERT INTO nitro_subscriptions (firebase_uid, stripe_customer_id, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(firebase_uid) DO UPDATE SET stripe_customer_id = excluded.stripe_customer_id, updated_at = excluded.updated_at`,
-    ).bind(uid, customerId, Math.floor(Date.now() / 1000)).run()
-  }
-
-  const appOrigin = env.APP_ORIGIN.replace(/\/+$/, '')
-  const session = await stripe.checkout.sessions.create({
-    mode: 'subscription',
-    customer: customerId,
-    line_items: [{ price: priceIdForPlan(env, plan), quantity: 1 }],
-    success_url: `${appOrigin}/?nitro=success`,
-    cancel_url: `${appOrigin}/?nitro=cancelled`,
-    client_reference_id: uid,
-    metadata: { firebaseUid: uid, plan },
-    subscription_data: { metadata: { firebaseUid: uid, plan } },
-    allow_promotion_codes: true,
-  })
-  if (!session.url) throw new HttpError(502, 'Stripe n’a pas fourni de lien de paiement.')
-  return jsonResponse(request, env, { url: session.url })
+  throw new HttpError(403, 'La vente de Nitro est désactivée. Seul un détenteur du badge Owner peut recevoir Nitro.')
 }
 
 async function createPortal(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') throw new HttpError(405, 'Méthode non autorisée.')
-  const { uid } = await authenticatedUid(request, env)
-  const subscription = await getSubscription(env, uid)
-  if (!subscription?.stripe_customer_id) {
-    throw new HttpError(404, 'Aucun abonnement Stripe à gérer pour ce compte.')
-  }
-
-  const stripe = getStripe(env)
-  const session = await stripe.billingPortal.sessions.create({
-    customer: subscription.stripe_customer_id,
-    return_url: `${env.APP_ORIGIN.replace(/\/+$/, '')}/`,
-  })
-  return jsonResponse(request, env, { url: session.url })
+  await authenticatedUid(request, env)
+  throw new HttpError(410, 'La gestion Stripe des abonnements Nitro est désactivée.')
 }
 
 async function syncSubscription(env: Env, subscription: Stripe.Subscription): Promise<void> {
@@ -286,6 +252,25 @@ export default {
 
     const headers = corsHeaders(request, env)
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers })
+
+    if (request.method === 'GET' && url.pathname === '/api/backend/profile-avatar') {
+      const firebaseResponse = await handleFirebaseBackend(request, env)
+      if (firebaseResponse) {
+        const publicHeaders = new Headers(firebaseResponse.headers)
+        publicHeaders.set('Access-Control-Allow-Origin', '*')
+        publicHeaders.set('Cross-Origin-Resource-Policy', 'cross-origin')
+        return new Response(firebaseResponse.body, {
+          status: firebaseResponse.status,
+          headers: publicHeaders,
+        })
+      }
+    }
+
+    if (request.method === 'GET' && /^\/api\/oauth\/(spotify|github|youtube|twitch)\/callback$/.test(url.pathname)) {
+      const firebaseResponse = await handleFirebaseBackend(request, env)
+      if (firebaseResponse) return firebaseResponse
+    }
+
     if (!headers.has('Access-Control-Allow-Origin')) {
       return jsonResponse(request, env, { error: 'Origine non autorisée.' }, 403)
     }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Camera, Copy, Mic, MicOff, MonitorUp, PhoneOff, Plus, Volume2, X } from 'lucide-react'
 import type { Room, Track } from 'livekit-client'
-import { fetchLiveKitVoiceCredentials, formatLiveKitCameraError, formatLiveKitVoiceError } from './firebaseAuth'
+import { fetchLiveKitVoiceCredentials, formatLiveKitCameraError, formatLiveKitVoiceError, getFirebaseIdToken } from './firebaseAuth'
 import { COMMUNITY_SOUND_CATALOG } from '../shared/communityBoosts'
 
 type VoiceChannel = { id: string; name: string }
@@ -23,6 +23,7 @@ type MediaTile = {
   track: Track
 }
 type SoundClip = { id: string; file: File }
+const voiceApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '')
 
 const soundEffects = [
   { id: 'ping', startHz: 880, endHz: 660, duration: 0.18, wave: 'sine' as OscillatorType },
@@ -131,6 +132,7 @@ export function VoiceRoomView({
   profileName,
   participantAvatars,
   availableSounds,
+  customSounds,
   muted,
   onJoin,
   onLeave,
@@ -141,6 +143,7 @@ export function VoiceRoomView({
   profileName: string
   participantAvatars: Record<string, string>
   availableSounds?: string[]
+  customSounds?: { id: string; name: string; attachmentId: string }[]
   muted: boolean
   onJoin: () => void
   onLeave: () => void
@@ -430,6 +433,29 @@ export function VoiceRoomView({
     setError('')
   }
 
+  const playCustomSound = async (sound: { id: string; name: string; attachmentId: string }) => {
+    if (!voiceApiBaseUrl) {
+      setError('Le backend audio n’est pas configuré.')
+      return
+    }
+    const room = roomRef.current
+    const liveKit = liveKitModuleRef.current
+    if (!room || !liveKit || room.state !== liveKit.ConnectionState.Connected) return
+    try {
+      const token = await getFirebaseIdToken()
+      const response = await fetch(`${voiceApiBaseUrl}/api/backend/attachment?id=${encodeURIComponent(sound.attachmentId)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!response.ok) throw new Error('Impossible de charger ce son.')
+      const blob = await response.blob()
+      const audioUrl = URL.createObjectURL(blob)
+      await playSoundClip({ id: sound.id, file: new File([blob], `${sound.name}.audio`, { type: blob.type }) })
+      URL.revokeObjectURL(audioUrl)
+    } catch (playbackError) {
+      setError(playbackError instanceof Error ? playbackError.message : 'Impossible de lire ce son.')
+    }
+  }
+
   const playSoundClip = async (clip: SoundClip) => {
     const room = roomRef.current
     const liveKit = liveKitModuleRef.current
@@ -549,6 +575,9 @@ export function VoiceRoomView({
                 <div className="voice-sound-grid">
                   {visibleSoundEffects.map((sound) => (
                     <button key={sound.id} onClick={() => void playSoundEffect(sound)}>{sound.label}</button>
+                  ))}
+                  {(customSounds ?? []).filter((sound) => availableSounds?.includes(sound.id)).map((sound) => (
+                    <button key={sound.id} onClick={() => void playCustomSound(sound)}>{sound.name}</button>
                   ))}
                   {soundClips.map((clip) => (
                     <button key={clip.id} onClick={() => void playSoundClip(clip)}>{clip.file.name}</button>

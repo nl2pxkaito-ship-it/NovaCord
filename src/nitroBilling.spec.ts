@@ -99,7 +99,6 @@ describe('Nitro plan features', () => {
     expect(hasNitroFeature(null, 'serverEmojis')).toBe(false)
     expect(hasNitroFeature('kaitoune', 'scheduledMessages')).toBe(true)
     expect(hasNitroFeature('kaitoune', 'premiumRoles')).toBe(true)
-    expect(hasNitroFeature('kaitoune', 'accountLevel')).toBe(true)
     expect(hasNitroFeature('kaitoune', 'hideFromSearch')).toBe(true)
     expect(hasNitroFeature('kaitoune', 'gamingCard')).toBe(true)
     expect(hasNitroFeature(null, 'gamingCard')).toBe(false)

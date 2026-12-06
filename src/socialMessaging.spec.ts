@@ -2,9 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const firestoreMocks = vi.hoisted(() => ({
   db: {},
+  authUid: 'uid',
   collection: vi.fn((...parts: unknown[]) => ({ parts })),
   doc: vi.fn((...parts: unknown[]) => ({ parts })),
   getDocs: vi.fn(),
+  limit: vi.fn(),
+  onSnapshot: vi.fn(),
+  orderBy: vi.fn(),
   runTransaction: vi.fn(),
   serverTimestamp: vi.fn(() => 'server-timestamp'),
   transactionGet: vi.fn(),
@@ -25,9 +29,9 @@ vi.mock('firebase/firestore', () => ({
   doc: firestoreMocks.doc,
   getDoc: vi.fn(),
   getDocs: firestoreMocks.getDocs,
-  limit: vi.fn(),
-  onSnapshot: vi.fn(),
-  orderBy: vi.fn(),
+  limit: firestoreMocks.limit,
+  onSnapshot: firestoreMocks.onSnapshot,
+  orderBy: firestoreMocks.orderBy,
   query: vi.fn(),
   runTransaction: firestoreMocks.runTransaction,
   serverTimestamp: firestoreMocks.serverTimestamp,
@@ -37,7 +41,9 @@ vi.mock('firebase/firestore', () => ({
 }))
 
 vi.mock('./firebaseAuth', () => ({
+  getFirebaseAuthUid: () => firestoreMocks.authUid,
   getFirebaseFirestore: () => firestoreMocks.db,
+  getFirebaseIdToken: vi.fn().mockResolvedValue('firebase-id-token'),
 }))
 
 describe('direct-message rate limit', () => {
@@ -229,11 +235,12 @@ describe('Firebase username updates', () => {
 describe('profile avatar upload limits', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    firestoreMocks.authUid = 'uid'
   })
 
   const profileWithAvatar = (
     avatar: string,
-    nameStyle: 'normal' | 'bold' | 'italic' | 'bold-italic' = 'normal',
+    nameStyle: 'normal' | 'bold' | 'italic' | 'bold-italic' | 'underline' | 'strike' | 'small-caps' | 'monospace' | 'serif' | 'spaced' = 'normal',
   ) => ({
     name: 'Nova',
     avatar,
@@ -256,6 +263,7 @@ describe('profile avatar upload limits', () => {
     nameWeight: 800,
     nameEffect: 'gradient' as const,
     nameGradientEnd: '#ff8cb4',
+    nameDecoration: 'none' as const,
     badgeStyle: 'subtle' as const,
     statsStyle: 'pills' as const,
     themeColor: '#d6cdd1',
@@ -267,7 +275,6 @@ describe('profile avatar upload limits', () => {
     cardRadius: 18,
     cardOpacity: 100,
     cardShadow: 'soft' as const,
-    gamingCardColor: '#4e3772',
     status: 'Disponible',
     accountLevel: 12,
   })
@@ -275,7 +282,7 @@ describe('profile avatar upload limits', () => {
   it('accepts a normal avatar up to the Firestore profile limit', async () => {
     const { updateFirebasePublicProfile } = await import('./socialMessaging')
 
-    await expect(updateFirebasePublicProfile('uid', profileWithAvatar('a'.repeat(400_000), 'bold-italic')))
+    await expect(updateFirebasePublicProfile(profileWithAvatar('a'.repeat(400_000), 'bold-italic')))
       .resolves.toBeUndefined()
 
     expect(firestoreMocks.updateDoc).toHaveBeenCalledWith(
@@ -294,10 +301,19 @@ describe('profile avatar upload limits', () => {
     )
   })
 
+  it('writes to the currently authenticated Firebase user document', async () => {
+    firestoreMocks.authUid = 'current-auth-uid'
+    const { updateFirebasePublicProfile } = await import('./socialMessaging')
+
+    await updateFirebasePublicProfile(profileWithAvatar('avatar'))
+
+    expect(firestoreMocks.doc).toHaveBeenCalledWith(firestoreMocks.db, 'users', 'current-auth-uid')
+  })
+
   it('rejects avatars above the profile limit', async () => {
     const { updateFirebasePublicProfile } = await import('./socialMessaging')
 
-    await expect(updateFirebasePublicProfile('uid', profileWithAvatar('a'.repeat(500_001))))
+    await expect(updateFirebasePublicProfile(profileWithAvatar('a'.repeat(500_001))))
       .rejects.toThrow('avatar est trop volumineux')
     expect(firestoreMocks.updateDoc).not.toHaveBeenCalled()
   })
@@ -307,7 +323,7 @@ describe('profile avatar upload limits', () => {
     const profile = profileWithAvatar('avatar')
     profile.avatarScale = 2.6
 
-    await expect(updateFirebasePublicProfile('uid', profile)).rejects.toThrow('cadrage')
+    await expect(updateFirebasePublicProfile(profile)).rejects.toThrow('cadrage')
     expect(firestoreMocks.updateDoc).not.toHaveBeenCalled()
   })
 
@@ -317,7 +333,7 @@ describe('profile avatar upload limits', () => {
     profile.banner = 'b'.repeat(400_000)
     profile.avatarOverlay = 'c'.repeat(60_000)
 
-    await expect(updateFirebasePublicProfile('uid', profile)).rejects.toThrow('dépassent la limite')
+    await expect(updateFirebasePublicProfile(profile)).rejects.toThrow('dépassent la limite')
     expect(firestoreMocks.updateDoc).not.toHaveBeenCalled()
   })
 })
@@ -351,5 +367,33 @@ describe('Nitro public profile visibility', () => {
     await expect(searchFirebaseUsers('no', 'current')).resolves.toEqual([
       { id: 'visible', name: 'Visible', handle: 'Visible', publicId: '111111111111111111' },
     ])
+  })
+
+  it('streams recent public accounts for the staff directory', async () => {
+    let emitSnapshot: ((snapshot: { docs: { id: string; data: () => Record<string, unknown> }[] }) => void) | undefined
+    const unsubscribe = vi.fn()
+    firestoreMocks.onSnapshot.mockImplementation((_query, onNext) => {
+      emitSnapshot = onNext
+      return unsubscribe
+    })
+    const { subscribeFirebaseRecentUsers } = await import('./socialMessaging')
+    const onUsers = vi.fn()
+    const onError = vi.fn()
+
+    expect(subscribeFirebaseRecentUsers(onUsers, onError)).toBe(unsubscribe)
+    expect(firestoreMocks.orderBy).toHaveBeenCalledWith('createdAt', 'desc')
+    expect(firestoreMocks.limit).toHaveBeenCalledWith(100)
+
+    emitSnapshot?.({
+      docs: [
+        { id: 'new-user', data: () => ({ nickname: 'New User', username: 'new-user', publicId: '111111111111111111' }) },
+        { id: 'novacord-system', data: () => ({ nickname: 'NovaCord', username: 'novacord', publicId: 'NOVACORD-SYSTEM' }) },
+      ],
+    })
+
+    expect(onUsers).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'new-user', name: 'New User', handle: 'new-user' }),
+    ])
+    expect(onError).not.toHaveBeenCalled()
   })
 })

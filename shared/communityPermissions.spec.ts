@@ -24,4 +24,11 @@ describe('custom community permission catalog', () => {
     ]))
     expect(hasCommunityPermission(['viewChannels'], 'members.view')).toBe(true)
   })
+
+  it('includes granular channel and voice authorization identifiers', () => {
+    expect(isCommunityPermission('channels.permissions.edit')).toBe(true)
+    expect(isCommunityPermission('channels.manage_categories')).toBe(true)
+    expect(isCommunityPermission('voice.move_members')).toBe(true)
+    expect(isCommunityPermission('channels.manage_overwrites')).toBe(true)
+  })
 })

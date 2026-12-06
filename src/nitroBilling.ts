@@ -11,7 +11,6 @@ export type NitroFeature =
   | 'premiumRoles'
   | 'advancedFileSharing'
   | 'gamingCard'
-  | 'accountLevel'
   | 'hideFromSearch'
 export type NitroSubscriptionStatus = {
   plan: NitroPlan | null
@@ -31,7 +30,6 @@ const plansByFeature: Record<NitroFeature, readonly NitroPlan[]> = {
   premiumRoles: ['perqui', 'deluxe', 'kaitoune'],
   advancedFileSharing: ['perqui', 'deluxe'],
   gamingCard: ['perqui', 'deluxe', 'kaitoune'],
-  accountLevel: ['perqui', 'deluxe', 'kaitoune'],
   hideFromSearch: ['perqui', 'deluxe', 'kaitoune'],
 }
 

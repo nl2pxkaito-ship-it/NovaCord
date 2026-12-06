@@ -13,11 +13,14 @@ import {
   type User,
 } from 'firebase/auth'
 import {
+  doc,
   getFirestore,
+  runTransaction,
+  serverTimestamp,
+  updateDoc,
   type Firestore,
 } from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
-import { ensureFirebasePublicProfile } from './socialMessaging'
 import { isCommunityPermission, type CommunityPermission } from '../shared/communityPermissions'
 import {
   isCommunity,
@@ -104,7 +107,7 @@ function isAccountStatusLevel(value: unknown): value is AccountStatusLevel {
     || value === 'suspended'
 }
 
-async function requestFirebaseBackend(path: string, input: unknown): Promise<unknown> {
+export async function requestFirebaseBackend(path: string, input: unknown): Promise<unknown> {
   if (!apiBaseUrl) {
     throw new Error('Le backend gratuit n’est pas configuré. Ajoute VITE_API_BASE_URL dans les variables du site.')
   }
@@ -206,6 +209,16 @@ export async function deleteFirebaseCommunity(communityId: string): Promise<void
   if (result.deleted !== true) throw new Error('Le serveur n’a pas confirmé sa suppression.')
 }
 
+export async function leaveFirebaseCommunity(communityId: string): Promise<void> {
+  const result = await requestCommunityAction('leave-community', { communityId })
+  if (result.left !== true) throw new Error('Le serveur n’a pas confirmé votre départ.')
+}
+
+export async function warnFirebaseCommunity(communityId: string, reason: string): Promise<void> {
+  const result = await requestCommunityAction('warn-community', { communityId, reason })
+  if (result.warned !== true) throw new Error('Le serveur n’a pas confirmé l’avertissement.')
+}
+
 export async function searchFirebaseCommunities(search: string): Promise<Community[]> {
   const result = await requestCommunityAction('search-all', { query: search })
   if (!Array.isArray(result.communities) || !result.communities.every(isCommunity)) {
@@ -243,6 +256,25 @@ export async function assignFirebaseBadge(targetPublicId: string, badgeId: strin
   if (!isRecord(result) || result.assigned !== true) {
     throw new Error('Le serveur n’a pas confirmé l’attribution du badge.')
   }
+}
+
+export async function grantFirebaseNitro(
+  targetPublicId: string,
+  plan: 'perqui' | 'deluxe' | 'kaitoune',
+  durationMonths: number | null,
+): Promise<void> {
+  const result = await requestCommunityAction('grant-nitro', { targetPublicId, plan, durationMonths })
+  if (result.granted !== true) throw new Error('Le serveur n’a pas confirmé l’attribution du Nitro.')
+}
+
+export async function revokeAllFirebaseNitro(): Promise<void> {
+  const result = await requestCommunityAction('revoke-nitro-all', {})
+  if (result.revoked !== true) throw new Error('Le serveur n’a pas confirmé la suppression des Nitro.')
+}
+
+export async function revokeFirebaseNitro(targetPublicId: string): Promise<void> {
+  const result = await requestCommunityAction('revoke-nitro', { targetPublicId })
+  if (result.revoked !== true) throw new Error('Le serveur n’a pas confirmé la suppression du Nitro.')
 }
 
 export async function fetchFirebaseCommunityInvitePreview(code: string): Promise<CommunityInvitePreview> {
@@ -306,6 +338,651 @@ export async function sendFirebaseCommunityMessage(
   return result.message
 }
 
+export async function deleteFirebaseCommunityMessage(
+  communityId: string,
+  channelId: string,
+  messageId: string,
+): Promise<void> {
+  const result = await requestCommunityAction('delete-message', {
+    communityId,
+    channelId,
+    messageId,
+  })
+  if (result.deleted !== true) throw new Error('Le serveur n’a pas confirmé la suppression du message.')
+}
+
+export type SupportTicket = {
+  id: string
+  humanId: string
+  creatorUid: string
+  reporterUid?: string
+  targetUid?: string
+  reportReason?: string
+  resolutionDetails?: string
+  title: string
+  description: string
+  category: string
+  status: 'open' | 'claimed' | 'waiting_user' | 'waiting_staff' | 'resolved' | 'closed'
+  assignedUid: string | null
+  createdAt: string
+  updatedAt: string
+  closedAt: string | null
+  closedByUid: string | null
+}
+
+export type SupportTicketParticipant = {
+  uid: string
+  participantRole: 'creator' | 'support' | 'responsible' | 'admin' | 'member' | 'report-target'
+  addedByUid: string
+  createdAt: string
+}
+
+export type SupportTicketMessage = {
+  id: string
+  senderUid: string
+  body: string
+  isInternal: boolean
+  attachmentsJson: string
+  createdAt: string
+}
+
+export type SupportNotification = {
+  id: string
+  ticketId: string | null
+  type: string
+  title: string
+  body: string
+  readAt: string | null
+  createdAt: string
+}
+
+export async function saveFirebaseChannelPermission(
+  communityId: string,
+  channelId: string,
+  targetType: 'role' | 'member',
+  targetId: string,
+  permission: string,
+  state: 'allow' | 'deny' | 'inherit',
+): Promise<boolean> {
+  const result = await requestCommunityAction('save-channel-permissions', {
+    communityId,
+    channelId,
+    targetType,
+    targetId,
+    permission,
+    state,
+  })
+  return result.effective === true
+}
+
+export async function createFirebaseSupportTicket(
+  communityId: string,
+  title: string,
+  description: string,
+  category: string,
+): Promise<SupportTicket> {
+  const result = await requestCommunityAction('create-ticket', { communityId, title, description, category })
+  return result.ticket as SupportTicket
+}
+
+export async function listFirebaseSupportTickets(
+  communityId: string,
+  filters: { status?: string; category?: string; assignedUid?: string } = {},
+): Promise<{ tickets: SupportTicket[]; staff: boolean }> {
+  const result = await requestCommunityAction('list-tickets', { communityId, ...filters })
+  return { tickets: result.tickets as SupportTicket[], staff: result.staff === true }
+}
+
+export async function getFirebaseSupportTicket(
+  communityId: string,
+  ticketId: string,
+): Promise<{ ticket: SupportTicket; participants: SupportTicketParticipant[] }> {
+  const result = await requestCommunityAction('get-ticket', { communityId, ticketId })
+  return { ticket: result.ticket as SupportTicket, participants: result.participants as SupportTicketParticipant[] }
+}
+
+export async function listFirebaseSupportTicketMessages(
+  communityId: string,
+  ticketId: string,
+): Promise<SupportTicketMessage[]> {
+  const result = await requestCommunityAction('list-ticket-messages', { communityId, ticketId })
+  return (result.messages as Record<string, unknown>[]).map((message) => ({
+    id: String(message.id),
+    senderUid: String(message.senderUid),
+    body: String(message.body),
+    isInternal: Number(message.isInternal) === 1,
+    attachmentsJson: typeof message.attachmentsJson === 'string' ? message.attachmentsJson : '[]',
+    createdAt: String(message.createdAt),
+  }))
+}
+
+export async function sendFirebaseSupportTicketMessage(
+  communityId: string,
+  ticketId: string,
+  body: string,
+  internal = false,
+  attachmentIds: string[] = [],
+): Promise<SupportTicketMessage> {
+  const result = await requestCommunityAction('send-ticket-message', {
+    communityId,
+    ticketId,
+    body,
+    internal,
+    attachmentIds,
+  })
+  return result.message as SupportTicketMessage
+}
+
+export async function ticketFirebaseSupportAction(
+  communityId: string,
+  ticketId: string,
+  action: 'claim-ticket' | 'assign-ticket' | 'set-ticket-status' | 'close-ticket' | 'reopen-ticket'
+    | 'remove-reported-profile-assets' | 'add-ticket-participant' | 'remove-ticket-participant' | 'delete-ticket',
+  extra: Record<string, unknown> = {},
+): Promise<unknown> {
+  return requestCommunityAction(action, { communityId, ticketId, ...extra })
+}
+
+export async function fetchFirebaseSupportTicketDashboard(communityId: string): Promise<Record<string, unknown>> {
+  const result = await requestCommunityAction('ticket-dashboard', { communityId })
+  return result.dashboard as Record<string, unknown>
+}
+
+export async function fetchFirebaseSupportNotifications(communityId: string): Promise<SupportNotification[]> {
+  const result = await requestCommunityAction('list-notifications', { communityId })
+  return result.notifications as SupportNotification[]
+}
+
+export async function markFirebaseSupportNotificationRead(communityId: string, notificationId: string): Promise<void> {
+  await requestCommunityAction('mark-notification-read', { communityId, notificationId })
+}
+
+export async function sendOwnerAnnouncement(kind: 'announcement' | 'update', title: string, message: string): Promise<number> {
+  const result = await requestCommunityAction('owner-announcement', { kind, title, message })
+  if (typeof result.sent !== 'boolean' || result.sent !== true || typeof result.recipients !== 'number') {
+    throw new Error('Le bot n’a pas confirmé l’envoi de l’annonce.')
+  }
+  return result.recipients
+}
+
+export async function fetchFirebaseServerSettings(communityId: string): Promise<Record<string, unknown>> {
+  const result = await requestCommunityAction('get-server-settings', { communityId })
+  if (!isRecord(result.settings)) throw new Error('Les paramètres du serveur reçus sont invalides.')
+  return result.settings
+}
+
+export async function saveFirebaseServerSettings(
+  communityId: string,
+  settings: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const result = await requestCommunityAction('save-server-settings', { communityId, settings })
+  if (!isRecord(result.settings)) throw new Error('Les paramètres sauvegardés sont invalides.')
+  return result.settings
+}
+
+export type NativeBot = {
+  id: string
+  name: string
+  description: string
+  avatarUrl: string
+  accentColor: string
+  enabled: boolean
+  configuration: Record<string, unknown>
+  codeLanguage: 'javascript' | 'python'
+  codeSource: string
+  codeStatus: 'draft' | 'ok' | 'error'
+  lastExecutionAt: string | null
+  lastExecutionResult: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type NativeBotModule = {
+  id: 'welcome' | 'farewell' | 'tickets' | 'suggestions' | 'moderation' | 'logs' | 'automations' | 'commands'
+  enabled: boolean
+  configuration: Record<string, unknown>
+  updatedAt: string
+}
+
+export type NativeBotCommand = {
+  id: string
+  name: string
+  description: string
+  trigger: string
+  response: string
+  permissions: string[]
+  conditions: Record<string, unknown>
+  actions: unknown[]
+  enabled: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export type NativeBotAutomation = {
+  id: string
+  name: string
+  triggerType: 'member_join' | 'member_leave' | 'message' | 'reaction' | 'schedule'
+  triggerValue: string
+  conditions: Record<string, unknown>
+  actions: unknown[]
+  enabled: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export type NativeBotHistory = {
+  id: string
+  actorUid: string
+  action: string
+  changes: Record<string, unknown>
+  createdAt: string
+}
+
+export type NativeBotPackageFile = {
+  path: string
+  contentType: string
+  size: number
+  sourceCode: boolean
+}
+
+export type NativeBotPackage = {
+  fileName: string
+  fileSize: number
+  sha256: string
+  fileCount: number
+  entrypoint: string
+  files: NativeBotPackageFile[]
+  importedAt: string
+}
+
+export type NativeBotHostingStatus =
+  | 'stopped'
+  | 'starting'
+  | 'running'
+  | 'paused'
+  | 'restarting'
+  | 'redeploying'
+  | 'stopping'
+  | 'error'
+
+export type NativeBotHosting = {
+  processId: string | null
+  deploymentId: string | null
+  status: NativeBotHostingStatus
+  health: 'unknown' | 'healthy' | 'degraded' | 'unhealthy'
+  startedAt: string | null
+  stoppedAt: string | null
+  uptimeSeconds: number
+  restartCount: number
+  maxRestarts: number
+  lastError: string
+  cpuLimitPct: number
+  memoryLimitMb: number
+  diskLimitMb: number
+  networkRestricted: boolean
+  cpuUsagePct: number
+  memoryUsageMb: number
+  diskUsageMb: number
+  commandsExecuted: number
+  eventsProcessed: number
+  messagesSent: number
+  measuredAt: string | null
+  updatedAt: string
+  botCount: number
+  bot: NativeBot
+}
+
+export type NativeBotHostLog = {
+  id: string
+  level: 'info' | 'warning' | 'error' | 'success'
+  category: string
+  message: string
+  details: Record<string, unknown>
+  createdAt: string
+}
+
+export type NativeBotHostQuota = {
+  botCountLimit: number
+  cpuLimitPct: number
+  memoryLimitMb: number
+  diskLimitMb: number
+  tasksPerHour: number
+  commandsPerHour: number
+  eventsPerHour: number
+  actionsPerHour: number
+  maxLogLines: number
+  maxLogSizeKb: number
+  botCount: number
+}
+
+export type NativeBotDashboard = {
+  bot: NativeBot | null
+  package: NativeBotPackage | null
+  modules: NativeBotModule[]
+  commands: NativeBotCommand[]
+  automations: NativeBotAutomation[]
+  history: NativeBotHistory[]
+}
+
+export async function fetchFirebaseNativeBot(communityId: string): Promise<NativeBotDashboard> {
+  const result = await requestCommunityAction('get-native-bot', { communityId })
+  return {
+    bot: isRecord(result.bot) ? result.bot as unknown as NativeBot : null,
+    package: isRecord(result.package) ? result.package as NativeBotPackage : null,
+    modules: Array.isArray(result.modules) ? result.modules as NativeBotModule[] : [],
+    commands: Array.isArray(result.commands) ? result.commands as NativeBotCommand[] : [],
+    automations: Array.isArray(result.automations) ? result.automations as NativeBotAutomation[] : [],
+    history: Array.isArray(result.history) ? result.history as NativeBotHistory[] : [],
+  }
+}
+
+export async function saveFirebaseNativeBot(
+  communityId: string,
+  bot: { name: string; description: string; avatarUrl: string; accentColor: string; enabled: boolean; configuration: Record<string, unknown> },
+): Promise<NativeBot> {
+  const result = await requestCommunityAction('save-native-bot', { communityId, ...bot })
+  if (!isRecord(result.bot)) throw new Error('Le bot NovaCord n’a pas été enregistré.')
+  return result.bot as unknown as NativeBot
+}
+
+export async function deleteFirebaseNativeBot(communityId: string): Promise<void> {
+  const result = await requestCommunityAction('delete-native-bot', { communityId })
+  if (result.deleted !== true) throw new Error('Le bot NovaCord n’a pas été supprimé.')
+}
+
+export async function saveFirebaseNativeBotModule(
+  communityId: string,
+  moduleId: NativeBotModule['id'],
+  enabled: boolean,
+  configuration: Record<string, unknown>,
+): Promise<void> {
+  const result = await requestCommunityAction('save-native-bot-module', { communityId, moduleId, enabled, configuration })
+  if (result.updated !== true) throw new Error('Le module du bot n’a pas été enregistré.')
+}
+
+export async function saveFirebaseNativeBotCommand(
+  communityId: string,
+  command: {
+    commandId?: string
+    name: string
+    description: string
+    trigger: string
+    response: string
+    permissions: string[]
+    conditions: Record<string, unknown>
+    actions: unknown[]
+    enabled: boolean
+  },
+): Promise<{ id: string; name: string; trigger: string; response: string; enabled: boolean }> {
+  const result = await requestCommunityAction('save-native-bot-command', { communityId, ...command })
+  if (!isRecord(result.command)) throw new Error('La commande du bot n’a pas été enregistrée.')
+  return result.command as unknown as { id: string; name: string; trigger: string; response: string; enabled: boolean }
+}
+
+export async function deleteFirebaseNativeBotCommand(communityId: string, commandId: string): Promise<void> {
+  const result = await requestCommunityAction('delete-native-bot-command', { communityId, commandId })
+  if (result.deleted !== true) throw new Error('La commande du bot n’a pas été supprimée.')
+}
+
+export async function saveFirebaseNativeBotAutomation(
+  communityId: string,
+  automation: {
+    automationId?: string
+    name: string
+    triggerType: NativeBotAutomation['triggerType']
+    triggerValue: string
+    conditions: Record<string, unknown>
+    actions: unknown[]
+    enabled: boolean
+  },
+): Promise<Record<string, unknown>> {
+  const result = await requestCommunityAction('save-native-bot-automation', { communityId, ...automation })
+  if (!isRecord(result.automation)) throw new Error('L’automatisation n’a pas été enregistrée.')
+  return result.automation
+}
+
+export async function deleteFirebaseNativeBotAutomation(communityId: string, automationId: string): Promise<void> {
+  const result = await requestCommunityAction('delete-native-bot-automation', { communityId, automationId })
+  if (result.deleted !== true) throw new Error('L’automatisation n’a pas été supprimée.')
+}
+
+export async function saveFirebaseNativeBotCode(
+  communityId: string,
+  language: 'javascript' | 'python',
+  source: string,
+): Promise<{ codeLanguage: 'javascript' | 'python'; codeStatus: 'draft'; updated: boolean }> {
+  const result = await requestCommunityAction('save-native-bot-code', { communityId, language, source })
+  if (result.updated !== true) throw new Error('Le code du bot n’a pas été enregistré.')
+  return result as unknown as { codeLanguage: 'javascript' | 'python'; codeStatus: 'draft'; updated: boolean }
+}
+
+export async function testFirebaseNativeBotCode(
+  communityId: string,
+): Promise<{ status: 'ok' | 'error'; result: unknown; output: string }> {
+  const result = await requestCommunityAction('test-native-bot-code', { communityId })
+  if (result.status !== 'ok' && result.status !== 'error') throw new Error('Le runner n’a pas retourné un état valide.')
+  return result as unknown as { status: 'ok' | 'error'; result: unknown; output: string }
+}
+
+export async function executeFirebaseNativeBotCode(
+  communityId: string,
+  event: Record<string, unknown>,
+): Promise<{ status: 'ok' | 'error'; result: unknown; output: string }> {
+  const result = await requestCommunityAction('execute-native-bot-code', { communityId, event })
+  if (result.status !== 'ok' && result.status !== 'error') throw new Error('Le runner n’a pas retourné un état valide.')
+  return result as unknown as { status: 'ok' | 'error'; result: unknown; output: string }
+}
+
+export async function fetchFirebaseNativeBotHosting(communityId: string): Promise<{
+  hosting: NativeBotHosting | null
+  logs: NativeBotHostLog[]
+  quota: NativeBotHostQuota | null
+}> {
+  const result = await requestCommunityAction('get-native-bot-hosting', { communityId })
+  return {
+    hosting: isRecord(result.hosting) ? result.hosting as unknown as NativeBotHosting : null,
+    logs: Array.isArray(result.logs) ? result.logs as NativeBotHostLog[] : [],
+    quota: isRecord(result.quota) ? result.quota as NativeBotHostQuota : null,
+  }
+}
+
+export async function hostFirebaseNativeBotAction(
+  communityId: string,
+  hostAction: 'start' | 'stop' | 'restart' | 'redeploy' | 'pause' | 'resume',
+): Promise<void> {
+  const result = await requestCommunityAction('native-bot-host-action', { communityId, hostAction })
+  if (result.queued !== true) throw new Error('La commande d’hébergement n’a pas été mise en file d’attente.')
+}
+
+export async function updateFirebaseNativeBotHostingResources(
+  communityId: string,
+  resources: { cpuLimitPct: number; memoryLimitMb: number; diskLimitMb: number; networkRestricted: boolean },
+): Promise<void> {
+  const result = await requestCommunityAction('update-native-bot-hosting-resources', { communityId, ...resources })
+  if (result.updated !== true) throw new Error('Les limites d’hébergement n’ont pas été enregistrées.')
+}
+
+export async function clearFirebaseNativeBotHostLogs(communityId: string): Promise<void> {
+  const result = await requestCommunityAction('clear-native-bot-host-logs', { communityId })
+  if (result.cleared !== true) throw new Error('Les journaux d’hébergement n’ont pas pu être effacés.')
+}
+
+export async function updateFirebaseNativeBotHostingQuota(
+  communityId: string,
+  quota: {
+    botCountLimit: number
+    cpuLimitPct: number
+    memoryLimitMb: number
+    diskLimitMb: number
+    tasksPerHour: number
+    commandsPerHour: number
+    eventsPerHour: number
+    actionsPerHour: number
+    maxLogLines: number
+    maxLogSizeKb: number
+  },
+): Promise<void> {
+  const result = await requestCommunityAction('update-native-bot-hosting-quota', { communityId, ...quota })
+  if (result.updated !== true) throw new Error('Les quotas d’hébergement n’ont pas été enregistrés.')
+}
+
+export async function fetchFirebaseNativeBotHostFiles(communityId: string): Promise<{
+  path: string
+  isDirectory: boolean
+  contentType: string
+  size: number
+  source: 'package' | 'host'
+  updatedAt: string | null
+}[]> {
+  const result = await requestCommunityAction('list-native-bot-host-files', { communityId })
+  return Array.isArray(result.files) ? result.files as Array<{
+    path: string
+    isDirectory: boolean
+    contentType: string
+    size: number
+    source: 'package' | 'host'
+    updatedAt: string | null
+  }> : []
+}
+
+export async function fetchFirebaseNativeBotHostFile(communityId: string, path: string): Promise<string> {
+  const result = await requestCommunityAction('get-native-bot-host-file', { communityId, path })
+  return typeof result.content === 'string' ? result.content : ''
+}
+
+export async function writeFirebaseNativeBotHostFile(communityId: string, path: string, content: string): Promise<void> {
+  const result = await requestCommunityAction('write-native-bot-host-file', { communityId, path, content })
+  if (result.written !== true) throw new Error('Le fichier n’a pas été enregistré.')
+}
+
+export async function deleteFirebaseNativeBotHostFile(communityId: string, path: string): Promise<void> {
+  const result = await requestCommunityAction('delete-native-bot-host-file', { communityId, path })
+  if (result.deleted !== true) throw new Error('Le fichier n’a pas été supprimé.')
+}
+
+export async function fetchFirebaseNativeBotHostVariables(communityId: string): Promise<{ key: string; secret: boolean; updatedAt: string }[]> {
+  const result = await requestCommunityAction('list-native-bot-host-variables', { communityId })
+  return Array.isArray(result.variables) ? result.variables as { key: string; secret: boolean; updatedAt: string }[] : []
+}
+
+export async function setFirebaseNativeBotHostVariable(communityId: string, key: string, value: string, secret: boolean): Promise<void> {
+  const result = await requestCommunityAction('set-native-bot-host-variable', { communityId, key, value, secret })
+  if (result.saved !== true) throw new Error('La variable n’a pas été enregistrée.')
+}
+
+export async function deleteFirebaseNativeBotHostVariable(communityId: string, key: string): Promise<void> {
+  const result = await requestCommunityAction('delete-native-bot-host-variable', { communityId, key })
+  if (result.deleted !== true) throw new Error('La variable n’a pas été supprimée.')
+}
+
+export async function fetchFirebaseNativeBotHostSchedules(communityId: string): Promise<Record<string, unknown>[]> {
+  const result = await requestCommunityAction('list-native-bot-host-schedules', { communityId })
+  return Array.isArray(result.schedules) ? result.schedules as Record<string, unknown>[] : []
+}
+
+export async function saveFirebaseNativeBotHostSchedule(
+  communityId: string,
+  schedule: { scheduleId?: string; name: string; cronExpression: string; payload: Record<string, unknown>; enabled: boolean },
+): Promise<void> {
+  const result = await requestCommunityAction('save-native-bot-host-schedule', { communityId, ...schedule })
+  if (result.saved !== true) throw new Error('La planification n’a pas été enregistrée.')
+}
+
+export async function deleteFirebaseNativeBotHostSchedule(communityId: string, scheduleId: string): Promise<void> {
+  const result = await requestCommunityAction('delete-native-bot-host-schedule', { communityId, scheduleId })
+  if (result.deleted !== true) throw new Error('La planification n’a pas été supprimée.')
+}
+
+export async function createFirebaseNativeBotHostBackup(communityId: string): Promise<Record<string, unknown>> {
+  const result = await requestCommunityAction('create-native-bot-host-backup', { communityId })
+  if (!isRecord(result.backup)) throw new Error('La sauvegarde n’a pas été créée.')
+  return result.backup
+}
+
+export async function fetchFirebaseNativeBotHostBackups(communityId: string): Promise<Record<string, unknown>[]> {
+  const result = await requestCommunityAction('list-native-bot-host-backups', { communityId })
+  return Array.isArray(result.backups) ? result.backups as Record<string, unknown>[] : []
+}
+
+export async function importFirebaseNativeBotPackage(
+  communityId: string,
+  file: File,
+  manifest: Record<string, unknown>,
+  language: 'javascript' | 'python',
+  source: string,
+  entrypoint: string,
+): Promise<NativeBotPackage> {
+  if (!apiBaseUrl) throw new Error('Le backend NovaCord n’est pas configuré.')
+  const token = await getFirebaseIdToken()
+  const form = new FormData()
+  form.set('communityId', communityId)
+  form.set('package', file)
+  form.set('manifest', JSON.stringify(manifest))
+  form.set('language', language)
+  form.set('source', source)
+  form.set('entrypoint', entrypoint)
+  const response = await fetch(`${apiBaseUrl}/api/backend/native-bot-package`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  })
+  const result = await response.json().catch(() => null) as unknown
+  if (!response.ok) {
+    const message = isRecord(result) && typeof result.error === 'string'
+      ? result.error
+      : 'Impossible d’importer le package du bot.'
+    throw new Error(message)
+  }
+  if (!isRecord(result) || !isRecord(result.package)) throw new Error('Le package du bot n’a pas été confirmé.')
+  return result.package as unknown as NativeBotPackage
+}
+
+export type CommunitySuggestion = {
+  id: string
+  authorUid: string
+  title: string
+  description: string
+  status: 'pending' | 'accepted' | 'rejected' | 'progress' | 'completed'
+  positiveVotes: number
+  negativeVotes: number
+  createdAt: string
+  updatedAt: string
+}
+
+export async function fetchFirebaseCommunitySuggestions(communityId: string): Promise<CommunitySuggestion[]> {
+  const result = await requestCommunityAction('list-suggestions', { communityId })
+  return Array.isArray(result.suggestions) ? result.suggestions as CommunitySuggestion[] : []
+}
+
+export async function createFirebaseCommunitySuggestion(
+  communityId: string,
+  title: string,
+  description: string,
+): Promise<CommunitySuggestion> {
+  const result = await requestCommunityAction('create-suggestion', { communityId, title, description })
+  return result.suggestion as CommunitySuggestion
+}
+
+export async function voteFirebaseCommunitySuggestion(
+  communityId: string,
+  suggestionId: string,
+  vote: 1 | -1,
+): Promise<{ positiveVotes: number; negativeVotes: number }> {
+  const result = await requestCommunityAction('vote-suggestion', { communityId, suggestionId, vote })
+  return {
+    positiveVotes: Number(result.positiveVotes) || 0,
+    negativeVotes: Number(result.negativeVotes) || 0,
+  }
+}
+
+export async function updateFirebaseCommunitySuggestionStatus(
+  communityId: string,
+  suggestionId: string,
+  status: 'pending' | 'accepted' | 'rejected' | 'progress' | 'completed',
+): Promise<void> {
+  await requestCommunityAction('update-suggestion-status', { communityId, suggestionId, status })
+}
+
 export async function fetchFirebaseCommunityInvites(communityId: string): Promise<CommunityInvite[]> {
   const result = await requestCommunityAction('list-invites', { communityId })
   if (!Array.isArray(result.invites) || !result.invites.every(isCommunityInvite)) {
@@ -326,6 +1003,177 @@ export async function createFirebaseCommunityInvite(communityId: string): Promis
 export async function revokeFirebaseCommunityInvite(communityId: string, code: string): Promise<void> {
   const result = await requestCommunityAction('revoke-invite', { communityId, code })
   if (result.revoked !== true) throw new Error('L’invitation n’a pas été révoquée.')
+}
+
+export type FirebaseCustomInvite = {
+  slug: string
+  active: boolean
+  uses: number
+  uniqueUses: number
+  createdAt: string
+  updatedAt: string
+}
+
+export type FirebaseCustomInvitePreview = {
+  slug: string
+  communityId: string
+  communityName: string
+  communityIcon: string
+  communityColor: string
+  uses: number
+  uniqueUses: number
+  active: boolean
+}
+
+export type FirebaseCustomInviteServerStatus = {
+  id: string
+  name: string
+  icon: string
+  color: string
+  ownerUid: string
+  allowed: boolean
+  updatedAt: string | null
+}
+
+export async function fetchFirebaseCustomInvite(communityId: string): Promise<{ allowed: boolean; invite: FirebaseCustomInvite | null }> {
+  const result = await requestCommunityAction('get-custom-invite', { communityId })
+  if (!isRecord(result) || typeof result.allowed !== 'boolean') throw new Error('La configuration du lien personnalisé est invalide.')
+  if (result.invite !== null && !isRecord(result.invite)) throw new Error('Le lien personnalisé reçu est invalide.')
+  const invite = result.invite
+  return {
+    allowed: result.allowed,
+    invite: isRecord(invite)
+      && typeof invite.slug === 'string'
+      && typeof invite.active === 'boolean'
+      && typeof invite.uses === 'number'
+      && typeof invite.uniqueUses === 'number'
+      && typeof invite.createdAt === 'string'
+      && typeof invite.updatedAt === 'string'
+      ? invite as unknown as FirebaseCustomInvite
+      : null,
+  }
+}
+
+export async function saveFirebaseCustomInvite(communityId: string, slug: string): Promise<FirebaseCustomInvite | null> {
+  const result = await requestCommunityAction('save-custom-invite', { communityId, slug })
+  if (!isRecord(result) || typeof result.slug !== 'string' || typeof result.active !== 'boolean') {
+    throw new Error('Le lien personnalisé n’a pas été enregistré.')
+  }
+  return null
+}
+
+export async function setFirebaseCustomInviteActive(communityId: string, active: boolean): Promise<boolean> {
+  const result = await requestCommunityAction('set-custom-invite-active', { communityId, active })
+  return isRecord(result) && typeof result.active === 'boolean' ? result.active : active
+}
+
+export async function deleteFirebaseCustomInvite(communityId: string): Promise<void> {
+  const result = await requestCommunityAction('delete-custom-invite', { communityId })
+  if (!isRecord(result) || result.deleted !== true) throw new Error('Le lien personnalisé n’a pas été supprimé.')
+}
+
+export type ExternalConnectionProvider = 'spotify' | 'github' | 'youtube' | 'twitch'
+
+export type ExternalProfileConnection = {
+  provider: ExternalConnectionProvider
+  providerUserId: string
+  username: string | null
+  displayName: string | null
+  avatarUrl: string | null
+  connectedAt: string
+  updatedAt: string
+  activity: {
+    provider: 'spotify'
+    title: string
+    artist: string
+    album: string
+    coverUrl: string | null
+    url: string | null
+  } | null
+}
+
+export async function listFirebaseExternalConnections(): Promise<ExternalProfileConnection[]> {
+  const result = await requestCommunityAction('list-external-connections', {})
+  if (!isRecord(result) || !Array.isArray(result.connections)) {
+    throw new Error('Les connexions externes n’ont pas pu être chargées.')
+  }
+  return result.connections.filter((connection): connection is ExternalProfileConnection =>
+    isRecord(connection)
+    && ['spotify', 'github', 'youtube', 'twitch'].includes(String(connection.provider))
+    && typeof connection.providerUserId === 'string'
+  ).map((connection) => ({
+    ...connection,
+    activity: isRecord(connection.activity)
+      && connection.activity.provider === 'spotify'
+      && typeof connection.activity.title === 'string'
+      && typeof connection.activity.artist === 'string'
+      ? connection.activity as ExternalProfileConnection['activity']
+      : null,
+  })) as ExternalProfileConnection[]
+}
+
+export async function startFirebaseExternalOAuth(provider: ExternalConnectionProvider): Promise<string> {
+  const result = await requestCommunityAction('start-external-oauth', { provider })
+  if (!isRecord(result) || typeof result.authorizeUrl !== 'string') {
+    throw new Error(`OAuth ${provider} n’a pas pu démarrer.`)
+  }
+  return result.authorizeUrl
+}
+
+export async function disconnectFirebaseExternalConnection(provider: ExternalConnectionProvider): Promise<void> {
+  const result = await requestCommunityAction('disconnect-external-profile', { provider })
+  if (!isRecord(result) || result.disconnected !== true) {
+    throw new Error(`Impossible de déconnecter ${provider}.`)
+  }
+}
+
+export async function fetchFirebasePublicExternalActivity(providerUserUid: string): Promise<ExternalProfileConnection['activity']> {
+  const result = await requestCommunityAction('public-external-activity', { providerUserUid })
+  if (!isRecord(result)) return null
+  if (!isRecord(result.activity)) return null
+  const activity = result.activity
+  if (activity.provider === 'spotify'
+    && typeof activity.title === 'string'
+    && typeof activity.artist === 'string'
+    && typeof activity.album === 'string') {
+    return activity as ExternalProfileConnection['activity']
+  }
+  return null
+}
+
+export async function previewFirebaseCustomInvite(slug: string): Promise<FirebaseCustomInvitePreview> {
+  const result = await requestCommunityAction('preview-custom-invite', { slug })
+  if (!isRecord(result) || !isRecord(result.invite)) throw new Error('Cette invitation personnalisée n’est plus disponible.')
+  const invite = result.invite
+  if (typeof invite.slug !== 'string'
+    || typeof invite.communityId !== 'string'
+    || typeof invite.communityName !== 'string'
+    || typeof invite.active !== 'boolean') {
+    throw new Error('L’invitation personnalisée est invalide.')
+  }
+  return invite as unknown as FirebaseCustomInvitePreview
+}
+
+export async function joinFirebaseCustomInvite(slug: string, profile: { displayName: string; username: string }): Promise<Community> {
+  const result = await requestCommunityAction('join-custom-invite', { slug, ...profile })
+  if (!isCommunity(result.community)) throw new Error('Le serveur rejoint avec ce lien est invalide.')
+  return result.community
+}
+
+export async function fetchFirebaseOwnerCustomInviteServers(): Promise<FirebaseCustomInviteServerStatus[]> {
+  const result = await requestCommunityAction('owner-list-custom-invite-access', {})
+  if (!isRecord(result) || !Array.isArray(result.servers)) throw new Error('La liste des autorisations est invalide.')
+  return result.servers.filter((server): server is FirebaseCustomInviteServerStatus =>
+    isRecord(server)
+    && typeof server.id === 'string'
+    && typeof server.name === 'string'
+    && typeof server.allowed === 'boolean'
+  ) as FirebaseCustomInviteServerStatus[]
+}
+
+export async function setFirebaseOwnerCustomInviteAccess(communityId: string, allowed: boolean): Promise<boolean> {
+  const result = await requestCommunityAction('owner-set-custom-invite-access', { communityId, allowed })
+  return isRecord(result) && result.allowed === allowed
 }
 
 export async function updateFirebaseCommunityMemberRoles(
@@ -437,18 +1285,20 @@ export async function submitFirebaseModerationAction(input: {
   action: 'warning' | 'suspend' | 'expire-warning'
   reason: string
   infractionId?: string
-}): Promise<{ level: AccountStatusLevel; permanentlySuspended: boolean }> {
+}): Promise<{ level: AccountStatusLevel; permanentlySuspended: boolean; notificationSent: boolean | null }> {
   const result = await requestFirebaseBackend('/api/backend/moderate-account', input)
   if (
     !isRecord(result)
     || !isAccountStatusLevel(result.level)
     || typeof result.permanentlySuspended !== 'boolean'
+    || !(result.notificationSent === null || typeof result.notificationSent === 'boolean')
   ) {
     throw new Error('La réponse de modération est invalide.')
   }
   return {
     level: result.level,
     permanentlySuspended: result.permanentlySuspended,
+    notificationSent: result.notificationSent,
   }
 }
 
@@ -523,6 +1373,52 @@ export async function uploadFirebaseMessageAttachment(
   return result.attachment
 }
 
+export async function uploadFirebaseProfileAvatar(file: File): Promise<string> {
+  if (!apiBaseUrl) throw new Error('Le backend NovaCord n’est pas configuré.')
+  if (!/^image\/(?:png|jpeg|webp|gif)$/.test(file.type)) throw new Error('Formats acceptés : PNG, JPG, WEBP ou GIF.')
+  if (file.size > 10 * 1024 * 1024) throw new Error('La photo de profil ne peut pas dépasser 10 Mo.')
+  const form = new FormData()
+  form.set('file', file)
+  const token = await getFirebaseIdToken()
+  const response = await fetch(`${apiBaseUrl}/api/backend/profile-avatar`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  })
+  const result: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = isRecord(result) && typeof result.error === 'string'
+      ? result.error
+      : `Le backend a répondu avec le code ${response.status}.`
+    throw new Error(message)
+  }
+  if (!isRecord(result) || typeof result.url !== 'string') throw new Error('L’avatar importé n’a pas été enregistré.')
+  return result.url
+}
+
+export async function uploadFirebaseProfileBanner(file: File): Promise<string> {
+  if (!apiBaseUrl) throw new Error('Le backend NovaCord n’est pas configuré.')
+  if (!/^image\/(?:png|jpeg|webp|gif)$/.test(file.type)) throw new Error('Formats acceptés : PNG, JPG, WEBP ou GIF.')
+  if (file.size > 10 * 1024 * 1024) throw new Error('La bannière ne peut pas dépasser 10 Mo.')
+  const form = new FormData()
+  form.set('file', file)
+  const token = await getFirebaseIdToken()
+  const response = await fetch(`${apiBaseUrl}/api/backend/profile-banner`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  })
+  const result: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = isRecord(result) && typeof result.error === 'string'
+      ? result.error
+      : `Le backend a répondu avec le code ${response.status}.`
+    throw new Error(message)
+  }
+  if (!isRecord(result) || typeof result.url !== 'string') throw new Error('La bannière importée n’a pas été enregistrée.')
+  return result.url
+}
+
 export async function downloadFirebaseMessageAttachment(id: string): Promise<Blob> {
   if (!apiBaseUrl) {
     throw new Error('Le backend gratuit n’est pas configuré. Ajoute VITE_API_BASE_URL dans les variables du site.')
@@ -554,6 +1450,12 @@ export async function getFirebaseIdToken(): Promise<string> {
   const user = requireFirebaseAuth().currentUser
   if (!user) throw new Error('Connecte-toi pour continuer.')
   return user.getIdToken()
+}
+
+export function getFirebaseAuthUid(): string {
+  const user = requireFirebaseAuth().currentUser
+  if (!user) throw new Error('Reconnecte-toi pour enregistrer ton profil.')
+  return user.uid
 }
 
 function requireFirebaseAuth(): Auth {
@@ -622,11 +1524,49 @@ export async function generatePublicAccountId(uid: string): Promise<string> {
   return (100_000_000_000_000_000n + value % 900_000_000_000_000_000n).toString()
 }
 
+function normalizeFirebaseProfileUsername(value: string): { username: string; usernameLower: string } {
+  const username = value.trim().replace(/^@/, '').replace(/[^a-zA-Z0-9._]/g, '').slice(0, 24)
+  return { username: username || 'novacord', usernameLower: (username || 'novacord').toLowerCase() }
+}
+
+async function ensureFirebasePublicProfile(uid: string, account: LocalAccount): Promise<void> {
+  const db = getFirestore(requireFirebaseAuth().app)
+  const profileRef = doc(db, 'users', uid)
+  const normalized = normalizeFirebaseProfileUsername(account.username)
+  const usernameRef = doc(db, 'usernames', normalized.usernameLower)
+  await runTransaction(db, async (transaction) => {
+    const [profileSnapshot, usernameSnapshot] = await Promise.all([
+      transaction.get(profileRef),
+      transaction.get(usernameRef),
+    ])
+    if (!profileSnapshot.exists()) {
+      transaction.set(profileRef, {
+        username: normalized.username,
+        usernameLower: normalized.usernameLower,
+        nickname: account.nickname || normalized.username,
+        publicId: account.publicId,
+        createdAt: account.createdAt,
+        hideFromSearch: false,
+      })
+    }
+    if (!usernameSnapshot.exists()) {
+      transaction.set(usernameRef, {
+        uid,
+        createdAt: serverTimestamp(),
+      })
+    }
+  })
+}
+
 async function accountForUser(user: User): Promise<LocalAccount> {
   const savedProfile = readFirebaseProfiles()[user.uid]
   if (savedProfile?.publicId) {
     const account = { ...savedProfile, authUid: user.uid, email: user.email ?? savedProfile.email }
-    await ensureFirebasePublicProfile(user.uid, account)
+    try {
+      await ensureFirebasePublicProfile(user.uid, account)
+    } catch (error) {
+      console.warn('Firebase public profile synchronization is deferred.', error)
+    }
     return account
   }
 
@@ -646,7 +1586,11 @@ async function accountForUser(user: User): Promise<LocalAccount> {
         createdAt: user.metadata.creationTime ?? new Date().toISOString(),
       }
   saveFirebaseProfile(user.uid, account)
-  await ensureFirebasePublicProfile(user.uid, account)
+  try {
+    await ensureFirebasePublicProfile(user.uid, account)
+  } catch (error) {
+    console.warn('Firebase public profile synchronization is deferred.', error)
+  }
   return account
 }
 
@@ -753,6 +1697,15 @@ export async function refreshFirebaseVerification(): Promise<LocalAccount | null
   } catch (error) {
     throw firebaseError(error)
   }
+}
+
+export async function acceptFirebaseTerms(uid: string, version: string): Promise<void> {
+  const acceptedAt = new Date().toISOString()
+  const db = getFirebaseFirestore()
+  await updateDoc(doc(db, 'users', uid), {
+    termsAcceptedVersion: version,
+    termsAcceptedAt: acceptedAt,
+  })
 }
 
 export async function signOutFirebase(): Promise<void> {

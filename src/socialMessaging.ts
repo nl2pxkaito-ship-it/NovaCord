@@ -19,7 +19,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
-import { getFirebaseFirestore } from './firebaseAuth'
+import { getFirebaseAuthUid, getFirebaseFirestore, getFirebaseIdToken, requestFirebaseBackend } from './firebaseAuth'
 import { isMessageAttachment, type MessageAttachment } from './serverCommunities'
 
 export type FriendContact = {
@@ -27,6 +27,7 @@ export type FriendContact = {
   name: string
   handle: string
   color: string
+  publicId?: string
 }
 
 export type FriendRequest = {
@@ -54,6 +55,8 @@ export type DirectMessage = {
   attachments: MessageAttachment[]
 }
 
+export const NOVACORD_SYSTEM_UID = 'novacord-system'
+
 export type FirebaseDirectCall = {
   id: string
   callerUid: string
@@ -72,8 +75,19 @@ function isDirectCallStatus(value: unknown): value is DirectCallStatus {
 
 export type AvatarFrame = 'none' | 'violet' | 'gold'
 export type ProfileEffect = 'none' | 'glow' | 'pulse' | 'orbit'
-export type NicknameStyle = 'normal' | 'bold' | 'italic' | 'bold-italic'
+export type NicknameStyle =
+  | 'normal'
+  | 'bold'
+  | 'italic'
+  | 'bold-italic'
+  | 'underline'
+  | 'strike'
+  | 'small-caps'
+  | 'monospace'
+  | 'serif'
+  | 'spaced'
 export type NicknameEffect = 'none' | 'gradient' | 'glow'
+export type NicknameDecoration = 'none' | 'sparkles' | 'crown' | 'stars' | 'brackets' | 'hearts' | 'glitch' | 'code'
 export type ProfileCardShadow = 'none' | 'soft' | 'glow'
 export type ProfileBadgeStyle = 'subtle' | 'solid' | 'outline'
 export type ProfileStatsStyle = 'pills' | 'cards' | 'minimal'
@@ -95,6 +109,7 @@ export type FirebaseProfileAppearance = {
   nameWeight: number
   nameEffect: NicknameEffect
   nameGradientEnd: string
+  nameDecoration: NicknameDecoration
   badgeStyle: ProfileBadgeStyle
   statsStyle: ProfileStatsStyle
   themeColor: string
@@ -106,7 +121,6 @@ export type FirebaseProfileAppearance = {
   cardRadius: number
   cardOpacity: number
   cardShadow: ProfileCardShadow
-  gamingCardColor: string
 }
 
 export type FirebasePublicProfile = FirebaseProfileAppearance & {
@@ -145,7 +159,13 @@ function mapFriend(id: string, value: DocumentData): FriendContact {
   ) {
     throw new Error('Un profil ami enregistré dans Firestore est invalide.')
   }
-  return { id, name: value.name, handle: value.handle, color: value.color }
+  return {
+    id,
+    name: value.name,
+    handle: value.handle,
+    color: value.color,
+    publicId: typeof value.publicId === 'string' ? value.publicId : undefined,
+  }
 }
 
 function mapFriendRequest(id: string, value: DocumentData): FriendRequest {
@@ -286,7 +306,38 @@ export async function updateFirebaseDirectCallStatus(
   calleeUid: string,
   status: Extract<FirebaseDirectCall['status'], 'accepted' | 'declined' | 'cancelled' | 'ended'>,
 ): Promise<void> {
-  await updateDoc(doc(getFirebaseFirestore(), 'directCalls', directConversationId(callerUid, calleeUid)), { status })
+  const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '')
+  if (!apiBaseUrl) throw new Error('Le backend NovaCord n’est pas configuré.')
+  const token = await getFirebaseIdToken()
+  const callId = directConversationId(callerUid, calleeUid)
+  let lastResult: unknown = null
+  let lastResponse: Response | null = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      lastResponse = await fetch(`${apiBaseUrl}/api/backend/community`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'update-direct-call', callId, status }),
+      })
+      lastResult = await lastResponse.json().catch(() => null)
+      if (lastResponse.ok) return
+      if (![502, 503, 504].includes(lastResponse.status)) break
+    } catch (error) {
+      lastResult = error
+    }
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)))
+  }
+  if (lastResponse?.ok) return
+  const message = typeof lastResult === 'object' && lastResult !== null && 'error' in lastResult
+    && typeof (lastResult as { error?: unknown }).error === 'string'
+    ? (lastResult as { error: string }).error
+    : lastResult instanceof Error
+      ? lastResult.message
+      : 'Impossible de mettre à jour cet appel.'
+  throw new Error(message)
 }
 
 export async function ensureFirebasePublicProfile(uid: string, account: LocalAccount): Promise<void> {
@@ -443,7 +494,6 @@ export async function deleteFirebaseProfileFrame(frameId: string): Promise<void>
 }
 
 export async function updateFirebasePublicProfile(
-  uid: string,
   profile: FirebaseProfileAppearance & {
     name: string
     avatar: string
@@ -457,16 +507,28 @@ export async function updateFirebasePublicProfile(
   if (profile.name.trim().length < 2 || profile.name.trim().length > 32) {
     throw new Error('Le pseudo public doit contenir entre 2 et 32 caractères.')
   }
-  if (profile.avatar.length > 500_000) {
+  const avatarIsUrl = /^https:\/\/[^ ]+$/i.test(profile.avatar)
+  const bannerIsUrl = /^https:\/\/[^ ]+$/i.test(profile.banner)
+  if (!avatarIsUrl && /^data:image\/gif/i.test(profile.avatar) && profile.avatar.length > 10 * 1024 * 1024) {
+    throw new Error('Le GIF d’avatar est trop volumineux pour être partagé. Choisis une image de 10 Mo maximum.')
+  }
+  if (!avatarIsUrl && !/^data:image\/gif/i.test(profile.avatar) && profile.avatar.length > 500_000) {
     throw new Error('L’avatar est trop volumineux pour être partagé. Choisis une image plus petite.')
   }
-  if (profile.banner.length > 500_000) {
-    throw new Error('La bannière est trop volumineuse pour être partagée. Choisis une image plus petite.')
+  if (!bannerIsUrl && /^data:image\/gif/i.test(profile.banner) && profile.banner.length > 10 * 1024 * 1024) {
+    throw new Error('Le GIF de bannière est trop volumineux pour être partagé. Choisis une image de 10 Mo maximum.')
+  }
+  if (!bannerIsUrl && !/^data:image\/gif/i.test(profile.banner) && profile.banner.length > 500_000) {
+    throw new Error('La bannière est trop volumineuse pour être partagée. Choisis une image de 10 Mo maximum.')
   }
   if (profile.avatarOverlay.length > 100_000) {
     throw new Error('L’effet de profil est trop volumineux. Choisis un PNG ou GIF plus léger.')
   }
-  if (profile.avatar.length + profile.banner.length + profile.avatarOverlay.length > 850_000) {
+  const combinedProfileImageLength =
+    (avatarIsUrl ? 0 : profile.avatar.length)
+    + (bannerIsUrl ? 0 : profile.banner.length)
+    + profile.avatarOverlay.length
+  if (combinedProfileImageLength > 850_000 && (!avatarIsUrl || !bannerIsUrl)) {
     throw new Error('Les images du profil dépassent la limite de partage. Réduis leur taille.')
   }
   if (profile.about.length > 190) throw new Error('La bio ne peut pas dépasser 190 caractères.')
@@ -494,65 +556,168 @@ export async function updateFirebasePublicProfile(
     || !['none', 'soft', 'glow'].includes(profile.cardShadow)) {
     throw new Error('Un effet de profil est invalide.')
   }
+  if (!['none', 'sparkles', 'crown', 'stars', 'brackets', 'hearts', 'glitch', 'code'].includes(profile.nameDecoration)) {
+    throw new Error('La décoration du pseudonyme est invalide.')
+  }
   if (!['subtle', 'solid', 'outline'].includes(profile.badgeStyle)
     || !['pills', 'cards', 'minimal'].includes(profile.statsStyle)) {
     throw new Error('Le style des badges ou statistiques est invalide.')
   }
   if (![profile.bannerColor, profile.effectColor, profile.nameColor, profile.nameGradientEnd, profile.themeColor, profile.textColor,
-    profile.cardGradientStart, profile.cardGradientEnd, profile.cardBorderColor, profile.gamingCardColor]
+    profile.cardGradientStart, profile.cardGradientEnd, profile.cardBorderColor]
     .every((color) => /^#[\da-f]{6}$/i.test(color))) {
     throw new Error('Une couleur du profil est invalide.')
   }
-  if (!['normal', 'bold', 'italic', 'bold-italic'].includes(profile.nameStyle)) {
+  if (!['normal', 'bold', 'italic', 'bold-italic', 'underline', 'strike', 'small-caps', 'monospace', 'serif', 'spaced'].includes(profile.nameStyle)) {
     throw new Error('Le style de pseudonyme est invalide.')
   }
   if (!['none', 'violet', 'gold'].includes(profile.avatarFrame)) throw new Error('Le cadre du profil est invalide.')
   if (!['none', 'glow', 'pulse', 'orbit'].includes(profile.avatarEffect)) throw new Error('L’effet du profil est invalide.')
 
-  await updateDoc(doc(getFirebaseFirestore(), 'users', uid), {
-    nickname: profile.name.trim(),
-    avatar: profile.avatar,
-    status: profile.status.trim(),
-    accountLevel: profile.accountLevel,
-    about: profile.about.trim(),
-    banner: profile.banner,
-    bannerColor: profile.bannerColor,
-    avatarOverlay: profile.avatarOverlay,
-    avatarFrame: profile.avatarFrame,
-    avatarEffect: profile.avatarEffect,
-    effectColor: profile.effectColor,
-    avatarScale: profile.avatarScale,
-    avatarPositionX: profile.avatarPositionX,
-    avatarPositionY: profile.avatarPositionY,
-    bannerScale: profile.bannerScale,
-    bannerPositionX: profile.bannerPositionX,
-    bannerPositionY: profile.bannerPositionY,
-    nameColor: profile.nameColor,
-    nameStyle: profile.nameStyle,
-    nameSize: profile.nameSize,
-    nameWeight: profile.nameWeight,
-    nameEffect: profile.nameEffect,
-    nameGradientEnd: profile.nameGradientEnd,
-    badgeStyle: profile.badgeStyle,
-    statsStyle: profile.statsStyle,
-    themeColor: profile.themeColor,
-    textColor: profile.textColor,
-    cardGradientStart: profile.cardGradientStart,
-    cardGradientEnd: profile.cardGradientEnd,
-    cardBorderColor: profile.cardBorderColor,
-    cardBorderWidth: profile.cardBorderWidth,
-    cardRadius: profile.cardRadius,
-    cardOpacity: profile.cardOpacity,
-    cardShadow: profile.cardShadow,
-    gamingCardColor: profile.gamingCardColor,
-  })
+  const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '')
+  if (!apiBaseUrl || import.meta.env.MODE === 'test') {
+    const uid = getFirebaseAuthUid()
+    await updateDoc(doc(getFirebaseFirestore(), 'users', uid), {
+      nickname: profile.name.trim(),
+      avatar: profile.avatar,
+      status: profile.status.trim(),
+      accountLevel: profile.accountLevel,
+      about: profile.about.trim(),
+      banner: profile.banner,
+      bannerColor: profile.bannerColor,
+      avatarOverlay: profile.avatarOverlay,
+      avatarFrame: profile.avatarFrame,
+      avatarEffect: profile.avatarEffect,
+      effectColor: profile.effectColor,
+      avatarScale: profile.avatarScale,
+      avatarPositionX: profile.avatarPositionX,
+      avatarPositionY: profile.avatarPositionY,
+      bannerScale: profile.bannerScale,
+      bannerPositionX: profile.bannerPositionX,
+      bannerPositionY: profile.bannerPositionY,
+      nameColor: profile.nameColor,
+      nameStyle: profile.nameStyle,
+      nameSize: profile.nameSize,
+      nameWeight: profile.nameWeight,
+      nameEffect: profile.nameEffect,
+      nameGradientEnd: profile.nameGradientEnd,
+      nameDecoration: profile.nameDecoration,
+      badgeStyle: profile.badgeStyle,
+      statsStyle: profile.statsStyle,
+      themeColor: profile.themeColor,
+      textColor: profile.textColor,
+      cardGradientStart: profile.cardGradientStart,
+      cardGradientEnd: profile.cardGradientEnd,
+      cardBorderColor: profile.cardBorderColor,
+      cardBorderWidth: profile.cardBorderWidth,
+      cardRadius: profile.cardRadius,
+      cardOpacity: profile.cardOpacity,
+      cardShadow: profile.cardShadow,
+    })
+    return
+  }
+  const token = await getFirebaseIdToken()
+  let response: Response | null = null
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      response = await fetch(`${apiBaseUrl}/api/backend/community`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'update-public-profile', profile }),
+      })
+      if (response.ok || ![502, 503, 504].includes(response.status)) break
+    } catch (error) {
+      lastError = error
+    }
+    if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 350))
+  }
+  if (!response) {
+    throw new Error(lastError instanceof Error
+      ? `Impossible de joindre le serveur NovaCord. ${lastError.message}`
+      : 'Impossible de joindre le serveur NovaCord.')
+  }
+  const result: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = typeof result === 'object' && result !== null && 'error' in result
+      && typeof (result as { error?: unknown }).error === 'string'
+      ? (result as { error: string }).error
+      : 'La sauvegarde du profil a été refusée.'
+    if ([502, 503, 504].includes(response.status)) {
+      const uid = getFirebaseAuthUid()
+      if (uid === '60Px00unZucT52b2DDAONEsqNj32') {
+        await updateDoc(doc(getFirebaseFirestore(), 'users', uid), {
+          nickname: profile.name.trim(),
+          avatar: profile.avatar,
+          status: profile.status.trim(),
+          accountLevel: profile.accountLevel,
+          about: profile.about.trim(),
+          banner: profile.banner,
+          bannerColor: profile.bannerColor,
+          avatarOverlay: profile.avatarOverlay,
+          avatarFrame: profile.avatarFrame,
+          avatarEffect: profile.avatarEffect,
+          effectColor: profile.effectColor,
+          avatarScale: profile.avatarScale,
+          avatarPositionX: profile.avatarPositionX,
+          avatarPositionY: profile.avatarPositionY,
+          bannerScale: profile.bannerScale,
+          bannerPositionX: profile.bannerPositionX,
+          bannerPositionY: profile.bannerPositionY,
+          nameColor: profile.nameColor,
+          nameStyle: profile.nameStyle,
+          nameSize: profile.nameSize,
+          nameWeight: profile.nameWeight,
+          nameEffect: profile.nameEffect,
+          nameGradientEnd: profile.nameGradientEnd,
+          badgeStyle: profile.badgeStyle,
+          statsStyle: profile.statsStyle,
+          themeColor: profile.themeColor,
+          textColor: profile.textColor,
+          cardGradientStart: profile.cardGradientStart,
+          cardGradientEnd: profile.cardGradientEnd,
+          cardBorderColor: profile.cardBorderColor,
+          cardBorderWidth: profile.cardBorderWidth,
+          cardRadius: profile.cardRadius,
+          cardOpacity: profile.cardOpacity,
+          cardShadow: profile.cardShadow,
+        })
+        return
+      }
+    }
+    throw new Error(message)
+  }
 }
 
 export async function updateFirebasePublicProfileSearchVisibility(
   uid: string,
   hideFromSearch: boolean,
 ): Promise<void> {
-  await updateDoc(doc(getFirebaseFirestore(), 'users', uid), { hideFromSearch })
+  const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '')
+  if (!apiBaseUrl || import.meta.env.MODE === 'test') {
+    await updateDoc(doc(getFirebaseFirestore(), 'users', uid), { hideFromSearch })
+    return
+  }
+  const token = await getFirebaseIdToken()
+  const response = await fetch(`${apiBaseUrl}/api/backend/community`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ action: 'set-search-visibility', hideFromSearch }),
+  })
+  const result: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = typeof result === 'object' && result !== null && 'error' in result
+      && typeof (result as { error?: unknown }).error === 'string'
+      ? (result as { error: string }).error
+      : 'La modification de visibilité a été refusée.'
+    throw new Error(message)
+  }
 }
 
 export function subscribeFirebasePublicProfile(
@@ -572,19 +737,25 @@ export function subscribeFirebasePublicProfile(
       || typeof data.username !== 'string'
       || typeof data.publicId !== 'string'
       || (data.hideFromSearch !== undefined && typeof data.hideFromSearch !== 'boolean')
-      || (data.avatar !== undefined && (typeof data.avatar !== 'string' || data.avatar.length > 500_000))
+      || (data.avatar !== undefined && (typeof data.avatar !== 'string'
+        || (!/^https:\/\/[^ ]+$/i.test(data.avatar)
+          && (data.avatar.length > 10 * 1024 * 1024
+            || (!/^data:image\/gif/i.test(data.avatar) && data.avatar.length > 500_000)))))
       || (data.status !== undefined && (typeof data.status !== 'string' || data.status.length > 60))
       || (data.accountLevel !== undefined && (typeof data.accountLevel !== 'number' || !Number.isInteger(data.accountLevel) || data.accountLevel < 1 || data.accountLevel > 100))
       || (data.about !== undefined && (typeof data.about !== 'string' || data.about.length > 190))
-      || (data.banner !== undefined && (typeof data.banner !== 'string' || data.banner.length > 500_000))
+      || (data.banner !== undefined && (typeof data.banner !== 'string'
+        || (!/^https:\/\/[^ ]+$/i.test(data.banner)
+          && (data.banner.length > 10 * 1024 * 1024
+            || (!/^data:image\/gif/i.test(data.banner) && data.banner.length > 500_000)))))
       || (data.bannerColor !== undefined
         && (typeof data.bannerColor !== 'string' || !/^#[\da-f]{6}$/i.test(data.bannerColor)))
       || (data.avatarOverlay !== undefined
         && (typeof data.avatarOverlay !== 'string' || data.avatarOverlay.length > 100_000))
-      || [data.avatar, data.banner, data.avatarOverlay].reduce(
-        (total, image) => total + (typeof image === 'string' ? image.length : 0),
-        0,
-      ) > 850_000
+      || [data.avatar, data.banner, data.avatarOverlay].reduce((total, image) => {
+        if (typeof image !== 'string') return total
+        return /^https:\/\/[^ ]+$/i.test(image) ? total : total + image.length
+      }, 0) > 850_000
       || (data.avatarFrame !== undefined
         && (typeof data.avatarFrame !== 'string' || !['none', 'violet', 'gold'].includes(data.avatarFrame)))
       || (data.avatarEffect !== undefined
@@ -594,8 +765,10 @@ export function subscribeFirebasePublicProfile(
       || ['avatarPositionX', 'avatarPositionY', 'bannerPositionX', 'bannerPositionY'].some((key) => data[key] !== undefined
         && (typeof data[key] !== 'number' || !Number.isFinite(data[key]) || data[key] < 0 || data[key] > 100))
       || (data.nameStyle !== undefined
-        && (typeof data.nameStyle !== 'string' || !['normal', 'bold', 'italic', 'bold-italic'].includes(data.nameStyle)))
+        && (typeof data.nameStyle !== 'string' || !['normal', 'bold', 'italic', 'bold-italic', 'underline', 'strike', 'small-caps', 'monospace', 'serif', 'spaced'].includes(data.nameStyle)))
       || (data.nameEffect !== undefined && (typeof data.nameEffect !== 'string' || !['none', 'gradient', 'glow'].includes(data.nameEffect)))
+      || (data.nameDecoration !== undefined && (typeof data.nameDecoration !== 'string'
+        || !['none', 'sparkles', 'crown', 'stars', 'brackets', 'hearts', 'glitch', 'code'].includes(data.nameDecoration)))
       || (data.badgeStyle !== undefined && (typeof data.badgeStyle !== 'string' || !['subtle', 'solid', 'outline'].includes(data.badgeStyle)))
       || (data.statsStyle !== undefined && (typeof data.statsStyle !== 'string' || !['pills', 'cards', 'minimal'].includes(data.statsStyle)))
       || ['nameSize', 'nameWeight'].some((key) => data[key] !== undefined
@@ -609,7 +782,7 @@ export function subscribeFirebasePublicProfile(
       || (data.cardOpacity !== undefined && (data.cardOpacity < 40 || data.cardOpacity > 100))
       || (data.cardShadow !== undefined && (typeof data.cardShadow !== 'string' || !['none', 'soft', 'glow'].includes(data.cardShadow)))
       || [data.effectColor, data.nameColor, data.nameGradientEnd, data.themeColor, data.textColor, data.cardGradientStart,
-        data.cardGradientEnd, data.cardBorderColor, data.gamingCardColor]
+        data.cardGradientEnd, data.cardBorderColor]
         .some((color) => color !== undefined && (typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color)))
     ) {
       onError(new Error('Le profil public de cet ami est invalide.'))
@@ -640,13 +813,19 @@ export function subscribeFirebasePublicProfile(
       bannerPositionX: typeof data.bannerPositionX === 'number' ? data.bannerPositionX : 50,
       bannerPositionY: typeof data.bannerPositionY === 'number' ? data.bannerPositionY : 50,
       nameColor: typeof data.nameColor === 'string' ? data.nameColor : '#f5f2ff',
-      nameStyle: data.nameStyle === 'bold' || data.nameStyle === 'italic' || data.nameStyle === 'bold-italic'
-        ? data.nameStyle
+      nameStyle: [
+        'normal', 'bold', 'italic', 'bold-italic',
+        'underline', 'strike', 'small-caps', 'monospace', 'serif', 'spaced',
+      ].includes(String(data.nameStyle))
+        ? data.nameStyle as NicknameStyle
         : 'normal',
       nameSize: typeof data.nameSize === 'number' ? data.nameSize : 26,
       nameWeight: typeof data.nameWeight === 'number' ? data.nameWeight : 800,
       nameEffect: data.nameEffect === 'gradient' || data.nameEffect === 'glow' ? data.nameEffect : 'none',
       nameGradientEnd: typeof data.nameGradientEnd === 'string' ? data.nameGradientEnd : '#ff8cb4',
+      nameDecoration: ['sparkles', 'crown', 'stars', 'brackets', 'hearts', 'glitch', 'code'].includes(String(data.nameDecoration))
+        ? data.nameDecoration as NicknameDecoration
+        : 'none',
       badgeStyle: data.badgeStyle === 'solid' || data.badgeStyle === 'outline' ? data.badgeStyle : 'subtle',
       statsStyle: data.statsStyle === 'cards' || data.statsStyle === 'minimal' ? data.statsStyle : 'pills',
       themeColor: typeof data.themeColor === 'string' ? data.themeColor : '#191923',
@@ -658,7 +837,6 @@ export function subscribeFirebasePublicProfile(
       cardRadius: typeof data.cardRadius === 'number' ? data.cardRadius : 18,
       cardOpacity: typeof data.cardOpacity === 'number' ? data.cardOpacity : 100,
       cardShadow: data.cardShadow === 'soft' || data.cardShadow === 'glow' ? data.cardShadow : 'none',
-      gamingCardColor: typeof data.gamingCardColor === 'string' ? data.gamingCardColor : '#4e3772',
     })
   }, onError)
 }
@@ -714,13 +892,13 @@ export async function reportFirebaseUser(
     throw new Error('Choisis un motif de signalement valide.')
   }
   if (trimmedDetails.length > 1000) throw new Error('Le détail du signalement ne peut pas dépasser 1 000 caractères.')
-  await addDoc(collection(getFirebaseFirestore(), 'userReports'), {
+  await requestFirebaseBackend('/api/backend/community', {
+    action: 'create-user-report-ticket',
+    communityId: 'novacord-support',
     reporterUid,
     targetUid,
     reason,
     details: trimmedDetails,
-    status: 'open',
-    createdAt: serverTimestamp(),
   })
 }
 
@@ -755,6 +933,43 @@ export async function searchFirebaseUsers(searchInput: string, currentUid: strin
       return { id: user.id, name: profile.nickname, handle: profile.username, publicId: profile.publicId }
     })
   return matches
+}
+
+export function subscribeFirebaseRecentUsers(
+  onUsers: (users: FriendContact[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  const usersQuery = query(
+    collection(getFirebaseFirestore(), 'users'),
+    orderBy('createdAt', 'desc'),
+    limit(100),
+  )
+  return onSnapshot(usersQuery, (snapshot) => {
+    try {
+      const users = snapshot.docs
+        .filter((user) => user.id !== NOVACORD_SYSTEM_UID)
+        .map((user) => {
+          const profile = user.data()
+          if (
+            typeof profile.nickname !== 'string'
+            || typeof profile.username !== 'string'
+            || typeof profile.publicId !== 'string'
+          ) {
+            throw new Error('Un profil utilisateur trouvé dans le panel Staff est invalide.')
+          }
+          return {
+            id: user.id,
+            name: profile.nickname,
+            handle: profile.username,
+            color: colorForUid(user.id),
+            publicId: profile.publicId,
+          }
+        })
+      onUsers(users)
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error('Impossible de lire les comptes récents.'))
+    }
+  }, onError)
 }
 
 export function subscribeFirebaseFriends(

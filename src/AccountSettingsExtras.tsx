@@ -510,7 +510,7 @@ function NotificationSettings({
         <SettingsSwitch title="Sons de notification" checked={preferences.soundNotifications} onChange={(value) => updatePreference('soundNotifications', value)} />
         <SettingsSwitch title="Badge de messages non lus" checked={preferences.unreadBadges} onChange={(value) => updatePreference('unreadBadges', value)} />
       </section>
-      <p className="settings-page-description">Ces préférences sont enregistrées dans ce navigateur. Les notifications système seront disponibles lorsque la messagerie en ligne sera connectée.</p>
+      <p className="settings-page-description">Ces préférences sont enregistrées dans ce navigateur. Active les notifications bureau depuis le bouton cloche. Un onglet NovaCord ouvert doit rester actif pour recevoir les notifications.</p>
     </>
   )
 }

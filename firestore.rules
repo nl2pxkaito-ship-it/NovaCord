@@ -131,14 +131,18 @@ service cloud.firestore {
           'banner', 'bannerColor', 'avatarOverlay', 'avatarFrame', 'avatarEffect', 'effectColor',
           'avatarScale', 'avatarPositionX', 'avatarPositionY', 'bannerScale', 'bannerPositionX',
           'bannerPositionY', 'nameColor', 'nameStyle', 'nameSize', 'nameWeight', 'nameEffect',
-          'nameGradientEnd', 'badgeStyle', 'statsStyle',
+          'nameGradientEnd', 'nameDecoration', 'badgeStyle', 'statsStyle',
           'themeColor', 'textColor', 'cardGradientStart', 'cardGradientEnd', 'cardBorderColor',
           'cardBorderWidth', 'cardRadius', 'cardOpacity', 'cardShadow', 'gamingCardColor',
-          'hideFromSearch'
+          'hideFromSearch', 'termsAcceptedVersion', 'termsAcceptedAt'
         ])
         && request.resource.data.nickname is string
         && request.resource.data.nickname.size() >= 2
         && request.resource.data.nickname.size() <= 32
+        && (!('termsAcceptedVersion' in request.resource.data)
+          || request.resource.data.termsAcceptedVersion is string)
+        && (!('termsAcceptedAt' in request.resource.data)
+          || request.resource.data.termsAcceptedAt is string)
         && (!request.resource.data.diff(resource.data).affectedKeys()
           .hasAny(['username', 'usernameLower'])
           || (request.resource.data.username is string
@@ -151,115 +155,7 @@ service cloud.firestore {
               /databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)
             ).data.uid == uid))
         && (!('hideFromSearch' in request.resource.data)
-          || request.resource.data.hideFromSearch is bool)
-        && (!('nameStyle' in request.resource.data)
-          || request.resource.data.nameStyle in ['normal', 'bold', 'italic', 'bold-italic'])
-        && (!('nameSize' in request.resource.data)
-          || (request.resource.data.nameSize is int
-            && request.resource.data.nameSize >= 18
-            && request.resource.data.nameSize <= 40))
-        && (!('nameWeight' in request.resource.data)
-          || request.resource.data.nameWeight in [400, 500, 600, 700, 800, 900])
-        && (!('nameEffect' in request.resource.data)
-          || request.resource.data.nameEffect in ['none', 'gradient', 'glow'])
-        && (!('badgeStyle' in request.resource.data)
-          || request.resource.data.badgeStyle in ['subtle', 'solid', 'outline'])
-        && (!('statsStyle' in request.resource.data)
-          || request.resource.data.statsStyle in ['pills', 'cards', 'minimal'])
-        && (!('avatar' in request.resource.data)
-          || (request.resource.data.avatar is string
-            && request.resource.data.avatar.size() <= 500000))
-        && (!('status' in request.resource.data)
-          || (request.resource.data.status is string
-            && request.resource.data.status.size() <= 60))
-        && (!('accountLevel' in request.resource.data)
-          || (request.resource.data.accountLevel is int
-            && request.resource.data.accountLevel >= 1
-            && request.resource.data.accountLevel <= 100))
-        && (!('about' in request.resource.data)
-          || (request.resource.data.about is string
-            && request.resource.data.about.size() <= 190))
-        && (!('banner' in request.resource.data)
-          || (request.resource.data.banner is string
-            && request.resource.data.banner.size() <= 500000))
-        && (!('bannerColor' in request.resource.data)
-          || (request.resource.data.bannerColor is string
-            && request.resource.data.bannerColor.matches('^#[0-9A-Fa-f]{6}$')))
-        && (!('avatarOverlay' in request.resource.data)
-          || (request.resource.data.avatarOverlay is string
-            && request.resource.data.avatarOverlay.size() <= 100000))
-        && (!('avatarFrame' in request.resource.data)
-          || request.resource.data.avatarFrame in ['none', 'violet', 'gold'])
-        && (!('avatarEffect' in request.resource.data)
-          || request.resource.data.avatarEffect in ['none', 'glow', 'pulse', 'orbit'])
-        && (!('avatarScale' in request.resource.data)
-          || (request.resource.data.avatarScale is number
-            && request.resource.data.avatarScale >= 1
-            && request.resource.data.avatarScale <= 2.5))
-        && (!('avatarPositionX' in request.resource.data)
-          || (request.resource.data.avatarPositionX is number
-            && request.resource.data.avatarPositionX >= 0
-            && request.resource.data.avatarPositionX <= 100))
-        && (!('avatarPositionY' in request.resource.data)
-          || (request.resource.data.avatarPositionY is number
-            && request.resource.data.avatarPositionY >= 0
-            && request.resource.data.avatarPositionY <= 100))
-        && (!('bannerScale' in request.resource.data)
-          || (request.resource.data.bannerScale is number
-            && request.resource.data.bannerScale >= 1
-            && request.resource.data.bannerScale <= 2.5))
-        && (!('bannerPositionX' in request.resource.data)
-          || (request.resource.data.bannerPositionX is number
-            && request.resource.data.bannerPositionX >= 0
-            && request.resource.data.bannerPositionX <= 100))
-        && (!('bannerPositionY' in request.resource.data)
-          || (request.resource.data.bannerPositionY is number
-            && request.resource.data.bannerPositionY >= 0
-            && request.resource.data.bannerPositionY <= 100))
-        && (!('effectColor' in request.resource.data)
-          || (request.resource.data.effectColor is string
-            && request.resource.data.effectColor.matches('^#[0-9A-Fa-f]{6}$')))
-        && (!('nameColor' in request.resource.data)
-          || (request.resource.data.nameColor is string
-            && request.resource.data.nameColor.matches('^#[0-9A-Fa-f]{6}$')))
-        && (!('nameGradientEnd' in request.resource.data)
-          || (request.resource.data.nameGradientEnd is string
-            && request.resource.data.nameGradientEnd.matches('^#[0-9A-Fa-f]{6}$')))
-        && (!('themeColor' in request.resource.data)
-          || (request.resource.data.themeColor is string
-            && request.resource.data.themeColor.matches('^#[0-9A-Fa-f]{6}$')))
-        && (!('textColor' in request.resource.data)
-          || (request.resource.data.textColor is string
-            && request.resource.data.textColor.matches('^#[0-9A-Fa-f]{6}$')))
-        && (!('cardGradientStart' in request.resource.data)
-          || (request.resource.data.cardGradientStart is string
-            && request.resource.data.cardGradientStart.matches('^#[0-9A-Fa-f]{6}$')))
-        && (!('cardGradientEnd' in request.resource.data)
-          || (request.resource.data.cardGradientEnd is string
-            && request.resource.data.cardGradientEnd.matches('^#[0-9A-Fa-f]{6}$')))
-        && (!('cardBorderColor' in request.resource.data)
-          || (request.resource.data.cardBorderColor is string
-            && request.resource.data.cardBorderColor.matches('^#[0-9A-Fa-f]{6}$')))
-        && (!('cardBorderWidth' in request.resource.data)
-          || (request.resource.data.cardBorderWidth is int
-            && request.resource.data.cardBorderWidth >= 0
-            && request.resource.data.cardBorderWidth <= 3))
-        && (!('cardRadius' in request.resource.data)
-          || (request.resource.data.cardRadius is int
-            && request.resource.data.cardRadius >= 8
-            && request.resource.data.cardRadius <= 28))
-        && (!('cardOpacity' in request.resource.data)
-          || (request.resource.data.cardOpacity is int
-            && request.resource.data.cardOpacity >= 40
-            && request.resource.data.cardOpacity <= 100))
-        && (!('cardShadow' in request.resource.data)
-          || request.resource.data.cardShadow in ['none', 'soft', 'glow'])
-        && (!('gamingCardColor' in request.resource.data)
-          || (request.resource.data.gamingCardColor is string
-            && request.resource.data.gamingCardColor.matches('^#[0-9A-Fa-f]{6}$')))
-        && request.resource.data.get('avatar', '').size()
-          + request.resource.data.get('banner', '').size()
-          + request.resource.data.get('avatarOverlay', '').size() <= 850000;
+          || request.resource.data.hideFromSearch is bool);
       allow delete: if false;
 
       match /friends/{friendUid} {

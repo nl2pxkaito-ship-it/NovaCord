@@ -30,6 +30,32 @@ describe('shared community response validation', () => {
     expect(isCommunity(validCommunity)).toBe(true)
   })
 
+  it('stores an independent visual identity for each server', () => {
+    const first = { ...validCommunity, id: 'community-a', icon: 'data:image/png;base64,aW1hZ2UtYQ==' }
+    const second = { ...validCommunity, id: 'community-b', icon: 'data:image/png;base64,aW1hZ2UtYg==' }
+    expect(isCommunity(first)).toBe(true)
+    expect(isCommunity(second)).toBe(true)
+    expect(first.icon).not.toBe(second.icon)
+  })
+
+  it('accepts categories and rich channel settings', () => {
+    expect(isCommunity({
+      ...validCommunity,
+      categories: [{ id: 'staff', name: 'Équipe', position: 0, private: true }],
+      channels: [{
+        id: 'staff-voice',
+        name: 'Réunion staff',
+        type: 'private_voice',
+        categoryId: 'staff',
+        userLimit: 12,
+        bitrate: 128,
+        private: true,
+        syncPermissions: true,
+        overwrites: [{ id: 'everyone', type: 'role', allow: [], deny: ['view'] }],
+      }],
+    })).toBe(true)
+  })
+
   it('rejects unsafe sticker URLs and unknown soundboard entries', () => {
     expect(isCommunity({
       ...validCommunity,

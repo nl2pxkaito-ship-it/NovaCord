@@ -1,5 +1,26 @@
 export const COMMUNITY_BOOST_GOAL = 33
 
+export const COMMUNITY_BOOST_PERKS = [
+  {
+    id: 'server-tag',
+    title: 'Tag du serveur',
+    description: 'Laisse les membres représenter ton serveur partout sur Novacord.',
+    requiredBoosts: 3,
+  },
+  {
+    id: 'badge-pack',
+    title: 'Packs de badges de tag de serveur',
+    description: 'Démarque-toi avec des packs de badges spéciaux pour ton tag de serveur.',
+    requiredBoosts: 2,
+  },
+  {
+    id: 'role-styles',
+    title: 'Styles de rôles améliorés',
+    description: 'Donne à certains rôles la possibilité de se démarquer avec des degrés de couleur.',
+    requiredBoosts: 3,
+  },
+] as const
+
 export const COMMUNITY_BOOST_BASE_LIMITS = {
   emojiLimit: 50,
   stickerLimit: 30,
