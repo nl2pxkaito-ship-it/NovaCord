@@ -4424,7 +4424,6 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         {view === 'friends' ? (
           <FriendsView
             friends={visibleFriends}
-            officialContact={officialBotFriend}
             incomingRequests={friendRequests}
             totalFriends={displayFriends.length}
             filter={friendFilter}
@@ -5090,7 +5089,6 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
 function FriendsView({
   friends,
-  officialContact,
   friendProfiles,
   spotifyActivities,
   incomingRequests,
@@ -5106,7 +5104,6 @@ function FriendsView({
   onOpenStaff,
 }: {
   friends: Friend[]
-  officialContact: Friend | null
   friendProfiles: Record<string, FirebasePublicProfile>
   spotifyActivities: Record<string, ExternalProfileConnection['activity']>
   incomingRequests: FriendRequest[]
@@ -5121,14 +5118,17 @@ function FriendsView({
   showStaffButton: boolean
   onOpenStaff: () => void
 }) {
-  type FriendWidgetId = 'friends' | 'spotify' | 'official' | 'requests' | 'activity'
+  type FriendWidgetId = 'friends' | 'spotify' | 'requests' | 'activity'
   type FriendWidget = { id: FriendWidgetId; size: 'normal' | 'wide' }
   const [dashboardEditing, setDashboardEditing] = useState(false)
   const [widgetCatalogOpen, setWidgetCatalogOpen] = useState(false)
   const [dashboardWidgets, setDashboardWidgets] = useState<FriendWidget[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('novacord:friends-dashboard') ?? 'null') as FriendWidget[] | null
-      if (Array.isArray(saved) && saved.length) return saved
+      if (Array.isArray(saved) && saved.length) {
+        const remainingWidgets = saved.filter((widget) => (widget as unknown as { id: string }).id !== 'official')
+        if (remainingWidgets.length) return remainingWidgets
+      }
     } catch {}
     return [
       { id: 'friends', size: 'wide' },
@@ -5152,11 +5152,10 @@ function FriendsView({
   const widgetLabels: Record<FriendWidgetId, string> = {
     friends: 'Amis',
     spotify: 'Activité Spotify',
-    official: 'Messages officiels',
     requests: 'Demandes reçues',
     activity: 'Activité du cercle',
   }
-  const availableWidgetIds: FriendWidgetId[] = ['friends', 'spotify', 'official', 'requests', 'activity']
+  const availableWidgetIds: FriendWidgetId[] = ['friends', 'spotify', 'requests', 'activity']
   const listeningFriends = friends.filter((friend) => spotifyActivities[friend.id])
   const moveDashboardWidget = (sourceId: FriendWidgetId, targetId: FriendWidgetId) => {
     if (sourceId === targetId) return
@@ -5327,26 +5326,6 @@ function FriendsView({
                     </div>
                   </>
                 )}
-                {widget.id === 'official' && (
-                  <>
-                    <header className="friends-widget-official-heading">
-                      <h2><span className="friends-widget-official-heading-icon"><Inbox size={13} /></span>Messages officiels</h2>
-                      <span><BadgeCheck size={11} /> Vérifié</span>
-                    </header>
-                    <div className="friends-widget-body friends-widget-official-body">
-                      {officialContact ? (
-                        <button className="friends-widget-official" onClick={() => onMessage(officialContact)}>
-                          <span className="friends-widget-official-mark">NC</span>
-                          <div>
-                            <strong>NovaCord <BadgeCheck size={13} /></strong>
-                            <small>Alertes et informations officielles</small>
-                          </div>
-                          <span className="friends-widget-official-action"><MessageCircle size={14} /><ChevronRight size={13} /></span>
-                        </button>
-                      ) : <p>Aucun message officiel.</p>}
-                    </div>
-                  </>
-                )}
                 {widget.id === 'requests' && (
                   <>
                     <header><h2>Demandes reçues</h2><span>{incomingRequests.length}</span></header>
@@ -5408,22 +5387,6 @@ function FriendsView({
                   <button className="remove-friend-button" title="Refuser la demande" aria-label={`Refuser la demande de ${request.fromName}`} disabled={pendingActionId === request.id} onClick={() => onDecline(request)}><X size={15} /></button>
                 </article>
               ))}
-            </div>
-          </section>
-        )}
-        {officialContact && (
-          <section className="friends-list-card official-messages-card">
-            <header><h2>Messages officiels</h2><span>NovaCord</span></header>
-            <div className="friends-rows">
-              <article className="friend-card-row">
-                <div className="friend-card-banner" style={{ backgroundImage: 'linear-gradient(135deg,#806cff,#34314e 55%,#20212a)' }} />
-                <ProfileAvatar image="" overlay="" frame="none" effect="none" effectColor="#7967c8" fallback="NC" className="friend-card-avatar" backgroundColor="#7967c8" label="Compte officiel NovaCord" />
-                <div className="friend-card-identity">
-                  <strong>NovaCord <img className="dm-system-bot-badge" src="/badges/bot.png" alt="Bot" /></strong>
-                  <small>Alertes et informations officielles</small>
-                </div>
-                <button className="accept-friend-button" onClick={() => onMessage(officialContact)}><MessageCircle size={13} /> Messages</button>
-              </article>
             </div>
           </section>
         )}
