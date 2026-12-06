@@ -1521,6 +1521,19 @@ export async function downloadFirebaseMessageAttachment(id: string): Promise<Blo
   return response.blob()
 }
 
+export async function fetchFriendsDashboardPreferences(): Promise<Array<{ id: string; size: 'normal' | 'wide' }> | null> {
+  const result = await requestFirebaseBackend('/api/backend/friends-dashboard/get')
+  if (!isRecord(result)) throw new Error('La disposition des widgets est invalide.')
+  if (result.widgets === null) return null
+  if (!Array.isArray(result.widgets)) throw new Error('La disposition des widgets est invalide.')
+  return result.widgets as Array<{ id: string; size: 'normal' | 'wide' }>
+}
+
+export async function saveFriendsDashboardPreferences(widgets: Array<{ id: string; size: 'normal' | 'wide' }>): Promise<void> {
+  const result = await requestFirebaseBackend('/api/backend/friends-dashboard/save', { widgets })
+  if (!isRecord(result) || result.saved !== true) throw new Error('La disposition des widgets n’a pas été enregistrée.')
+}
+
 export async function fetchDirectCallVoiceCredentials(callId: string): Promise<LiveKitVoiceCredentials> {
   const result = await requestFirebaseBackend('/api/backend/direct-call-voice-token', { callId })
   if (!isRecord(result) || typeof result.serverUrl !== 'string' || typeof result.token !== 'string') {

@@ -88,6 +88,8 @@ import {
   fetchFirebaseInterfaceBackground,
   saveFirebaseInterfaceBackgroundPreferences,
   deleteFirebaseInterfaceBackground,
+  fetchFriendsDashboardPreferences,
+  saveFriendsDashboardPreferences,
   type FirebaseInterfaceBackground,
   type NativeBot,
   type NativeBotModule,
@@ -4440,6 +4442,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             pendingActionId={friendActionPendingId}
             showStaffButton={hasStaffAccess}
             onOpenStaff={() => setIsStaffPanelOpen(true)}
+            nitroPlan={nitroPlan}
+            nitroSubscriptionLoading={nitroSubscriptionLoading}
+            onOpenNitro={() => setView('settings')}
           />
         ) : view === 'dm' && activeDmFriend ? (
           <DirectMessageView
@@ -5122,6 +5127,9 @@ function FriendsView({
   pendingActionId,
   showStaffButton,
   onOpenStaff,
+  nitroPlan,
+  nitroSubscriptionLoading,
+  onOpenNitro,
 }: {
   friends: Friend[]
   ownActivity: ExternalProfileConnection['activity']
@@ -5140,15 +5148,20 @@ function FriendsView({
   pendingActionId: string
   showStaffButton: boolean
   onOpenStaff: () => void
+  nitroPlan: NitroPlan | null
+  nitroSubscriptionLoading: boolean
+  onOpenNitro: () => void
 }) {
   type FriendWidgetId = 'friends' | 'myActivity' | 'requests' | 'activity'
   type FriendWidget = { id: FriendWidgetId; size: 'normal' | 'wide' }
   const [dashboardEditing, setDashboardEditing] = useState(false)
   const [widgetCatalogOpen, setWidgetCatalogOpen] = useState(false)
+  const [widgetLockedNotice, setWidgetLockedNotice] = useState(false)
+  const canCustomizeWidgets = !nitroSubscriptionLoading && Boolean(nitroPlan)
   const [dashboardWidgets, setDashboardWidgets] = useState<FriendWidget[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('novacord:friends-dashboard') ?? 'null') as FriendWidget[] | null
-      if (Array.isArray(saved) && saved.length) {
+      if (canCustomizeWidgets && Array.isArray(saved) && saved.length) {
         const remainingWidgets = saved
           .filter((widget) => (widget as unknown as { id: string }).id !== 'official')
           .map((widget) => (widget as unknown as { id: string }).id === 'spotify'
@@ -5167,14 +5180,29 @@ function FriendsView({
   const dashboardRef = useRef<HTMLElement | null>(null)
 
   const toggleDashboardEditing = () => {
+    if (!canCustomizeWidgets) {
+      setWidgetLockedNotice(true)
+      setDashboardEditing(false)
+      setWidgetCatalogOpen(false)
+      requestAnimationFrame(() => dashboardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+      return
+    }
     setDashboardEditing((editing) => !editing)
     setWidgetCatalogOpen(false)
     requestAnimationFrame(() => dashboardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
   }
 
   const saveDashboardWidgets = (widgets: FriendWidget[]) => {
+    if (!canCustomizeWidgets) {
+      setWidgetLockedNotice(true)
+      return
+    }
     setDashboardWidgets(widgets)
     localStorage.setItem('novacord:friends-dashboard', JSON.stringify(widgets))
+    void saveFriendsDashboardPreferences(widgets).catch((error: unknown) => {
+      setWidgetLockedNotice(true)
+      console.error('Impossible d’enregistrer la disposition Nitro des widgets.', error)
+    })
   }
   const widgetLabels: Record<FriendWidgetId, string> = {
     friends: 'Amis',
@@ -5184,6 +5212,19 @@ function FriendsView({
   }
   const availableWidgetIds: FriendWidgetId[] = ['friends', 'myActivity', 'requests', 'activity']
   const listeningFriends = friends.filter((friend) => spotifyActivities[friend.id])
+  useEffect(() => {
+    if (!canCustomizeWidgets) return
+    let active = true
+    void fetchFriendsDashboardPreferences()
+      .then((widgets) => {
+        if (!active || !widgets) return
+        setDashboardWidgets(widgets as FriendWidget[])
+      })
+      .catch((error: unknown) => {
+        console.error('Impossible de charger la disposition des widgets.', error)
+      })
+    return () => { active = false }
+  }, [canCustomizeWidgets])
   const moveDashboardWidget = (sourceId: FriendWidgetId, targetId: FriendWidgetId) => {
     if (sourceId === targetId) return
     const next = [...dashboardWidgets]
@@ -5203,6 +5244,7 @@ function FriendsView({
           <button className={dashboardEditing ? 'friends-dashboard-edit active' : 'friends-topbar-customize'} onClick={toggleDashboardEditing}>
             {dashboardEditing ? <Check size={15} /> : <SlidersHorizontal size={15} />}
             {dashboardEditing ? 'Terminer' : 'Personnaliser'}
+            {!canCustomizeWidgets && !nitroSubscriptionLoading && <span className="friends-nitro-lock">NITRO</span>}
           </button>
           <button className="friends-add-button" onClick={onAdd}><Plus size={15} /> Ajouter un ami</button>
         </div>
@@ -5217,11 +5259,20 @@ function FriendsView({
             >
               {dashboardEditing ? <Check size={15} /> : <SlidersHorizontal size={15} />}
               {dashboardEditing ? 'Terminer' : 'Personnaliser'}
+              {!canCustomizeWidgets && !nitroSubscriptionLoading && <span className="friends-nitro-lock">NITRO</span>}
             </button>
             <label className="friends-search"><Search size={15} /><input value={filter} onChange={(event) => onFilterChange(event.target.value)} placeholder="Rechercher un ami" />{filter && <button aria-label="Effacer la recherche" onClick={() => onFilterChange('')}><X size={13} /></button>}</label>
           </div>
         </div>
         <section ref={dashboardRef} className={`friends-dashboard ${dashboardEditing ? 'is-editing' : ''}`}>
+          {widgetLockedNotice && (
+            <div className="friends-widget-nitro-lock" role="alert">
+              <span><Zap size={17} /></span>
+              <div><strong>Personnalisation réservée à NovaCord Nitro</strong><small>Ajoute, déplace ou redimensionne tes widgets avec n’importe quelle formule Nitro active.</small></div>
+              <button type="button" onClick={onOpenNitro}>Voir Nitro</button>
+              <button type="button" aria-label="Fermer" onClick={() => setWidgetLockedNotice(false)}><X size={14} /></button>
+            </div>
+          )}
           <header className="friends-dashboard-toolbar">
             <div><LayoutDashboard size={15} /><strong>Mon tableau</strong></div>
             <div>

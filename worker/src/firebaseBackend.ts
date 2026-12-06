@@ -3111,6 +3111,50 @@ async function handleProfileBannerBackend(request: Request, env: Env): Promise<R
   return response({ url: publicUrl })
 }
 
+async function handleFriendsDashboardBackend(request: Request, env: Env): Promise<Response> {
+  const user = await authenticate(request, env)
+  if (!await getUserNitroPlan(env, user)) {
+    throw new HttpError(403, 'NovaCord Nitro est nécessaire pour personnaliser les widgets.')
+  }
+  const pathname = new URL(request.url).pathname
+  if (pathname === '/api/backend/friends-dashboard/get') {
+    const row = await env.DB.prepare(
+      'SELECT layout_json FROM user_friends_dashboard_preferences WHERE firebase_uid = ?',
+    ).bind(user.uid).first<{ layout_json: string }>()
+    let widgets: unknown[] | null = null
+    if (row?.layout_json) {
+      try {
+        const parsed = JSON.parse(row.layout_json)
+        if (Array.isArray(parsed)) widgets = parsed
+      } catch {}
+    }
+    return response({ widgets })
+  }
+  const data = await readJson(request)
+  if (!Array.isArray(data.widgets) || data.widgets.length > 10) {
+    throw new HttpError(400, 'La disposition des widgets est invalide.')
+  }
+  const allowedIds = new Set(['friends', 'myActivity', 'requests', 'activity'])
+  const ids = new Set<string>()
+  for (const widget of data.widgets) {
+    if (!widget || typeof widget !== 'object'
+      || typeof (widget as Record<string, unknown>).id !== 'string'
+      || !allowedIds.has((widget as Record<string, unknown>).id as string)
+      || !['normal', 'wide'].includes(String((widget as Record<string, unknown>).size))) {
+      throw new HttpError(400, 'Un widget ou sa taille est invalide.')
+    }
+    const id = (widget as Record<string, unknown>).id as string
+    if (ids.has(id)) throw new HttpError(400, 'Un widget est dupliqué.')
+    ids.add(id)
+  }
+  await env.DB.prepare(
+    `INSERT INTO user_friends_dashboard_preferences (firebase_uid, layout_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(firebase_uid) DO UPDATE SET layout_json = excluded.layout_json, updated_at = excluded.updated_at`,
+  ).bind(user.uid, JSON.stringify(data.widgets), new Date().toISOString()).run()
+  return response({ saved: true })
+}
+
 async function handleInterfaceBackgroundBackend(request: Request, env: Env): Promise<Response> {
   const user = await authenticate(request, env)
   const pathname = new URL(request.url).pathname
@@ -6768,6 +6812,12 @@ export async function handleFirebaseBackend(
   const pathname = new URL(request.url).pathname
   if (/^\/api\/oauth\/(spotify|github|youtube|twitch)\/callback$/.test(pathname)) {
     return handleExternalOAuthCallback(request, env)
+  }
+  if (
+    pathname === '/api/backend/friends-dashboard/get'
+    || pathname === '/api/backend/friends-dashboard/save'
+  ) {
+    return handleFriendsDashboardBackend(request, env)
   }
   if (
     pathname === '/api/backend/interface-background/upload'

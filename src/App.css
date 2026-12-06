@@ -1503,6 +1503,14 @@ button { border: 0; color: inherit; background: none; }
 .friends-search > button { display:grid;place-items:center;color:#969baa; }
 .friends-dashboard { position:relative;margin-bottom:14px; }
 .friends-topbar-customize { height:34px;padding:0 10px;border:1px solid rgba(128,108,255,.38);border-radius:7px;background:rgba(128,108,255,.13);color:#c6bcff;display:flex;align-items:center;gap:6px;font-size:9px;font-weight:800 }
+.friends-nitro-lock { height:18px;padding:0 5px;border:1px solid rgba(255,214,143,.28);border-radius:5px;background:linear-gradient(135deg,rgba(255,199,95,.20),rgba(145,111,255,.18));color:#f1cf91;font-size:6.5px;font-weight:950;letter-spacing:.08em }
+.friends-widget-nitro-lock { min-height:58px;margin-bottom:10px;padding:8px 9px;border:1px solid rgba(255,202,118,.18);border-radius:10px;background:linear-gradient(135deg,rgba(255,194,92,.07),rgba(128,108,255,.10));display:flex;align-items:center;gap:9px }
+.friends-widget-nitro-lock > span { width:36px;height:36px;flex:0 0 36px;border-radius:9px;background:rgba(255,198,102,.10);color:#f1c878;display:grid;place-items:center }
+.friends-widget-nitro-lock > div { min-width:0;flex:1;display:grid;gap:3px }
+.friends-widget-nitro-lock strong { font-size:9.5px }
+.friends-widget-nitro-lock small { color:#b5b1c1;font-size:8px;line-height:1.35 }
+.friends-widget-nitro-lock > button { height:30px;padding:0 8px;border:1px solid rgba(255,214,143,.16);border-radius:7px;background:rgba(255,201,108,.10);color:#f0cf92;font-size:8.5px;font-weight:800 }
+.friends-widget-nitro-lock > button:last-child { width:30px;padding:0;color:#aaaebe;background:transparent;border:0;display:grid;place-items:center }
 .friends-topbar-customize:hover,.friends-dashboard-edit.active { border-color:rgba(128,108,255,.62);background:rgba(128,108,255,.22);color:white }
 .friends-dashboard-toolbar { min-height:44px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative }
 .friends-dashboard-toolbar > div:first-child { display:flex;align-items:center;gap:7px;color:#b9b3d8;font-size:10px }
