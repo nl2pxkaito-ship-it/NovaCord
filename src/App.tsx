@@ -134,6 +134,8 @@ import {
   sendFirebaseDirectMessage,
   sendFirebaseFriendRequest,
   subscribeFirebaseDirectMessages,
+  editFirebaseDirectMessage,
+  deleteFirebaseDirectMessage,
   createFirebaseDirectCall,
   subscribeFirebaseDirectCall,
   subscribeFirebaseIncomingCalls,
@@ -497,6 +499,30 @@ function playDmNotificationChime() {
     window.setTimeout(() => void context.close(), 700)
   } catch {
     // Les sons restent facultatifs lorsque le navigateur bloque l'audio.
+  }
+}
+
+function playIncomingCallChime() {
+  try {
+    const AudioContextClass = window.AudioContext
+    if (!AudioContextClass) return
+    const context = new AudioContextClass()
+    const gain = context.createGain()
+    gain.gain.setValueAtTime(0.0001, context.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.11, context.currentTime + 0.02)
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 1)
+    gain.connect(context.destination)
+    ;[440, 554.37, 659.25].forEach((frequency, index) => {
+      const oscillator = context.createOscillator()
+      oscillator.type = 'triangle'
+      oscillator.frequency.setValueAtTime(frequency, context.currentTime + index * 0.16)
+      oscillator.connect(gain)
+      oscillator.start(context.currentTime + index * 0.16)
+      oscillator.stop(context.currentTime + index * 0.16 + 0.28)
+    })
+    window.setTimeout(() => void context.close(), 1100)
+  } catch {
+    // The browser may block audio until the user interacts with the page.
   }
 }
 
@@ -2591,7 +2617,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   useEffect(() => {
     if (!directCall || directCall.status !== 'ringing') return
-    const expiresIn = Math.max(0, directCall.createdAtMillis + 3 * 60 * 1000 + 1000 - Date.now())
+    const expiresIn = Math.max(0, directCall.createdAtMillis + 60_000 - Date.now())
     const timer = window.setTimeout(() => {
       setDirectCall((current) => current?.id === directCall.id && current.status === 'ringing'
         ? { ...current, status: 'cancelled' }
@@ -2603,9 +2629,22 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   useEffect(() => {
     const timers = incomingCalls.map((call) => window.setTimeout(() => {
       setIncomingCalls((current) => current.filter((candidate) => candidate.id !== call.id))
-    }, Math.max(0, call.createdAtMillis + 3 * 60 * 1000 + 1000 - Date.now())))
+    }, Math.max(0, call.createdAtMillis + 60_000 - Date.now())))
     return () => timers.forEach((timer) => window.clearTimeout(timer))
   }, [incomingCalls])
+
+  useEffect(() => {
+    if (!incomingCall) return
+    const preferences = readDmNotificationPreferences(firebaseUid)
+    if (!preferences.soundNotifications) return
+    playIncomingCallChime()
+    const interval = window.setInterval(playIncomingCallChime, 4000)
+    const stopTimer = window.setTimeout(() => window.clearInterval(interval), 60_000)
+    return () => {
+      window.clearInterval(interval)
+      window.clearTimeout(stopTimer)
+    }
+  }, [firebaseUid, incomingCall?.id])
 
   useEffect(() => {
     if (!showCommunityMenu) return
@@ -4277,12 +4316,22 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       <section className="workspace">
         {socialError && <p className="social-error" role="alert">{socialError}</p>}
         {incomingCall && (
-          <div className="direct-call-toast" role="status">
-            <span>Appel entrant de {incomingCall.callerName}.</span>
-            <button type="button" onClick={() => {
-              const caller = friends.find((friend) => friend.id === incomingCall.callerUid)
-              if (caller) openDirectMessage(caller)
-            }}>Ouvrir le DM</button>
+          <div className="direct-call-toast direct-call-ringing" role="alert" aria-live="assertive">
+            <div className="direct-call-ringing-icon"><PhoneCall size={18} /></div>
+            <div>
+              <strong>Appel entrant</strong>
+              <span>{incomingCall.callerName} vous appelle…</span>
+              <small>L’appel sonnera pendant 60 secondes.</small>
+            </div>
+            <div className="direct-call-ringing-actions">
+              <button type="button" onClick={() => {
+                const caller = friends.find((friend) => friend.id === incomingCall.callerUid)
+                if (caller) openDirectMessage(caller)
+              }}>Voir</button>
+              <button type="button" className="direct-call-end" onClick={() => {
+                void updateDirectCall(incomingCall, 'declined')
+              }}>Refuser</button>
+            </div>
           </div>
         )}
         {view === 'friends' ? (
@@ -5150,6 +5199,8 @@ function DirectMessageView({
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState('')
   const [composerError, setComposerError] = useState('')
+  const [editingMessageId, setEditingMessageId] = useState('')
+  const [editingMessageText, setEditingMessageText] = useState('')
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
   const [showGifPicker, setShowGifPicker] = useState(false)
   const [showReportForm, setShowReportForm] = useState(false)
@@ -5443,12 +5494,45 @@ function DirectMessageView({
                       </div>
                       <footer><span>NOVA</span><b>NovaCord Service Support</b></footer>
                     </article>
+                  ) : editingMessageId === message.id ? (
+                    <form className="dm-message-edit" onSubmit={async (event) => {
+                      event.preventDefault()
+                      if (!editingMessageText.trim()) return
+                      try {
+                        await editFirebaseDirectMessage(currentUserId, friend.id, message.id, editingMessageText)
+                        setEditingMessageId('')
+                        setEditingMessageText('')
+                      } catch (editError) {
+                        setComposerError(editError instanceof Error ? editError.message : 'Impossible de modifier ce message.')
+                      }
+                    }}>
+                      <textarea value={editingMessageText} maxLength={2000} rows={2} onChange={(event) => setEditingMessageText(event.target.value)} autoFocus />
+                      <div>
+                        <button type="button" onClick={() => { setEditingMessageId(''); setEditingMessageText('') }}>Annuler</button>
+                        <button type="submit">Enregistrer</button>
+                      </div>
+                    </form>
                   ) : (
-                    <p className="dm-message-content">
-                      {parseDirectMessageContent(message.text).map((part, index) => part.type === 'gif'
-                        ? <img key={`gif-${index}`} className="dm-server-gif" src={part.url} alt="GIF de serveur" loading="lazy" referrerPolicy="no-referrer" />
-                        : <span key={`text-${index}`}>{renderCommunityInviteText(part.value)}</span>)}
-                    </p>
+                    <div className="dm-message-text-wrap">
+                      <p className="dm-message-content">
+                        {parseDirectMessageContent(message.text).map((part, index) => part.type === 'gif'
+                          ? <img key={`gif-${index}`} className="dm-server-gif" src={part.url} alt="GIF de serveur" loading="lazy" referrerPolicy="no-referrer" />
+                          : <span key={`text-${index}`}>{renderCommunityInviteText(part.value)}</span>)}
+                      </p>
+                      {isOwnMessage && !isSystemMessage && (
+                        <div className="dm-message-actions">
+                          <button type="button" onClick={() => { setEditingMessageId(message.id); setEditingMessageText(message.text) }}>Modifier</button>
+                          <button type="button" onClick={async () => {
+                            if (!window.confirm('Supprimer définitivement ce message ?')) return
+                            try {
+                              await deleteFirebaseDirectMessage(currentUserId, friend.id, message.id)
+                            } catch (deleteError) {
+                              setComposerError(deleteError instanceof Error ? deleteError.message : 'Impossible de supprimer ce message.')
+                            }
+                          }}>Supprimer</button>
+                        </div>
+                      )}
+                    </div>
                   )
                 )}
                 {inviteLink && (

@@ -1489,6 +1489,16 @@ button { border: 0; color: inherit; background: none; }
 .dm-call-button { color:#a99cff!important; }
 .dm-call-button:disabled { opacity:.4;cursor:not-allowed; }
 .direct-call-toast { position:fixed;z-index:25;right:18px;bottom:18px;max-width:min(420px,calc(100vw - 36px));padding:12px 14px;border:1px solid rgba(128,108,255,.3);border-radius:10px;background:#24232f;color:#f0efff;display:flex;align-items:center;gap:14px;box-shadow:0 12px 34px rgba(0,0,0,.35);font-size:11px; }
+.direct-call-ringing { min-width:min(430px,calc(100vw - 36px));border-color:rgba(128,108,255,.48);background:linear-gradient(145deg,#28243a,#20212a);animation:incoming-call-pulse 1.2s ease-in-out infinite }
+.direct-call-ringing-icon { width:42px;height:42px;flex:0 0 42px;border-radius:50%;background:rgba(128,108,255,.18);color:#bfb4ff;display:grid;place-items:center }
+.direct-call-ringing > div:nth-child(2) { min-width:0;flex:1;display:grid;gap:3px }
+.direct-call-ringing strong { font-size:12px }
+.direct-call-ringing span { color:#f0efff;font-size:10px }
+.direct-call-ringing small { color:#9da1af;font-size:8px }
+.direct-call-ringing-actions { display:flex;gap:6px }
+.direct-call-ringing-actions button { min-height:32px;padding:0 9px;border:1px solid rgba(255,255,255,.08);border-radius:7px;background:#6658ce;color:white;font-size:9px }
+.direct-call-ringing-actions .direct-call-end { background:#a63d48 }
+@keyframes incoming-call-pulse { 50% { box-shadow:0 12px 40px rgba(128,108,255,.28);border-color:rgba(184,170,255,.7) } }
 .direct-call-toast button,.direct-call-prompt button,.direct-call > button { min-height:32px;padding:0 10px;border-radius:7px;background:#6658ce;color:#fff;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-size:10px;font-weight:700;white-space:nowrap; }
 .direct-call-prompt { min-height:54px;margin:12px 4px 0;padding:9px 12px;border:1px solid rgba(128,108,255,.24);border-radius:9px;background:rgba(95,79,190,.08);color:#e5e1ff;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11px; }
 .direct-call-prompt > div { display:flex;gap:7px; }
@@ -1511,6 +1521,17 @@ button { border: 0; color: inherit; background: none; }
 .dm-messages .message-sent .message-meta { width:100%;justify-content:flex-end }
 .dm-messages .message-sent .dm-message-content { width:max-content;max-width:100%;margin:2px 0 0;padding:9px 12px;border:1px solid rgba(170,157,255,.18);border-radius:14px 4px 14px 14px;background:linear-gradient(135deg,#7767d7,#6251b8);color:#fff;box-shadow:0 8px 20px rgba(74,57,150,.16);line-height:1.45 }
 .dm-messages .message:not(.message-sent):not(.message-system) .dm-message-content { width:max-content;max-width:min(72%,620px);margin:2px 0 0;padding:9px 12px;border:1px solid rgba(255,255,255,.055);border-radius:4px 14px 14px 14px;background:#292a34;color:#e7e8ef;line-height:1.45 }
+.dm-message-text-wrap { max-width:min(72%,620px);display:grid;gap:5px }
+.dm-messages .message-sent .dm-message-text-wrap { justify-items:end }
+.dm-message-actions { display:flex;align-items:center;gap:4px;opacity:0;transition:opacity .15s ease }
+.dm-messages .message:hover .dm-message-actions,.dm-messages .message:focus-within .dm-message-actions { opacity:1 }
+.dm-message-actions button { min-height:24px;padding:0 7px;border:1px solid rgba(255,255,255,.07);border-radius:6px;background:#202129;color:#aeb1bd;font-size:8px }
+.dm-message-actions button:last-child { color:#ff9da4 }
+.dm-message-edit { width:min(620px,100%);display:grid;gap:6px }
+.dm-message-edit textarea { width:100%;min-height:58px;max-height:140px;padding:9px;border:1px solid rgba(170,157,255,.22);border-radius:9px;resize:vertical;background:#202129;color:#f0f1f6;font-size:11px;line-height:1.5 }
+.dm-message-edit > div { display:flex;justify-content:flex-end;gap:6px }
+.dm-message-edit button { min-height:28px;padding:0 8px;border:1px solid rgba(255,255,255,.07);border-radius:6px;background:#292a34;color:#dfe0e7;font-size:8px }
+.dm-message-edit button[type="submit"] { border-color:rgba(128,108,255,.28);background:#6658ce;color:white }
 .dm-official-message-card { width:min(640px,100%);margin-top:7px;border:1px solid rgba(157,137,255,.24);border-radius:12px;background:linear-gradient(145deg,rgba(128,108,255,.12),rgba(25,26,35,.96) 55%,rgba(173,94,184,.06));box-shadow:0 12px 28px rgba(5,5,12,.18);overflow:hidden }
 .dm-official-message-card header { min-height:42px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.07);display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(255,255,255,.025) }
 .dm-official-message-card header span { color:#aa9fff;font-size:8px;font-weight:900;letter-spacing:.12em }

@@ -406,6 +406,56 @@ export async function ensureFirebasePublicProfile(uid: string, account: LocalAcc
   })
 }
 
+export async function editFirebaseDirectMessage(
+  uid: string,
+  friendUid: string,
+  messageId: string,
+  newText: string,
+): Promise<void> {
+  const text = newText.trim()
+  if (!text || text.length > 2000) {
+  throw new Error('Le message ne peut pas être vide et doit contenir au maximum 2 000 caractères.')
+  }
+  const db = getFirebaseFirestore()
+  const conversationRef = doc(db, 'conversations', directConversationId(uid, friendUid))
+  const messageRef = doc(conversationRef, 'messages', messageId)
+  await runTransaction(db, async (transaction) => {
+  const conversation = await transaction.get(conversationRef)
+  const message = await transaction.get(messageRef)
+  if (!conversation.exists() || !conversation.data().members?.includes(uid)) {
+    throw new Error('Cette conversation n’est pas disponible.')
+  }
+  if (!message.exists() || message.data().senderUid !== uid) {
+    throw new Error('Tu ne peux modifier que tes propres messages.')
+  }
+  transaction.update(messageRef, {
+    text,
+    editedAt: serverTimestamp(),
+  })
+  })
+}
+
+export async function deleteFirebaseDirectMessage(
+  uid: string,
+  friendUid: string,
+  messageId: string,
+): Promise<void> {
+  const db = getFirebaseFirestore()
+  const conversationRef = doc(db, 'conversations', directConversationId(uid, friendUid))
+  const messageRef = doc(conversationRef, 'messages', messageId)
+  await runTransaction(db, async (transaction) => {
+  const conversation = await transaction.get(conversationRef)
+  const message = await transaction.get(messageRef)
+  if (!conversation.exists() || !conversation.data().members?.includes(uid)) {
+    throw new Error('Cette conversation n’est pas disponible.')
+  }
+  if (!message.exists() || message.data().senderUid !== uid) {
+    throw new Error('Tu ne peux supprimer que tes propres messages.')
+  }
+  transaction.delete(messageRef)
+  })
+}
+
 export async function updateFirebaseUsername(uid: string, input: string): Promise<string> {
   const { username, usernameLower } = normalizeFirebaseUsername(input)
   const db = getFirebaseFirestore()
