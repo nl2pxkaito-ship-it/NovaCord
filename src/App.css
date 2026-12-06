@@ -1557,6 +1557,21 @@ button { border: 0; color: inherit; background: none; }
 .friends-widget-spotify-row strong,.friends-widget-spotify-row b { overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
 .friends-widget-spotify-row strong { font-size:9px }
 .friends-widget-spotify-row b { color:var(--muted);font-size:8px }
+.friends-widget-my-activity { display:flex;align-items:center }
+.friends-widget-my-activity-card { position:relative;width:100%;min-height:72px;padding:9px;border:1px solid rgba(128,108,255,.16);border-radius:10px;background:linear-gradient(135deg,rgba(128,108,255,.12),rgba(36,38,49,.82));display:flex;align-items:center;gap:9px;text-align:left;overflow:hidden;transition:.2s ease }
+.friends-widget-my-activity-card:hover { border-color:rgba(170,158,255,.38);transform:translateY(-1px);box-shadow:0 10px 22px rgba(48,39,112,.14) }
+.friends-widget-my-activity-card img,.friends-widget-my-activity-card .friends-widget-music-icon { width:54px;height:54px;flex:0 0 54px;border-radius:9px;object-fit:cover }
+.friends-widget-my-activity-card > span:nth-child(2) { min-width:0;flex:1;display:grid;gap:3px }
+.friends-widget-my-activity-card small { color:#83dba7;font-size:8px;font-weight:800;text-transform:uppercase;letter-spacing:.04em }
+.friends-widget-my-activity-card strong,.friends-widget-my-activity-card b { overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
+.friends-widget-my-activity-card strong { font-size:10.5px }
+.friends-widget-my-activity-card b { color:var(--muted);font-size:8.5px }
+.friends-widget-activity-live { width:6px;height:6px;margin-right:4px;border-radius:50%;background:#51d68a;box-shadow:0 0 9px rgba(81,214,138,.7);display:inline-block }
+.friends-widget-my-activity-card.is-status { background:linear-gradient(135deg,rgba(128,108,255,.14),rgba(31,33,43,.82)) }
+.friends-widget-my-activity-card.is-status small { color:#b6afff }
+.friends-widget-presence { width:46px;height:46px;flex:0 0 46px;border:3px solid rgba(255,255,255,.08);border-radius:50%;background:#54b889;box-shadow:0 8px 18px rgba(84,184,137,.16) }
+.friends-widget-presence.idle { background:#d8a85e }
+.friends-widget-presence.dnd { background:#df6572 }
 .friends-widget-empty { min-height:105px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#777c8a;text-align:center }
 .friends-widget-empty p { margin:7px 0 0;font-size:9px }
 .friends-widget-official-heading h2 { display:flex;align-items:center;gap:8px }

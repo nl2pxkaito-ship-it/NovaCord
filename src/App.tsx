@@ -4424,6 +4424,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         {view === 'friends' ? (
           <FriendsView
             friends={visibleFriends}
+            ownActivity={ownSpotifyActivity}
+            ownStatus={presenceDescription}
+            ownPresence={presenceStatus}
             incomingRequests={friendRequests}
             totalFriends={displayFriends.length}
             filter={friendFilter}
@@ -5089,6 +5092,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
 function FriendsView({
   friends,
+  ownActivity,
+  ownStatus,
+  ownPresence,
   friendProfiles,
   spotifyActivities,
   incomingRequests,
@@ -5104,6 +5110,9 @@ function FriendsView({
   onOpenStaff,
 }: {
   friends: Friend[]
+  ownActivity: ExternalProfileConnection['activity']
+  ownStatus: string
+  ownPresence: PresenceStatus
   friendProfiles: Record<string, FirebasePublicProfile>
   spotifyActivities: Record<string, ExternalProfileConnection['activity']>
   incomingRequests: FriendRequest[]
@@ -5118,7 +5127,7 @@ function FriendsView({
   showStaffButton: boolean
   onOpenStaff: () => void
 }) {
-  type FriendWidgetId = 'friends' | 'spotify' | 'requests' | 'activity'
+  type FriendWidgetId = 'friends' | 'myActivity' | 'requests' | 'activity'
   type FriendWidget = { id: FriendWidgetId; size: 'normal' | 'wide' }
   const [dashboardEditing, setDashboardEditing] = useState(false)
   const [widgetCatalogOpen, setWidgetCatalogOpen] = useState(false)
@@ -5126,13 +5135,17 @@ function FriendsView({
     try {
       const saved = JSON.parse(localStorage.getItem('novacord:friends-dashboard') ?? 'null') as FriendWidget[] | null
       if (Array.isArray(saved) && saved.length) {
-        const remainingWidgets = saved.filter((widget) => (widget as unknown as { id: string }).id !== 'official')
+        const remainingWidgets = saved
+          .filter((widget) => (widget as unknown as { id: string }).id !== 'official')
+          .map((widget) => (widget as unknown as { id: string }).id === 'spotify'
+            ? { ...widget, id: 'myActivity' as FriendWidgetId }
+            : widget)
         if (remainingWidgets.length) return remainingWidgets
       }
     } catch {}
     return [
       { id: 'friends', size: 'wide' },
-      { id: 'spotify', size: 'normal' },
+      { id: 'myActivity', size: 'normal' },
       { id: 'activity', size: 'normal' },
     ]
   })
@@ -5151,11 +5164,11 @@ function FriendsView({
   }
   const widgetLabels: Record<FriendWidgetId, string> = {
     friends: 'Amis',
-    spotify: 'Activité Spotify',
+    myActivity: 'My activity',
     requests: 'Demandes reçues',
     activity: 'Activité du cercle',
   }
-  const availableWidgetIds: FriendWidgetId[] = ['friends', 'spotify', 'requests', 'activity']
+  const availableWidgetIds: FriendWidgetId[] = ['friends', 'myActivity', 'requests', 'activity']
   const listeningFriends = friends.filter((friend) => spotifyActivities[friend.id])
   const moveDashboardWidget = (sourceId: FriendWidgetId, targetId: FriendWidgetId) => {
     if (sourceId === targetId) return
@@ -5321,19 +5334,36 @@ function FriendsView({
                     </div>
                   </>
                 )}
-                {widget.id === 'spotify' && (
+                {widget.id === 'myActivity' && (
                   <>
-                    <header><h2>Spotify</h2><Music size={14} /></header>
-                    <div className="friends-widget-body">
-                      {listeningFriends.length ? listeningFriends.slice(0, 4).map((friend) => (
-                        <button className="friends-widget-spotify-row" key={friend.id} onClick={() => onMessage(friend)}>
-                          {spotifyActivities[friend.id]?.coverUrl
-                            ? <img src={spotifyActivities[friend.id]?.coverUrl ?? ''} alt="" />
-                            : <span className="friends-widget-music-icon"><Music size={13} /></span>}
-                          <span><small>Écoute sur Spotify</small><strong>{spotifyActivities[friend.id]?.title ?? ''}</strong><b>{friend.name} · {spotifyActivities[friend.id]?.artist ?? ''}</b></span>
-                        </button>
-                      )) : (
-                        <div className="friends-widget-empty"><Music size={21} /><p>Aucune activité Spotify pour le moment.</p></div>
+                    <header><h2>My activity</h2><Activity size={14} /></header>
+                    <div className="friends-widget-body friends-widget-my-activity">
+                      {ownActivity ? (
+                        <a
+                          className="friends-widget-my-activity-card"
+                          href={ownActivity.url ?? undefined}
+                          target={ownActivity.url ? '_blank' : undefined}
+                          rel="noopener noreferrer"
+                        >
+                          {ownActivity.coverUrl
+                            ? <img src={ownActivity.coverUrl} alt="" />
+                            : <span className="friends-widget-music-icon"><Music size={16} /></span>}
+                          <span>
+                            <small><span className="friends-widget-activity-live" /> Écoute sur Spotify</small>
+                            <strong>{ownActivity.title}</strong>
+                            <b>{ownActivity.artist}</b>
+                          </span>
+                          <ChevronRight size={14} />
+                        </a>
+                      ) : (
+                        <div className="friends-widget-my-activity-card is-status">
+                          <span className={`friends-widget-presence ${ownPresence}`} />
+                          <span>
+                            <small>Mon activité</small>
+                            <strong>{ownStatus}</strong>
+                            <b>Statut actuel</b>
+                          </span>
+                        </div>
                       )}
                     </div>
                   </>
