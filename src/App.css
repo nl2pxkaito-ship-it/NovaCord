@@ -625,6 +625,12 @@ button { border: 0; color: inherit; background: none; }
 .dialog-submit { width:100%;height:39px;margin-top:18px;border-radius:7px;background:#7967df;color:white;display:flex;align-items:center;justify-content:center;gap:7px;font-size:11px;font-weight:700; }
 .storage-warning { position:fixed;right:15px;bottom:15px;z-index:11;padding:11px 14px;border:1px solid rgba(255,110,120,.35);border-radius:8px;background:#42252b;color:#ffdce0;font-size:11px;box-shadow:0 8px 25px rgba(0,0,0,.25); }
 .create-server-dialog { padding:27px 19px 18px; }
+.create-server-dialog { width:min(390px,100%);border:1px solid rgba(128,108,255,.20);border-radius:16px;background:linear-gradient(145deg,#24252f,#1b1c25);box-shadow:0 24px 80px rgba(0,0,0,.48) }
+.create-server-dialog .create-mine-option { min-height:76px;margin-top:16px;padding:10px 12px;border:1px solid rgba(128,108,255,.32);border-radius:12px;background:linear-gradient(135deg,rgba(128,108,255,.18),rgba(128,108,255,.08)); }
+.create-server-dialog .create-mine-option .template-emoji { width:44px;height:44px;border-radius:12px;background:#806cff;color:white;font-size:20px }
+.create-server-dialog .create-mine-option span:nth-child(2) { display:grid;gap:4px }
+.create-server-dialog .create-mine-option small { color:#aaaebe;font-size:9px }
+.create-server-dialog form { margin-top:4px }
 .create-server-dialog > small,.create-server-dialog form > small { display:block;margin:4px 5px 0;color:#aeb2bc; }
 .create-server-dialog h2 { margin:8px 5px 5px;font-size:21px; }
 .create-server-dialog > p,.create-server-dialog form > p { margin:0 5px 17px;color:#d0d2d7;font-size:11px;line-height:1.5; }
@@ -635,13 +641,6 @@ button { border: 0; color: inherit; background: none; }
 .create-mine-option small { color:#aeb2bc;font-size:9px; }
 .create-mine-option > svg,.template-option > svg { margin-left:auto;transform:rotate(-90deg);color:#727987; }
 .template-emoji { width:27px;height:27px;display:grid;place-items:center;font-size:17px; }
-.template-heading { margin:18px 0 8px 1px;color:#c0c3ca;font-size:9px;font-weight:800; }
-.template-option { height:47px;margin:5px 0; }
-.template-option b { flex:1; }
-.join-server-block { margin:17px -19px -18px;padding:14px 19px 17px;border-top:1px solid rgba(255,255,255,.06);text-align:center; }
-.join-server-block strong { display:block;margin:0 0 11px;color:#f0f1f3;font-size:14px; }
-.join-server-block button { width:100%;height:37px;border-radius:7px;background:#45474f;color:#f0f1f3;font-size:11px;font-weight:700; }
-.join-server-block button:hover { background:#50525a; }
 .dialog-back { margin:0 0 13px 3px;color:#c2c5ce;font-size:10px; }
 .dialog-back:hover { color:white; }
 .create-server-dialog form > label { margin:15px 5px 0; }

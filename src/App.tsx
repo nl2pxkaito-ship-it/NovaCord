@@ -4889,25 +4889,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 <>
                   <small>NOUVEAU SERVEUR</small>
                   <h2>Crée ton serveur</h2>
-                  <p>Ton serveur est l’endroit où tu retrouves tes amis. Crée le tien et lance une discussion.</p>
-                  <button className="create-mine-option" onClick={() => { setCommunityTemplate('custom'); setCommunityStep('name') }}>
-                    <span className="template-emoji">🌱</span><span><b>Créer le mien</b><small>Partir d’un espace vierge</small></span><ChevronDown size={16} />
+                  <p>Partis d’un espace vierge pour créer une communauté à ton image.</p>
+                  <button className="create-mine-option create-primary-option" onClick={() => { setCommunityTemplate('custom'); setCommunityStep('name') }}>
+                    <span className="template-emoji">＋</span><span><b>Créer mon serveur</b><small>Commencer maintenant</small></span><ChevronRight size={16} />
                   </button>
-                  <div className="template-heading">COMMENCER À PARTIR D’UN MODÈLE</div>
-                  {([
-                    ['gaming', '🎮', 'Gaming'],
-                    ['friends', '💗', 'Amis'],
-                    ['study', '📚', 'Groupe d’étude'],
-                    ['school', '🏫', 'Club scolaire'],
-                  ] as const).map(([template, emoji, label]) => (
-                    <button className="template-option" key={template} onClick={() => { setCommunityTemplate(template); setCommunityStep('name') }}>
-                      <span className="template-emoji">{emoji}</span><b>{label}</b><ChevronDown size={16} />
-                    </button>
-                  ))}
-                  <div className="join-server-block">
-                    <strong>Tu as déjà une invitation ?</strong>
-                    <button onClick={() => { setInviteNotice(''); setCommunityStep('join') }}>Rejoindre un serveur</button>
-                  </div>
                 </>
               ) : communityStep === 'name' ? (
                 <form onSubmit={(event) => { event.preventDefault(); void createCommunity() }}>
