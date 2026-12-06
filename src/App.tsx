@@ -5328,13 +5328,17 @@ function FriendsView({
                 )}
                 {widget.id === 'official' && (
                   <>
-                    <header><h2>Messages officiels</h2><span>NovaCord</span></header>
-                    <div className="friends-widget-body">
+                    <header><h2>Messages officiels</h2><span><BadgeCheck size={11} /> Vérifié</span></header>
+                    <div className="friends-widget-body friends-widget-official-body">
                       {officialContact ? (
                         <button className="friends-widget-official" onClick={() => onMessage(officialContact)}>
-                          <span><BadgeCheck size={16} /></span>
-                          <div><strong>NovaCord</strong><small>Alertes et informations officielles</small></div>
-                          <ChevronRight size={15} />
+                          <span className="friends-widget-official-mark">NC</span>
+                          <div>
+                            <strong>NovaCord <BadgeCheck size={13} /></strong>
+                            <small>Alertes et informations officielles</small>
+                            <b><span /> Compte officiel</b>
+                          </div>
+                          <span className="friends-widget-official-action"><MessageCircle size={14} /><ChevronRight size={13} /></span>
                         </button>
                       ) : <p>Aucun message officiel.</p>}
                     </div>

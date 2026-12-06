@@ -1545,12 +1545,18 @@ button { border: 0; color: inherit; background: none; }
 .friends-widget-spotify-row b { color:var(--muted);font-size:8px }
 .friends-widget-empty { min-height:105px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#777c8a;text-align:center }
 .friends-widget-empty p { margin:7px 0 0;font-size:9px }
-.friends-widget-official { width:100%;min-height:62px;padding:8px 10px;border-radius:8px;display:flex;align-items:center;gap:9px;text-align:left }
-.friends-widget-official:hover { background:rgba(128,108,255,.08) }
-.friends-widget-official > span { width:38px;height:38px;border-radius:10px;background:rgba(128,108,255,.14);color:#b7adff;display:grid;place-items:center }
-.friends-widget-official > div { min-width:0;flex:1;display:grid;gap:3px }
-.friends-widget-official strong { font-size:10px }
-.friends-widget-official small { color:var(--muted);font-size:8px }
+.friends-widget-official-body { padding:9px }
+.friends-widget-official { position:relative;width:100%;min-height:82px;padding:12px;border:1px solid rgba(128,108,255,.18);border-radius:11px;overflow:hidden;background:radial-gradient(circle at 82% 18%,rgba(128,108,255,.22),transparent 38%),linear-gradient(135deg,rgba(128,108,255,.16),rgba(42,43,55,.82));display:flex;align-items:center;gap:11px;text-align:left }
+.friends-widget-official::after { position:absolute;inset:auto -18px -28px auto;width:90px;height:90px;border-radius:50%;content:"";background:rgba(128,108,255,.08);filter:blur(2px) }
+.friends-widget-official:hover { border-color:rgba(170,158,255,.48);transform:translateY(-1px);box-shadow:0 10px 24px rgba(72,58,145,.16); }
+.friends-widget-official-mark { width:48px;height:48px;flex:0 0 48px;border:1px solid rgba(255,255,255,.12);border-radius:14px;background:linear-gradient(145deg,#9e91ff,#5d50bc);color:white;display:grid;place-items:center;font-size:14px;font-weight:900;box-shadow:0 8px 18px rgba(91,75,183,.24) }
+.friends-widget-official > div { min-width:0;flex:1;display:grid;gap:4px }
+.friends-widget-official strong { display:flex;align-items:center;gap:5px;font-size:12px }
+.friends-widget-official strong svg { color:#a99cff }
+.friends-widget-official small { color:#bbbcca;font-size:8.5px }
+.friends-widget-official b { display:flex;align-items:center;gap:5px;color:#9ca1b2;font-size:7.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em }
+.friends-widget-official b span { width:6px;height:6px;border-radius:50%;background:#57cea1;box-shadow:0 0 8px rgba(87,206,161,.55) }
+.friends-widget-official-action { position:relative;z-index:1;min-width:53px;height:32px;padding:0 7px;border:1px solid rgba(255,255,255,.08);border-radius:8px;background:rgba(105,91,205,.22);color:#cbc5ff;display:flex;align-items:center;justify-content:center;gap:3px }
 .friends-widget-request { height:40px;padding:0 7px;display:flex;align-items:center;justify-content:space-between;gap:8px }
 .friends-widget-request strong { font-size:9px }
 .friends-widget-request button { height:27px;padding:0 8px;border-radius:6px;background:#6658ce;color:white;font-size:8px }
