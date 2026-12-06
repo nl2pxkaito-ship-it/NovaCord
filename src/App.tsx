@@ -4430,9 +4430,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             filter={friendFilter}
             onFilterChange={setFriendFilter}
             onAdd={() => { setFriendName(''); setFriendSearchResults([]); setFriendSearchNotice(''); setDialog('friend') }}
-            onRemove={(friendId) => void removeFriend(friendId)}
             onMessage={openDirectMessage}
-            onOpenProfile={openFriendProfile}
             friendProfiles={friendProfiles}
             spotifyActivities={friendSpotifyActivities}
             onAccept={(request) => void acceptFriendship(request)}
@@ -5099,9 +5097,7 @@ function FriendsView({
   filter,
   onFilterChange,
   onAdd,
-  onRemove,
   onMessage,
-  onOpenProfile,
   onAccept,
   onDecline,
   pendingActionId,
@@ -5117,24 +5113,13 @@ function FriendsView({
   filter: string
   onFilterChange: (value: string) => void
   onAdd: () => void
-  onRemove: (friendId: string) => void
   onMessage: (friend: Friend) => void
-  onOpenProfile: (friend: Friend) => void
   onAccept: (request: FriendRequest) => void
   onDecline: (request: FriendRequest) => void
   pendingActionId: string
   showStaffButton: boolean
   onOpenStaff: () => void
 }) {
-  const [friendBannerPositions, setFriendBannerPositions] = useState<Record<string, { x: number; y: number }>>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem('novacord:friend-banner-positions') ?? '{}') as Record<string, { x: number; y: number }>
-      return saved
-    } catch {
-      return {}
-    }
-  })
-  const friendBannerDragRef = useRef<{ friendId: string; startX: number; startY: number; x: number; y: number } | null>(null)
   type FriendWidgetId = 'friends' | 'spotify' | 'official' | 'requests' | 'activity'
   type FriendWidget = { id: FriendWidgetId; size: 'normal' | 'wide' }
   const [dashboardEditing, setDashboardEditing] = useState(false)
@@ -5425,101 +5410,6 @@ function FriendsView({
             </div>
           </section>
         )}
-        <section className="friends-list-card">
-          <header><h2>Tous les amis</h2><span>{totalFriends}</span></header>
-          {friends.length === 0 ? (
-            <div className="friends-empty">
-              <div><Users size={25} /></div>
-              <h3>{totalFriends === 0 ? 'Votre liste est encore vide' : 'Aucun résultat'}</h3>
-              <p>{totalFriends === 0 ? 'Ajoutez des amis pour les retrouver ici.' : 'Essayez un autre nom ou identifiant.'}</p>
-              {totalFriends === 0 && <button onClick={onAdd}><Plus size={14} /> Ajouter un ami</button>}
-            </div>
-          ) : (
-            <div className="friends-rows">
-              {friends.map((friend) => (
-                <article className="friend-card-row" key={friend.id}>
-                  <div
-                    className="friend-card-banner"
-                    style={profileBannerStyle(
-                      friendProfiles[friend.id]?.banner ?? '',
-                      friendProfiles[friend.id]?.bannerColor ?? '#34314e',
-                      friendProfiles[friend.id]?.bannerScale ?? 1,
-                      friendBannerPositions[friend.id]?.x ?? friendProfiles[friend.id]?.bannerPositionX ?? 50,
-                      friendBannerPositions[friend.id]?.y ?? friendProfiles[friend.id]?.bannerPositionY ?? 50,
-                    )}
-                    title="Glisser pour déplacer la bannière"
-                    onPointerDown={(event) => {
-                      if (!friendProfiles[friend.id]?.banner) return
-                      const position = friendBannerPositions[friend.id] ?? {
-                        x: friendProfiles[friend.id]?.bannerPositionX ?? 50,
-                        y: friendProfiles[friend.id]?.bannerPositionY ?? 50,
-                      }
-                      friendBannerDragRef.current = {
-                        friendId: friend.id,
-                        startX: event.clientX,
-                        startY: event.clientY,
-                        x: position.x,
-                        y: position.y,
-                      }
-                      event.currentTarget.setPointerCapture(event.pointerId)
-                    }}
-                    onPointerMove={(event) => {
-                      const drag = friendBannerDragRef.current
-                      if (!drag || drag.friendId !== friend.id) return
-                      const deltaX = (event.clientX - drag.startX) / Math.max(180, event.currentTarget.clientWidth) * 100
-                      const deltaY = (event.clientY - drag.startY) / Math.max(62, event.currentTarget.clientHeight) * 100
-                      const next = {
-                        x: Math.max(0, Math.min(100, drag.x - deltaX)),
-                        y: Math.max(0, Math.min(100, drag.y - deltaY)),
-                      }
-                      setFriendBannerPositions((current) => ({ ...current, [friend.id]: next }))
-                    }}
-                    onPointerUp={(event) => {
-                      if (friendBannerDragRef.current?.friendId === friend.id) {
-                        friendBannerDragRef.current = null
-                        event.currentTarget.releasePointerCapture(event.pointerId)
-                        const position = friendBannerPositions[friend.id]
-                        if (position) {
-                          try {
-                            const saved = JSON.parse(localStorage.getItem('novacord:friend-banner-positions') ?? '{}') as Record<string, { x: number; y: number }>
-                            localStorage.setItem('novacord:friend-banner-positions', JSON.stringify({ ...saved, [friend.id]: position }))
-                          } catch {}
-                        }
-                      }
-                    }}
-                  />
-                  <ProfileAvatar
-                    image={friendProfiles[friend.id]?.avatar ?? ''}
-                    overlay={friendProfiles[friend.id]?.avatarOverlay ?? ''}
-                    frame={friendProfiles[friend.id]?.avatarFrame ?? 'none'}
-                    effect={friendProfiles[friend.id]?.avatarEffect ?? 'none'}
-                    effectColor={friendProfiles[friend.id]?.effectColor ?? '#8e7bff'}
-                    avatarScale={friendProfiles[friend.id]?.avatarScale ?? 1}
-                    avatarPositionX={friendProfiles[friend.id]?.avatarPositionX ?? 50}
-                    avatarPositionY={friendProfiles[friend.id]?.avatarPositionY ?? 50}
-                    fallback={friend.name.slice(0, 2).toUpperCase()}
-                    className="friend-card-avatar"
-                    backgroundColor={friend.color}
-                    onClick={() => onOpenProfile(friend)}
-                    label={`Voir le profil de ${friend.name}`}
-                  />
-                  <div className="friend-card-identity">
-                    <strong style={nicknameTextStyle(friendProfiles[friend.id]?.nameStyle ?? 'normal', friendProfiles[friend.id]?.nameColor, 11, 700, friendProfiles[friend.id]?.nameEffect, friendProfiles[friend.id]?.nameGradientEnd)}>{friend.name}</strong>
-                    <small>@{friend.handle}</small>
-                    {spotifyActivities[friend.id] && (
-                      <span className="friend-card-listening" title={`${spotifyActivities[friend.id]?.title} — ${spotifyActivities[friend.id]?.artist}`}>
-                        <Music size={11} />
-                        <b>{spotifyActivities[friend.id]?.title}</b>
-                      </span>
-                    )}
-                  </div>
-                  <button className="accept-friend-button" onClick={() => onMessage(friend)}><MessageCircle size={13} /> Message</button>
-                  <button className="remove-friend-button" title={`Retirer ${friend.name}`} aria-label={`Retirer ${friend.name}`} onClick={() => onRemove(friend.id)}><X size={15} /></button>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
       </div>
     </div>
   )
