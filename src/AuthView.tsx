@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { LogIn, UserPlus } from 'lucide-react'
+import { Eye, EyeOff, LogIn, Sparkles, UserPlus } from 'lucide-react'
 import { registerFirebaseAccount, signInFirebaseAccount } from './firebaseAuth'
 import type { LocalAccount } from './localAuth'
 
@@ -15,6 +15,7 @@ export default function AuthView({ onAuthenticated, onVerificationRequired, init
   const [username, setUsername] = useState('')
   const [nickname, setNickname] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState(initialError)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -38,13 +39,20 @@ export default function AuthView({ onAuthenticated, onVerificationRequired, init
   const switchMode = (nextMode: 'sign-in' | 'sign-up') => {
     setMode(nextMode)
     setError('')
+    setShowPassword(false)
   }
 
   return (
     <main className="auth-screen">
+      <div className="auth-scene-overlay" aria-hidden="true">
+        <div className="auth-neon-sign">NOVACORD</div>
+        <div className="auth-floating-particle auth-floating-particle-one" />
+        <div className="auth-floating-particle auth-floating-particle-two" />
+        <div className="auth-floating-particle auth-floating-particle-three" />
+      </div>
       <section className="auth-card" aria-labelledby="auth-title">
-        <div className="auth-brand" aria-hidden="true">N</div>
-        <p className="auth-eyebrow">NovaCord · COMPTE SÉCURISÉ</p>
+        <div className="auth-brand" aria-hidden="true"><span>N</span></div>
+        <p className="auth-eyebrow"><Sparkles size={11} /> NovaCord · COMPTE SÉCURISÉ</p>
         <h1 id="auth-title">{mode === 'sign-up' ? 'Créer un compte' : 'Bienvenue'}</h1>
         <p className="auth-description">
           {mode === 'sign-up'
@@ -101,15 +109,25 @@ export default function AuthView({ onAuthenticated, onVerificationRequired, init
           )}
           <label>
             Mot de passe
-            <input
-              type="password"
-              name="password"
-              autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'}
-              minLength={8}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-            />
+            <div className="auth-password-field">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                name="password"
+                autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'}
+                minLength={8}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((visible) => !visible)}
+                aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                title={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
             {mode === 'sign-up' && <small>Au moins 8 caractères.</small>}
           </label>
           {error && <p className="auth-error" role="alert">{error}</p>}
