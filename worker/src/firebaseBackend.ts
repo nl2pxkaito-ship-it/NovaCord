@@ -1646,7 +1646,12 @@ async function sendInvitationSystemMessage(
       revoked: number
     }>(),
   ])
-  if (!membership) throw new HttpError(403, 'Tu dois être membre du serveur pour envoyer une invitation.')
+  if (community.owner_uid !== user.uid) {
+    await requireCommunityPermission(env, user, community, 'invites.manage')
+  }
+  if (community.owner_uid !== user.uid && !membership) {
+    throw new HttpError(403, 'Tu dois être membre du serveur pour envoyer une invitation.')
+  }
   if (isCustomInvite) {
     const customInvite = await env.DB.prepare(
       'SELECT slug, community_id, active FROM community_custom_invites WHERE slug = ? AND community_id = ?',
@@ -6491,13 +6496,13 @@ async function communityAction(request: Request, env: Env): Promise<Response> {
     const targetUid = typeof data.targetUid === 'string' ? data.targetUid : ''
     const rawRoleIds = data.roleIds
     const roleIds = Array.isArray(rawRoleIds)
-      ? rawRoleIds.filter((roleId): roleId is string => typeof roleId === 'string')
+      ? [...new Set(rawRoleIds.filter((roleId): roleId is string => typeof roleId === 'string'))]
       : null
     if (!targetUid
       || !canManageCommunityMemberRoleTarget(user.uid, community.owner_uid, targetUid)
       || !Array.isArray(rawRoleIds)
       || !roleIds
-      || roleIds.length !== rawRoleIds.length) {
+      || rawRoleIds.some((roleId) => typeof roleId !== 'string')) {
       throw new HttpError(400, 'Les rôles du membre sont invalides.')
     }
     const communityData = parseCommunityJson(community.community_json)

@@ -3670,7 +3670,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     }
     if (member.roleIds.includes(roleId)) return
 
-    const roleIds = [...member.roleIds, roleId]
+    const roleIds = [...new Set([...member.roleIds, roleId])]
     await updateFirebaseCommunityMemberRoles(activeCommunity.id, targetUid, roleIds)
     setServerMembersResult((current) => current?.communityId === activeCommunity.id
       ? {
@@ -7860,9 +7860,9 @@ function ServerSettingsView({
   const toggleMemberRole = (member: CommunityMember, assigned: boolean) => {
     if (!selectedRole || !canAssignSelectedRole || (!assigned && !canGrantRoleToMember(selectedRole))
       || (member.uid === community.ownerUid && !isOwner)) return
-    const roleIds = assigned
+    const roleIds = [...new Set(assigned
       ? [...member.roleIds, selectedRole.id]
-      : member.roleIds.filter((id) => id !== selectedRole.id)
+      : member.roleIds.filter((id) => id !== selectedRole.id))]
     void runAction(async () => {
       await updateFirebaseCommunityMemberRoles(community.id, member.uid, roleIds)
       updateMemberList((current) => current.map((item) => item.uid === member.uid ? { ...item, roleIds } : item))
@@ -9894,7 +9894,7 @@ function ServerSettingsView({
                   {canManageMembers && (member.uid !== community.ownerUid || isOwner) && <div className="server-member-role-list">
                     <small>Rôles du membre · coche pour attribuer</small>
                     {community.roles.map((role) => <label key={role.id}><input type="checkbox" disabled={actionLoading || !canAssignRoleToMember(member, role)} checked={member.roleIds.includes(role.id)} onChange={(event) => {
-                      const roleIds = event.target.checked ? [...member.roleIds, role.id] : member.roleIds.filter((id) => id !== role.id)
+                      const roleIds = [...new Set(event.target.checked ? [...member.roleIds, role.id] : member.roleIds.filter((id) => id !== role.id))]
                       void runAction(async () => {
                         await updateFirebaseCommunityMemberRoles(community.id, member.uid, roleIds)
                         updateMemberList((current) => current.map((item) => item.uid === member.uid ? { ...item, roleIds } : item))
