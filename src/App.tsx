@@ -4050,6 +4050,16 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               <div className="friend-sidebar-heading">AMIS <button aria-label="Ajouter un ami" onClick={() => { setFriendName(''); setDialog('friend') }}><Plus size={14} /></button></div>
               {displayFriends.length === 0 ? <p className="friend-sidebar-empty">Votre liste d’amis est vide.</p> : displayFriends.map((friend) => (
                 <div className={`friend-sidebar-row ${activeDmFriend?.id === friend.id && view === 'dm' ? 'active' : ''}`} key={friend.id}>
+                  <div
+                    className="friend-sidebar-banner"
+                    style={profileBannerStyle(
+                      friendProfiles[friend.id]?.banner ?? '',
+                      friendProfiles[friend.id]?.bannerColor ?? '#34314e',
+                      friendProfiles[friend.id]?.bannerScale ?? 1,
+                      friendProfiles[friend.id]?.bannerPositionX ?? 50,
+                      friendProfiles[friend.id]?.bannerPositionY ?? 50,
+                    )}
+                  />
                   <ProfileAvatar
                     image={friendProfiles[friend.id]?.avatar ?? ''}
                     overlay={friendProfiles[friend.id]?.avatarOverlay ?? ''}
@@ -4079,6 +4089,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 <>
                   <div className="friend-sidebar-heading">MESSAGES OFFICIELS</div>
                   <div className={`friend-sidebar-row ${activeDmFriend?.id === NOVACORD_SYSTEM_UID && view === 'dm' ? 'active' : ''}`}>
+                    <div className="friend-sidebar-banner" style={{ backgroundImage: 'linear-gradient(135deg,#806cff,#34314e 55%,#20212a)' }} />
                     <ProfileAvatar
                       image="/novacord-bot.png?v=20261204"
                       overlay=""

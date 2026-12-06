@@ -1181,7 +1181,9 @@ button { border: 0; color: inherit; background: none; }
 .friend-sidebar-heading button { width:25px;height:25px;border-radius:5px;display:grid;place-items:center;color:#8c91a0; }
 .friend-sidebar-heading button:hover { background:rgba(255,255,255,.06);color:white; }
 .friend-sidebar-empty { margin:7px 5px;color:#858a99;font-size:10px;line-height:1.5; }
-.friend-sidebar-row { width:100%;min-height:42px;padding:4px 6px;border-radius:7px;display:flex;align-items:center;gap:9px;text-align:left;color:#9296a5; }
+.friend-sidebar-row { position:relative;isolation:isolate;width:100%;min-height:48px;padding:5px 6px;border:1px solid transparent;border-radius:8px;display:flex;align-items:center;gap:9px;text-align:left;color:#9296a5;overflow:hidden }
+.friend-sidebar-banner { position:absolute;z-index:-2;inset:0;background-position:center;background-size:cover;background-color:#242632 }
+.friend-sidebar-banner::after { position:absolute;inset:0;content:"";background:linear-gradient(90deg,rgba(17,18,24,.88),rgba(17,18,24,.62)),linear-gradient(180deg,rgba(17,18,24,.08),rgba(17,18,24,.48)); }
 .friend-sidebar-row:hover,.friend-sidebar-row.active { background:rgba(128,108,255,.12);color:#c7c0ff; }
 .friend-sidebar-avatar { width:30px;height:30px;flex:0 0 auto;border:0;border-radius:50%;font-size:9px;overflow:hidden; }
 .friend-sidebar-avatar .profile-avatar-image { object-fit:cover; }
