@@ -3951,26 +3951,16 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }
 
   return (
-    <main className={`app text-zoom-${textZoom}${hasNitroFeature(nitroPlan, 'customCursor') ? ' perqui-custom-cursor' : ''}`}>
-      {interfaceBackground && (
-        <>
-          <div
-            className="interface-custom-background"
-            aria-hidden="true"
-            style={{
-              backgroundImage: `url("${interfaceBackground.dataUrl}")`,
-              backgroundSize: interfaceBackground.fitMode,
-              filter: `brightness(${interfaceBackground.brightness / 100})`,
-              opacity: interfaceBackground.opacity / 100,
-            }}
-          />
-          <div
-            className="interface-custom-overlay"
-            aria-hidden="true"
-            style={{ opacity: interfaceBackground.overlayOpacity / 100 }}
-          />
-        </>
-      )}
+    <main
+      className={`app text-zoom-${textZoom}${interfaceBackground ? ' interface-customized' : ''}${hasNitroFeature(nitroPlan, 'customCursor') ? ' perqui-custom-cursor' : ''}`}
+      style={interfaceBackground ? {
+        '--interface-bg-image': `url("${interfaceBackground.dataUrl}")`,
+        '--interface-bg-size': interfaceBackground.fitMode === 'fill' ? '100% 100%' : interfaceBackground.fitMode,
+        '--interface-bg-brightness': String(interfaceBackground.brightness / 100),
+        '--interface-bg-opacity': String(interfaceBackground.opacity / 100),
+        '--interface-overlay-opacity': String(interfaceBackground.overlayOpacity / 100),
+      } as CSSProperties : undefined}
+    >
       <nav className="community-rail" aria-label="Communautés">
         <button className={`brand-mark ${view === 'friends' || view === 'dm' ? 'active' : ''}`} aria-label="Accueil" title="Amis" onClick={() => { setView('friends'); setMobileSidebarOpen(false) }}>
           <img className="brand-logo" src="/novacord-logo.webp?v=20261204" alt="NovaCord" />
@@ -4513,6 +4503,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               await saveFirebaseInterfaceBackgroundPreferences(preferences)
               setInterfaceBackground((current) => current ? { ...current, ...preferences } : current)
             }}
+            onPreviewInterfaceBackground={(background) => setInterfaceBackground((current) => ({
+              ...background,
+              dataUrl: background.dataUrl || current?.dataUrl || '',
+            }))}
             onDeleteInterfaceBackground={async () => {
               await deleteFirebaseInterfaceBackground()
               setInterfaceBackground(null)
@@ -9819,6 +9813,7 @@ function SettingsView({
   onUploadInterfaceBackground,
   onSaveInterfaceBackgroundPreferences,
   onDeleteInterfaceBackground,
+  onPreviewInterfaceBackground,
   profileId,
   publicId,
   isOwner,
@@ -9873,6 +9868,7 @@ function SettingsView({
   onUploadInterfaceBackground: (file: File) => Promise<void>
   onSaveInterfaceBackgroundPreferences: (preferences: Omit<FirebaseInterfaceBackground, 'dataUrl'>) => Promise<void>
   onDeleteInterfaceBackground: () => Promise<void>
+  onPreviewInterfaceBackground: (background: FirebaseInterfaceBackground) => void
   profileId: string
   publicId: string
   isOwner: boolean
@@ -10524,7 +10520,7 @@ function SettingsView({
                       className="interface-background-preview"
                       style={interfaceBackgroundPreview?.dataUrl ? {
                         backgroundImage: `url("${interfaceBackgroundPreview.dataUrl}")`,
-                        backgroundSize: interfaceBackgroundPreview.fitMode,
+                        backgroundSize: interfaceBackgroundPreview.fitMode === 'fill' ? '100% 100%' : interfaceBackgroundPreview.fitMode,
                         filter: `brightness(${interfaceBackgroundPreview.brightness / 100})`,
                       } : undefined}
                     >
@@ -10565,13 +10561,15 @@ function SettingsView({
                             const reader = new FileReader()
                             reader.onload = () => {
                               if (typeof reader.result !== 'string') return
-                              setInterfaceBackgroundPreview((current) => ({
+                              const next: FirebaseInterfaceBackground = {
                                 dataUrl: reader.result as string,
-                                fitMode: current?.fitMode ?? 'cover',
-                                brightness: current?.brightness ?? 100,
-                                opacity: current?.opacity ?? 100,
-                                overlayOpacity: current?.overlayOpacity ?? 45,
-                              }))
+                                fitMode: interfaceBackgroundPreview?.fitMode ?? 'cover',
+                                brightness: interfaceBackgroundPreview?.brightness ?? 100,
+                                opacity: interfaceBackgroundPreview?.opacity ?? 100,
+                                overlayOpacity: interfaceBackgroundPreview?.overlayOpacity ?? 45,
+                              }
+                              setInterfaceBackgroundPreview(next)
+                              onPreviewInterfaceBackground(next)
                             }
                             reader.readAsDataURL(file)
                             setInterfaceBackgroundError('')
@@ -10586,10 +10584,12 @@ function SettingsView({
                         <select
                           value={interfaceBackgroundPreview?.fitMode ?? 'cover'}
                           disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl}
-                          onChange={(event) => setInterfaceBackgroundPreview((current) => current ? {
-                            ...current,
-                            fitMode: event.target.value as 'cover' | 'contain' | 'fill',
-                          } : current)}
+                          onChange={(event) => setInterfaceBackgroundPreview((current) => {
+                            if (!current) return current
+                            const next = { ...current, fitMode: event.target.value as 'cover' | 'contain' | 'fill' }
+                            onPreviewInterfaceBackground(next)
+                            return next
+                          })}
                         >
                           <option value="cover">Couvrir</option>
                           <option value="contain">Contenir</option>
@@ -10599,13 +10599,28 @@ function SettingsView({
                     </div>
                     <div className="interface-background-ranges">
                       <label>Luminosité <output>{interfaceBackgroundPreview?.brightness ?? 100}%</output>
-                        <input type="range" min="20" max="160" value={interfaceBackgroundPreview?.brightness ?? 100} disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl} onChange={(event) => setInterfaceBackgroundPreview((current) => current ? { ...current, brightness: Number(event.target.value) } : current)} />
+                        <input type="range" min="20" max="160" value={interfaceBackgroundPreview?.brightness ?? 100} disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl} onChange={(event) => setInterfaceBackgroundPreview((current) => {
+                          if (!current) return current
+                          const next = { ...current, brightness: Number(event.target.value) }
+                          onPreviewInterfaceBackground(next)
+                          return next
+                        })} />
                       </label>
                       <label>Opacité de l’image <output>{interfaceBackgroundPreview?.opacity ?? 100}%</output>
-                        <input type="range" min="10" max="100" value={interfaceBackgroundPreview?.opacity ?? 100} disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl} onChange={(event) => setInterfaceBackgroundPreview((current) => current ? { ...current, opacity: Number(event.target.value) } : current)} />
+                        <input type="range" min="10" max="100" value={interfaceBackgroundPreview?.opacity ?? 100} disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl} onChange={(event) => setInterfaceBackgroundPreview((current) => {
+                          if (!current) return current
+                          const next = { ...current, opacity: Number(event.target.value) }
+                          onPreviewInterfaceBackground(next)
+                          return next
+                        })} />
                       </label>
                       <label>Overlay sombre <output>{interfaceBackgroundPreview?.overlayOpacity ?? 45}%</output>
-                        <input type="range" min="0" max="90" value={interfaceBackgroundPreview?.overlayOpacity ?? 45} disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl} onChange={(event) => setInterfaceBackgroundPreview((current) => current ? { ...current, overlayOpacity: Number(event.target.value) } : current)} />
+                        <input type="range" min="0" max="90" value={interfaceBackgroundPreview?.overlayOpacity ?? 45} disabled={!nitroPlan || !interfaceBackgroundPreview?.dataUrl} onChange={(event) => setInterfaceBackgroundPreview((current) => {
+                          if (!current) return current
+                          const next = { ...current, overlayOpacity: Number(event.target.value) }
+                          onPreviewInterfaceBackground(next)
+                          return next
+                        })} />
                       </label>
                     </div>
                     <div className="interface-background-actions">

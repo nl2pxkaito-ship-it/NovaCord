@@ -3181,8 +3181,14 @@ async function handleInterfaceBackgroundBackend(request: Request, env: Env): Pro
     if (file.size < 1 || file.size > 10 * 1024 * 1024) {
       throw new HttpError(413, 'L’arrière-plan doit faire au maximum 10 Mo.')
     }
+    const previous = await env.DB.prepare(
+      'SELECT object_key FROM user_interface_preferences WHERE firebase_uid = ?',
+    ).bind(user.uid).first<{ object_key: string | null }>()
     const objectKey = `interface-backgrounds/${user.uid}/${crypto.randomUUID()}`
     await env.ATTACHMENTS.put(objectKey, file.stream(), { httpMetadata: { contentType: file.type } })
+    if (previous?.object_key && previous.object_key !== objectKey) {
+      await env.ATTACHMENTS.delete(previous.object_key)
+    }
     await env.DB.prepare(
       `INSERT INTO user_interface_preferences
         (firebase_uid, object_key, fit_mode, brightness, opacity, overlay_opacity, updated_at)
