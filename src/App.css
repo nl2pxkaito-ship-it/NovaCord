@@ -1484,6 +1484,10 @@ button { border: 0; color: inherit; background: none; }
 .dm-page { width:100%;height:100%;display:flex;flex-direction:column; }
 .dm-page > .topbar { flex:0 0 58px; }
 .dm-profile-name-trigger { padding:0;background:transparent;color:inherit;font:inherit;font-weight:700;cursor:pointer; }
+.dm-page > .topbar { position:relative;isolation:isolate;overflow:hidden }
+.dm-topbar-banner { position:absolute;z-index:-1;inset:0;background-position:center;background-size:cover;pointer-events:none }
+.dm-topbar-banner::after { position:absolute;inset:0;content:"";background:linear-gradient(90deg,rgba(17,18,24,.72),rgba(17,18,24,.38),rgba(17,18,24,.68)) }
+.dm-page > .topbar .channel-heading { z-index:1;text-shadow:0 1px 8px rgba(0,0,0,.75) }
 .dm-profile-name-trigger:hover { color:#b6aaff; }
 .dm-conversation { width:min(1180px,100%);min-width:0;min-height:0;flex:1;margin:0 auto;padding:0 20px 14px;display:flex;flex-direction:column; }
 .dm-call-button { color:#a99cff!important; }

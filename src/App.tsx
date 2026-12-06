@@ -5337,6 +5337,18 @@ function DirectMessageView({
   return (
     <div className="dm-page">
       <header className="topbar">
+        {friendAppearance?.banner || friendAppearance?.bannerColor ? (
+          <div
+            className="dm-topbar-banner"
+            style={profileBannerStyle(
+              friendAppearance?.banner ?? '',
+              friendAppearance?.bannerColor ?? '#34314e',
+              friendAppearance?.bannerScale ?? 1,
+              friendAppearance?.bannerPositionX ?? 50,
+              friendAppearance?.bannerPositionY ?? 50,
+            )}
+          />
+        ) : null}
         <div className="channel-heading">
           <MessageCircle size={18} />
           <button type="button" className="dm-profile-name-trigger" onClick={onOpenProfile}>{friendName}</button>
