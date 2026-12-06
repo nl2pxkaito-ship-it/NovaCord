@@ -1542,6 +1542,7 @@ button { border: 0; color: inherit; background: none; }
 .friends-widget-body { min-height:105px;padding:8px }
 .friends-widget-friend-list { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px }
 .friends-widget-friend-list > button { position:relative;isolation:isolate;min-width:0;height:72px;padding:8px;border-radius:9px;overflow:hidden;display:flex;align-items:center;gap:8px;text-align:left }
+.friends-widget-friend-list > button.friends-widget-friend-card.is-listening { height:112px;align-items:flex-start;padding-top:10px }
 .friends-widget-friend-list > button:hover { border-color:rgba(128,108,255,.36);filter:brightness(1.08) }
 .friends-widget-friend-banner { position:absolute;z-index:-2;inset:0;background-position:center;background-size:cover;background-color:#34314e }
 .friends-widget-friend-banner::after { position:absolute;inset:0;content:"";background:linear-gradient(90deg,rgba(17,18,24,.68),rgba(17,18,24,.28)),linear-gradient(180deg,rgba(17,18,24,.04),rgba(17,18,24,.42)) }
@@ -1555,12 +1556,12 @@ button { border: 0; color: inherit; background: none; }
 .friends-widget-friend-copy { max-width:calc(100% - 39px) }
 .friends-widget-friend-copy > strong,
 .friends-widget-friend-copy > small { display:block }
-.friends-widget-friend-listening { position:absolute;left:43px;right:7px;bottom:5px;min-height:48px;padding:5px 7px;border:1px solid rgba(62,214,126,.30);border-radius:9px;background:rgba(12,21,18,.96);backdrop-filter:blur(10px);display:flex!important;align-items:center;gap:7px;color:#dfffea;text-shadow:none;box-shadow:0 8px 20px rgba(0,0,0,.34) }
-.friends-widget-friend-listening > img { width:38px;height:38px;flex:0 0 38px;border-radius:6px;object-fit:cover;box-shadow:0 4px 10px rgba(0,0,0,.28) }
+.friends-widget-friend-listening { position:absolute;left:8px;right:8px;bottom:8px;min-height:54px;padding:6px 8px;border:1px solid rgba(62,214,126,.34);border-radius:9px;background:linear-gradient(135deg,rgba(17,32,27,.98),rgba(12,20,17,.96));backdrop-filter:blur(10px);display:flex!important;align-items:center;gap:8px;color:#dfffea;text-shadow:none;box-shadow:0 8px 20px rgba(0,0,0,.34) }
+.friends-widget-friend-listening > img { width:42px;height:42px;flex:0 0 42px;border-radius:7px;object-fit:cover;box-shadow:0 4px 10px rgba(0,0,0,.28) }
 .friends-widget-friend-listening > span:last-child { min-width:0;display:grid!important;gap:1px }
-.friends-widget-friend-listening small { color:#87dfa8;font-size:7.5px!important;text-transform:uppercase;letter-spacing:.04em }
-.friends-widget-friend-listening strong { max-width:100%;color:#effff5;font-size:9px!important }
-.friends-widget-friend-listening em { max-width:100%;overflow:hidden;color:#b8c6bd;font-size:7.5px;font-style:normal;text-overflow:ellipsis;white-space:nowrap }
+.friends-widget-friend-listening small { color:#87dfa8;font-size:8px!important;text-transform:uppercase;letter-spacing:.04em }
+.friends-widget-friend-listening strong { max-width:100%;color:#effff5;font-size:10.5px!important }
+.friends-widget-friend-listening em { max-width:100%;overflow:hidden;color:#c5cec8;font-size:8.5px;font-style:normal;text-overflow:ellipsis;white-space:nowrap }
 .friends-widget-spotify-bars { width:14px;height:12px;flex:0 0 14px;display:flex!important;align-items:flex-end;gap:2px }
 .friends-widget-spotify-bars i { width:2px;border-radius:2px;background:#1ed760;animation:friends-widget-eq .8s ease-in-out infinite alternate }
 .friends-widget-spotify-bars i:nth-child(1) { height:5px }
@@ -1593,7 +1594,7 @@ button { border: 0; color: inherit; background: none; }
 .friends-widget-presence.dnd { background:#df6572 }
 .friends-widget-game-icon { width:54px;height:54px;flex:0 0 54px;border-radius:12px;display:grid;place-items:center;font-size:14px;font-weight:900 }
 .friends-widget-playing { background:linear-gradient(135deg,rgba(128,108,255,.16),rgba(36,38,49,.84)) }
-.friends-widget-friend-playing { position:absolute;left:43px;right:7px;bottom:5px;height:22px;padding:0 6px;border:1px solid rgba(128,108,255,.22);border-radius:7px;background:rgba(24,24,36,.94);display:flex!important;align-items:center;gap:5px;color:#cbc3ff;font-size:7.5px!important }
+.friends-widget-friend-playing { position:absolute;left:8px;right:8px;bottom:8px;height:24px;padding:0 6px;border:1px solid rgba(128,108,255,.22);border-radius:7px;background:rgba(24,24,36,.94);display:flex!important;align-items:center;gap:5px;color:#cbc3ff;font-size:8px!important }
 .friends-widget-friend-playing > span { color:#78dca1 }
 .friends-widget-empty { min-height:105px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#777c8a;text-align:center }
 .friends-widget-empty p { margin:7px 0 0;font-size:9px }

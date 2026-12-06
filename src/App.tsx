@@ -5428,7 +5428,12 @@ function FriendsView({
                     <header><h2>Amis connectés</h2><span>{friends.length}</span></header>
                     <div className="friends-widget-body friends-widget-friend-list">
                       {friends.slice(0, 6).map((friend) => (
-                        <button key={friend.id} onClick={() => onMessage(friend)} title={`Ouvrir avec ${friend.name}`}>
+                        <button
+                          key={friend.id}
+                          onClick={() => onMessage(friend)}
+                          title={`Ouvrir avec ${friend.name}`}
+                          className={spotifyActivities[friend.id] ? 'friends-widget-friend-card is-listening' : 'friends-widget-friend-card'}
+                        >
                           <span
                             className="friends-widget-friend-banner"
                             style={profileBannerStyle(
