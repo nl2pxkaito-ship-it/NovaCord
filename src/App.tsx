@@ -4380,8 +4380,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 avatarPositionX={profileAppearance.avatarPositionX}
                 avatarPositionY={profileAppearance.avatarPositionY}
               />
-              <h2 style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, 16, 700, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{decorateNickname(profile.name, profileAppearance.nameDecoration)}</h2>
-              <span className="profile-handle">@{profile.handle}</span>
+              <div className="profile-popover-identity">
+                <h2 style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, 16, 700, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{decorateNickname(profile.name, profileAppearance.nameDecoration)}</h2>
+                <span className="profile-handle">@{profile.handle}</span>
+              </div>
               <div className="profile-status-bubble">{presenceDescription}</div>
               {ownSpotifyActivity && (
                 <a className="profile-listing-card profile-listening-card" href={ownSpotifyActivity.url ?? undefined} target={ownSpotifyActivity.url ? '_blank' : undefined} rel="noopener noreferrer">
