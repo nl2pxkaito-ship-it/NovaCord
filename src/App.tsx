@@ -434,7 +434,16 @@ function ServerOwnerBadge() {
 }
 
 function formatOfficialDmMessage(text: string): { title: string; reason: string; sections: string[] } {
-  const normalized = text.replace(/\s+/g, ' ').trim()
+  const normalized = text.trim()
+  const paragraphs = normalized.split(/\n\s*\n/)
+  if (paragraphs.length > 1) {
+    const title = paragraphs.shift()?.replace(/[.!?]+$/, '') || 'Annonce officielle NovaCord'
+    return {
+      title,
+      reason: '',
+      sections: paragraphs,
+    }
+  }
   const sentences = normalized.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g)?.map((sentence) => sentence.trim()).filter(Boolean) ?? [normalized]
   const title = sentences[0]?.replace(/[.!?]+$/, '') || 'Annonce officielle NovaCord'
   const remaining = sentences.slice(1)
@@ -5135,7 +5144,7 @@ function DirectMessageView({
   const cooldownTimer = useRef<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const gifInputRef = useRef<HTMLInputElement>(null)
-  const messageInputRef = useRef<HTMLInputElement>(null)
+  const messageInputRef = useRef<HTMLTextAreaElement>(null)
   const [isSending, setIsSending] = useState(false)
   const [isCoolingDown, setIsCoolingDown] = useState(false)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
@@ -5546,15 +5555,26 @@ function DirectMessageView({
               setShowGifPicker((visible) => !visible)
               setShowEmojiPicker(false)
             }}><ImageIcon size={17} /></button>
-            <input
+            <textarea
               ref={messageInputRef}
               value={draft}
               maxLength={2000}
+              rows={1}
               onChange={(event) => {
                 onDraftChange(event.target.value)
                 setComposerError('')
               }}
-              onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage() } }}
+              onInput={(event) => {
+                const textarea = event.currentTarget
+                textarea.style.height = '30px'
+                textarea.style.height = `${Math.min(96, Math.max(30, textarea.scrollHeight))}px`
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  void sendMessage()
+                }
+              }}
               placeholder={`Écrire à ${friendName}`}
               aria-label={`Message à ${friendName}`}
             />

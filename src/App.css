@@ -1505,7 +1505,7 @@ button { border: 0; color: inherit; background: none; }
 .dm-messages .message-separated { margin-top:12px }
 .dm-messages .message-sent.message-separated,
 .dm-messages .message-system.message-separated { margin-top:16px }
-.dm-message-content { max-width:100%;overflow-wrap:anywhere; }
+.dm-message-content { max-width:100%;overflow-wrap:anywhere;white-space:pre-wrap }
 .dm-messages .message-sent { flex-direction:row-reverse }
 .dm-messages .message-sent .message-body { max-width:min(72%,620px);flex:0 1 auto;display:flex;flex-direction:column;align-items:flex-end }
 .dm-messages .message-sent .message-meta { width:100%;justify-content:flex-end }
@@ -1517,7 +1517,7 @@ button { border: 0; color: inherit; background: none; }
 .dm-official-message-card header b { max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:5px 8px;border:1px solid rgba(128,108,255,.22);border-radius:999px;background:rgba(128,108,255,.09);color:#d9d3ff;font-size:8px }
 .dm-official-message-card h3 { margin:13px 14px 8px;color:#f3f1ff;font-size:14px;line-height:1.35 }
 .dm-official-message-card > div { display:grid;gap:8px;padding:0 14px 12px }
-.dm-official-message-card > div p { margin:0;color:#cfd1dc;font-size:11px;line-height:1.68 }
+.dm-official-message-card > div p { margin:0;color:#cfd1dc;font-size:11px;line-height:1.68;white-space:pre-wrap }
 .dm-official-message-card footer { min-height:42px;padding:8px 14px;border-top:1px solid rgba(255,255,255,.06);display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.10);color:#9ea2b1;font-size:9px }
 .dm-official-message-card footer span { width:27px;height:27px;border-radius:8px;background:linear-gradient(135deg,#806cff,#bd69a7);display:grid;place-items:center;color:white;font-size:7px;font-weight:900 }
 .dm-official-message-card footer b { color:#cfd0da;font-weight:700 }
@@ -1534,8 +1534,8 @@ button { border: 0; color: inherit; background: none; }
 .dm-profile-card { --dm-profile-border:rgba(255,255,255,.1); }
 .dm-profile-avatar { width:76px;height:76px;margin:-38px 0 0 20px;border:5px solid #24252c;border-radius:50%;background-position:center;background-size:cover;color:#fff;display:grid;place-items:center;font-weight:850; }
 .dm-compose-wrap { position:relative;min-width:0;flex:0 0 auto; }
-.dm-composer { box-sizing:border-box;height:44px;min-height:44px;flex:0 0 44px;padding:5px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);display:flex;align-items:center;gap:5px; }
-.dm-composer input { min-width:0;flex:1;height:30px;padding:0 7px;border:0;outline:0;background:transparent;color:var(--text);font-size:12px; }
+.dm-composer { box-sizing:border-box;min-height:44px;flex:0 0 auto;padding:5px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);display:flex;align-items:flex-end;gap:5px; }
+.dm-composer textarea { min-width:0;flex:1;height:30px;max-height:96px;padding:7px;border:0;outline:0;resize:none;overflow-y:auto;background:transparent;color:var(--text);font-size:12px;line-height:16px;white-space:pre-wrap; }
 .dm-composer button { width:30px;height:30px;flex:0 0 30px;border-radius:7px;background:#7967df;color:white;display:grid;place-items:center; }
 .dm-composer button:disabled { opacity:.45;cursor:not-allowed; }
 .dm-composer .dm-attachment-button { width:26px;flex-basis:26px;background:transparent;color:var(--muted); }
@@ -3503,14 +3503,13 @@ button { border: 0; color: inherit; background: none; }
     background:linear-gradient(180deg,transparent,#111218 28%);
   }
   .dm-composer {
-    height:58px;
     min-height:58px;
-    flex-basis:58px;
+    flex-basis:auto;
     padding:6px;
     gap:4px;
     border-radius:14px;
   }
-  .dm-composer input {
+  .dm-composer textarea {
     height:46px;
     min-width:72px;
     padding:0 8px;
