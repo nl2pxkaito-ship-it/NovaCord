@@ -5336,7 +5336,6 @@ function FriendsView({
                           <div>
                             <strong>NovaCord <BadgeCheck size={13} /></strong>
                             <small>Alertes et informations officielles</small>
-                            <b><span /> Compte officiel</b>
                           </div>
                           <span className="friends-widget-official-action"><MessageCircle size={14} /><ChevronRight size={13} /></span>
                         </button>
