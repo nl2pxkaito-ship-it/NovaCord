@@ -3134,7 +3134,7 @@ async function handleFriendsDashboardBackend(request: Request, env: Env): Promis
   if (!Array.isArray(data.widgets) || data.widgets.length > 10) {
     throw new HttpError(400, 'La disposition des widgets est invalide.')
   }
-  const allowedIds = new Set(['friends', 'myActivity', 'requests', 'activity'])
+  const allowedIds = new Set(['friends', 'myActivity', 'requests', 'activity', 'topVoice', 'topMessages'])
   const ids = new Set<string>()
   for (const widget of data.widgets) {
     if (!widget || typeof widget !== 'object'

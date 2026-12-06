@@ -1999,6 +1999,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [dmError, setDmError] = useState('')
   const [isStaffPanelOpen, setIsStaffPanelOpen] = useState(false)
   const [directCall, setDirectCall] = useState<FirebaseDirectCall | null>(null)
+  const [topMessageCounts, setTopMessageCounts] = useState<Record<string, number>>({})
+  const [topVoiceCallCounts, setTopVoiceCallCounts] = useState<Record<string, number>>({})
   const [incomingCalls, setIncomingCalls] = useState<FirebaseDirectCall[]>([])
   const [directCallError, setDirectCallError] = useState('')
   const [isStartingDirectCall, setIsStartingDirectCall] = useState(false)
@@ -2547,6 +2549,32 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     console.error('Impossible de synchroniser les badges.', error)
     setSocialError(error.message)
   }), [])
+
+  useEffect(() => {
+    if (!firebaseUid) return
+    try {
+      const saved = JSON.parse(localStorage.getItem(`novacord:${firebaseUid}:top-voice-calls`) ?? '{}') as Record<string, number>
+      setTopVoiceCallCounts(saved)
+    } catch {
+      setTopVoiceCallCounts({})
+    }
+  }, [firebaseUid])
+
+  useEffect(() => {
+    if (!firebaseUid || friends.length === 0) {
+      setTopMessageCounts({})
+      return
+    }
+    const unsubscribers = friends.map((friend) => subscribeFirebaseDirectMessages(
+      firebaseUid,
+      friend.id,
+      (messages) => {
+        setTopMessageCounts((current) => ({ ...current, [friend.id]: messages.length }))
+      },
+      (error) => console.error(`Impossible de mesurer les messages avec ${friend.name}.`, error),
+    ))
+    return () => unsubscribers.forEach((unsubscribe) => unsubscribe())
+  }, [firebaseUid, friends])
 
   useEffect(() => {
     let active = true
@@ -3623,6 +3651,16 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     status: Extract<FirebaseDirectCall['status'], 'accepted' | 'declined' | 'cancelled' | 'ended'>,
   ) => {
     setDirectCallError('')
+    if (status === 'accepted') {
+      const friendId = call.callerUid === firebaseUid ? call.calleeUid : call.callerUid
+      setTopVoiceCallCounts((current) => {
+        const next = { ...current, [friendId]: (current[friendId] ?? 0) + 1 }
+        try {
+          localStorage.setItem(`novacord:${firebaseUid}:top-voice-calls`, JSON.stringify(next))
+        } catch {}
+        return next
+      })
+    }
     if (status === 'cancelled' || status === 'declined' || status === 'ended') {
       setDirectCall((current) => current?.id === call.id ? { ...current, status } : null)
     }
@@ -4429,6 +4467,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             ownActivity={ownSpotifyActivity}
             ownStatus={presenceDescription}
             ownPresence={presenceStatus}
+            topMessageCounts={topMessageCounts}
+            topVoiceCallCounts={topVoiceCallCounts}
             incomingRequests={friendRequests}
             totalFriends={displayFriends.length}
             filter={friendFilter}
@@ -5114,6 +5154,8 @@ function FriendsView({
   ownActivity,
   ownStatus,
   ownPresence,
+  topMessageCounts,
+  topVoiceCallCounts,
   friendProfiles,
   spotifyActivities,
   incomingRequests,
@@ -5135,6 +5177,8 @@ function FriendsView({
   ownActivity: ExternalProfileConnection['activity']
   ownStatus: string
   ownPresence: PresenceStatus
+  topMessageCounts: Record<string, number>
+  topVoiceCallCounts: Record<string, number>
   friendProfiles: Record<string, FirebasePublicProfile>
   spotifyActivities: Record<string, ExternalProfileConnection['activity']>
   incomingRequests: FriendRequest[]
@@ -5152,7 +5196,7 @@ function FriendsView({
   nitroSubscriptionLoading: boolean
   onOpenNitro: () => void
 }) {
-  type FriendWidgetId = 'friends' | 'myActivity' | 'requests' | 'activity'
+  type FriendWidgetId = 'friends' | 'myActivity' | 'requests' | 'activity' | 'topVoice' | 'topMessages'
   type FriendWidget = { id: FriendWidgetId; size: 'normal' | 'wide' }
   const [dashboardEditing, setDashboardEditing] = useState(false)
   const [widgetCatalogOpen, setWidgetCatalogOpen] = useState(false)
@@ -5209,8 +5253,10 @@ function FriendsView({
     myActivity: 'My activity',
     requests: 'Demandes reçues',
     activity: 'Activité du cercle',
+    topVoice: 'Top 3 vocal',
+    topMessages: 'Top 3 messages',
   }
-  const availableWidgetIds: FriendWidgetId[] = ['friends', 'myActivity', 'requests', 'activity']
+  const availableWidgetIds: FriendWidgetId[] = ['friends', 'myActivity', 'requests', 'activity', 'topVoice', 'topMessages']
   const listeningFriends = friends.filter((friend) => spotifyActivities[friend.id])
   useEffect(() => {
     if (!canCustomizeWidgets) return
@@ -5456,6 +5502,70 @@ function FriendsView({
                       <div><strong>{totalFriends}</strong><small>Amis</small></div>
                       <div><strong>{listeningFriends.length}</strong><small>Sur Spotify</small></div>
                       <div><strong>{incomingRequests.length}</strong><small>Demandes</small></div>
+                    </div>
+                  </>
+                )}
+                {widget.id === 'topVoice' && (
+                  <>
+                    <header><h2>Top 3 vocal</h2><PhoneCall size={14} /></header>
+                    <div className="friends-widget-body friends-widget-ranking">
+                      {friends
+                        .map((friend) => ({ friend, count: topVoiceCallCounts[friend.id] ?? 0 }))
+                        .filter((item) => item.count > 0)
+                        .sort((a, b) => b.count - a.count)
+                        .slice(0, 3)
+                        .map((item, index) => (
+                          <button key={item.friend.id} onClick={() => onMessage(item.friend)}>
+                            <span className={`friends-widget-rank rank-${index + 1}`}>{index + 1}</span>
+                            <ProfileAvatar
+                              image={friendProfiles[item.friend.id]?.avatar ?? ''}
+                              overlay=""
+                              frame="none"
+                              effect="none"
+                              effectColor="#806cff"
+                              fallback={item.friend.name.slice(0, 2).toUpperCase()}
+                              className="friends-widget-ranking-avatar"
+                              backgroundColor={item.friend.color}
+                            />
+                            <span><strong>{item.friend.name}</strong><small>{item.count} appel{item.count > 1 ? 's' : ''}</small></span>
+                            <PhoneCall size={13} />
+                          </button>
+                        ))}
+                      {Object.values(topVoiceCallCounts).every((count) => count === 0) && (
+                        <div className="friends-widget-empty"><PhoneCall size={21} /><p>Aucun appel vocal enregistré.</p></div>
+                      )}
+                    </div>
+                  </>
+                )}
+                {widget.id === 'topMessages' && (
+                  <>
+                    <header><h2>Top 3 messages</h2><MessageCircle size={14} /></header>
+                    <div className="friends-widget-body friends-widget-ranking">
+                      {friends
+                        .map((friend) => ({ friend, count: topMessageCounts[friend.id] ?? 0 }))
+                        .filter((item) => item.count > 0)
+                        .sort((a, b) => b.count - a.count)
+                        .slice(0, 3)
+                        .map((item, index) => (
+                          <button key={item.friend.id} onClick={() => onMessage(item.friend)}>
+                            <span className={`friends-widget-rank rank-${index + 1}`}>{index + 1}</span>
+                            <ProfileAvatar
+                              image={friendProfiles[item.friend.id]?.avatar ?? ''}
+                              overlay=""
+                              frame="none"
+                              effect="none"
+                              effectColor="#806cff"
+                              fallback={item.friend.name.slice(0, 2).toUpperCase()}
+                              className="friends-widget-ranking-avatar"
+                              backgroundColor={item.friend.color}
+                            />
+                            <span><strong>{item.friend.name}</strong><small>{item.count} message{item.count > 1 ? 's' : ''} récents</small></span>
+                            <MessageCircle size={13} />
+                          </button>
+                        ))}
+                      {Object.values(topMessageCounts).every((count) => count === 0) && (
+                        <div className="friends-widget-empty"><MessageCircle size={21} /><p>Aucune conversation récente.</p></div>
+                      )}
                     </div>
                   </>
                 )}
