@@ -5715,8 +5715,8 @@ function DirectMessageView({
               <X size={16} />
             </button>
             <div className="dm-profile-banner" style={profileBannerStyle(
-              profile?.banner ?? '',
-              profile?.bannerColor ?? '#34314e',
+              profile?.banner || friendAppearance?.banner || '',
+              profile?.bannerColor || friendAppearance?.bannerColor || '#34314e',
               friendAppearance?.bannerScale ?? 1,
               friendAppearance?.bannerPositionX ?? 50,
               friendAppearance?.bannerPositionY ?? 50,
