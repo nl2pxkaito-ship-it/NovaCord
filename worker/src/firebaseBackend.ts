@@ -1626,8 +1626,8 @@ async function sendInvitationSystemMessage(
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(communityId) || !targetUid || targetUid.length > 128 || targetUid === user.uid) {
     throw new HttpError(400, 'Les informations d’invitation sont invalides.')
   }
-  const isCustomInvite = /^[a-z0-9_-]{3,32}$/i.test(inviteValue)
   const isStandardInvite = /^[A-F0-9]{16}$/i.test(inviteValue)
+  const isCustomInvite = !isStandardInvite && /^[a-z0-9_-]{3,32}$/i.test(inviteValue)
   if (!isCustomInvite && !isStandardInvite) throw new HttpError(400, 'Le lien d’invitation est invalide.')
   const [community, membership, standardInvite] = await Promise.all([
     getCommunity(env, communityId),
