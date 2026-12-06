@@ -5334,10 +5334,13 @@ function FriendsView({
                             <small>@{friend.handle}</small>
                             {spotifyActivities[friend.id] && (
                               <b className="friends-widget-friend-listening">
-                                <span className="friends-widget-spotify-bars" aria-hidden="true"><i /><i /><i /></span>
+                                {spotifyActivities[friend.id]?.coverUrl
+                                  ? <img src={spotifyActivities[friend.id]?.coverUrl ?? ''} alt="" />
+                                  : <span className="friends-widget-spotify-bars" aria-hidden="true"><i /><i /><i /></span>}
                                 <span>
                                   <small>Écoute sur Spotify</small>
                                   <strong>{spotifyActivities[friend.id]?.title}</strong>
+                                  <em>{spotifyActivities[friend.id]?.artist}</em>
                                 </span>
                               </b>
                             )}
