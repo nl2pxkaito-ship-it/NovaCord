@@ -5056,10 +5056,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                   <div className="friend-search-result" key={result.id}>
                     <div
                       className="friend-search-banner"
-                      style={profileBannerStyle(result.banner, result.bannerColor, result.bannerScale, result.bannerPositionX, result.bannerPositionY)}
+                      style={profileBannerStyle(result.banner ?? '', result.bannerColor ?? '#34314e', result.bannerScale ?? 1, result.bannerPositionX ?? 50, result.bannerPositionY ?? 50)}
                     />
                     <ProfileAvatar
-                      image={result.avatar}
+                      image={result.avatar ?? ''}
                       overlay=""
                       frame="none"
                       effect="none"

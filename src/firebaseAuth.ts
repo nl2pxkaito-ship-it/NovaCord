@@ -1522,7 +1522,7 @@ export async function downloadFirebaseMessageAttachment(id: string): Promise<Blo
 }
 
 export async function fetchFriendsDashboardPreferences(): Promise<Array<{ id: string; size: 'normal' | 'wide' }> | null> {
-  const result = await requestFirebaseBackend('/api/backend/friends-dashboard/get')
+  const result = await requestFirebaseBackend('/api/backend/friends-dashboard/get', undefined)
   if (!isRecord(result)) throw new Error('La disposition des widgets est invalide.')
   if (result.widgets === null) return null
   if (!Array.isArray(result.widgets)) throw new Error('La disposition des widgets est invalide.')
