@@ -5302,7 +5302,19 @@ function FriendsView({
                             className="friends-widget-avatar"
                             backgroundColor={friend.color}
                           />
-                          <span><strong>{friend.name}</strong><small>@{friend.handle}</small></span>
+                          <span className="friends-widget-friend-copy">
+                            <strong>{friend.name}</strong>
+                            <small>@{friend.handle}</small>
+                            {spotifyActivities[friend.id] && (
+                              <b className="friends-widget-friend-listening">
+                                <span className="friends-widget-spotify-bars" aria-hidden="true"><i /><i /><i /></span>
+                                <span>
+                                  <small>Écoute sur Spotify</small>
+                                  <strong>{spotifyActivities[friend.id]?.title}</strong>
+                                </span>
+                              </b>
+                            )}
+                          </span>
                         </button>
                       ))}
                       {friends.length === 0 && <p>Aucun ami pour le moment.</p>}
