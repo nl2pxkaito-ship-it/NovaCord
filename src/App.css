@@ -1637,9 +1637,14 @@ button { border: 0; color: inherit; background: none; }
 .remove-friend-button:hover { background:rgba(237,66,69,.12);color:#ff8588; }
 .friend-dialog .dialog-submit:disabled { opacity:.5;cursor:not-allowed; }
 .friend-search-notice { margin:11px 0 0!important;color:#c9c2ff!important;font-size:10px!important;line-height:1.45; }
-.friend-search-result { min-height:53px;margin-top:8px;padding:7px;border:1px solid var(--line);border-radius:8px;display:flex;align-items:center;gap:9px; }
-.friend-search-result .friend-card-avatar { width:32px;height:32px;flex:0 0 auto; }
-.friend-search-result > span:nth-child(2) { min-width:0;flex:1;display:grid;gap:3px; }
+.friend-search-result { position:relative;isolation:isolate;min-height:92px;margin-top:10px;padding:10px;border:1px solid rgba(255,255,255,.09);border-radius:10px;overflow:hidden;display:flex;align-items:center;gap:10px;background:#242631 }
+.friend-search-banner { position:absolute;z-index:-2;inset:0;background-position:center;background-size:cover;background-color:#34314e }
+.friend-search-banner::after { position:absolute;inset:0;content:"";background:linear-gradient(90deg,rgba(18,19,27,.82),rgba(18,19,27,.42)),linear-gradient(180deg,rgba(18,19,27,.05),rgba(18,19,27,.52)) }
+.friend-search-avatar { width:54px;height:54px;flex:0 0 54px;border:2px solid rgba(255,255,255,.16);box-shadow:0 8px 18px rgba(0,0,0,.24) }
+.friend-search-copy { min-width:0;flex:1;display:grid;gap:4px;text-shadow:0 1px 8px rgba(0,0,0,.8) }
+.friend-search-result > .friend-search-avatar,
+.friend-search-result > .friend-search-copy,
+.friend-search-result > button { position:relative;z-index:1 }
 .friend-search-result strong { overflow:hidden;font-size:10px;text-overflow:ellipsis;white-space:nowrap; }
 .friend-search-result small { overflow:hidden;color:var(--muted);font-size:8px;text-overflow:ellipsis;white-space:nowrap; }
 .friend-search-result button { min-height:28px;padding:0 8px;border-radius:6px;background:#7967df;color:white;font-size:9px; }

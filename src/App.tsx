@@ -5049,8 +5049,22 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 const alreadyRequested = friendRequestSentIds.includes(result.id)
                 return (
                   <div className="friend-search-result" key={result.id}>
-                    <span className="friend-card-avatar" style={{ backgroundColor: '#806cff' }}>{result.name.slice(0, 2).toUpperCase()}</span>
-                    <span><strong>{result.name}</strong><small>@{result.handle} · {result.publicId}</small></span>
+                    <div
+                      className="friend-search-banner"
+                      style={profileBannerStyle(result.banner, result.bannerColor, result.bannerScale, result.bannerPositionX, result.bannerPositionY)}
+                    />
+                    <ProfileAvatar
+                      image={result.avatar}
+                      overlay=""
+                      frame="none"
+                      effect="none"
+                      effectColor="#806cff"
+                      fallback={result.name.slice(0, 2).toUpperCase()}
+                      className="friend-search-avatar"
+                      backgroundColor="#806cff"
+                      label={`Profil de ${result.name}`}
+                    />
+                    <span className="friend-search-copy"><strong>{result.name}</strong><small>@{result.handle} · {result.publicId}</small></span>
                     <button type="button" disabled={isFriend || alreadyRequested || friendActionPendingId === result.id} onClick={() => void requestFriendship(result)}>
                       {isFriend ? 'Déjà ami' : alreadyRequested ? 'Envoyée' : friendActionPendingId === result.id ? 'Envoi…' : 'Ajouter'}
                     </button>

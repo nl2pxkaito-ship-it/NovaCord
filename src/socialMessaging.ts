@@ -44,6 +44,12 @@ export type FirebaseUserSearchResult = {
   name: string
   handle: string
   publicId: string
+  avatar: string
+  banner: string
+  bannerColor: string
+  bannerScale: number
+  bannerPositionX: number
+  bannerPositionY: number
 }
 
 export type DirectMessage = {
@@ -980,7 +986,18 @@ export async function searchFirebaseUsers(searchInput: string, currentUid: strin
       ) {
         throw new Error('Un profil utilisateur trouvé dans Firestore est invalide.')
       }
-      return { id: user.id, name: profile.nickname, handle: profile.username, publicId: profile.publicId }
+      return {
+        id: user.id,
+        name: profile.nickname,
+        handle: profile.username,
+        publicId: profile.publicId,
+        avatar: typeof profile.avatar === 'string' ? profile.avatar : '',
+        banner: typeof profile.banner === 'string' ? profile.banner : '',
+        bannerColor: typeof profile.bannerColor === 'string' ? profile.bannerColor : '#34314e',
+        bannerScale: typeof profile.bannerScale === 'number' ? profile.bannerScale : 1,
+        bannerPositionX: typeof profile.bannerPositionX === 'number' ? profile.bannerPositionX : 50,
+        bannerPositionY: typeof profile.bannerPositionY === 'number' ? profile.bannerPositionY : 50,
+      }
     })
   return matches
 }
