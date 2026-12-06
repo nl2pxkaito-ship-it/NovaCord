@@ -2443,9 +2443,48 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       setProfileSaveError('')
       setProfileSyncReady(true)
     } else {
-      setProfile((current) => current.handle === publicProfile.handle
-        ? current
-        : { ...current, handle: publicProfile.handle })
+      setProfile((current) => ({
+        ...current,
+        name: publicProfile.name,
+        handle: publicProfile.handle,
+        about: publicProfile.about,
+        status: publicProfile.status,
+        level: publicProfile.accountLevel,
+      }))
+      setProfileAppearance((current) => ({
+        ...current,
+        avatar: publicProfile.avatar,
+        avatarOverlay: publicProfile.avatarOverlay,
+        avatarFrame: publicProfile.avatarFrame,
+        avatarEffect: publicProfile.avatarEffect,
+        effectColor: publicProfile.effectColor,
+        avatarScale: publicProfile.avatarScale,
+        avatarPositionX: publicProfile.avatarPositionX,
+        avatarPositionY: publicProfile.avatarPositionY,
+        bannerImage: publicProfile.banner === publicProfile.avatar ? '' : publicProfile.banner,
+        bannerColor: publicProfile.bannerColor,
+        bannerScale: publicProfile.bannerScale,
+        bannerPositionX: publicProfile.bannerPositionX,
+        bannerPositionY: publicProfile.bannerPositionY,
+        nameColor: publicProfile.nameColor,
+        nameStyle: publicProfile.nameStyle,
+        nameSize: publicProfile.nameSize,
+        nameWeight: publicProfile.nameWeight,
+        nameEffect: publicProfile.nameEffect,
+        nameGradientEnd: publicProfile.nameGradientEnd,
+        nameDecoration: publicProfile.nameDecoration,
+        badgeStyle: publicProfile.badgeStyle,
+        statsStyle: publicProfile.statsStyle,
+        themeColor: publicProfile.themeColor,
+        textColor: publicProfile.textColor,
+        cardGradientStart: publicProfile.cardGradientStart,
+        cardGradientEnd: publicProfile.cardGradientEnd,
+        cardBorderColor: publicProfile.cardBorderColor,
+        cardBorderWidth: publicProfile.cardBorderWidth,
+        cardRadius: publicProfile.cardRadius,
+        cardOpacity: publicProfile.cardOpacity,
+        cardShadow: publicProfile.cardShadow,
+      }))
     }
   }, (error) => {
     console.error('Impossible de synchroniser ton nom d’utilisateur.', error)
