@@ -2279,7 +2279,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const dmFriendBadges = new Set<BadgeId>(activeDmFriend ? badgeAssignments[activeDmFriend.id] ?? [] : [])
   if (activeDmFriend?.id === NOVACORD_SYSTEM_UID) dmFriendBadges.add('bot')
   if (activeDmFriend?.id === OWNER_FIREBASE_UID) dmFriendBadges.add('owner')
-  const hasStaffAccess = isOwner || currentBadges.has('moderator')
+  const hasStaffAccess = isOwner
+    || currentBadges.has('owner')
+    || currentBadges.has('manager-staff')
+    || currentBadges.has('admin')
+    || currentBadges.has('moderator')
+    || currentBadges.has('support')
   const canManageBadges = isOwner || currentBadges.has('owner')
   const canManageStaffBadges = currentBadges.has('manager-staff')
   const canDeleteAnyServer = hasGlobalCommunityDeleteAccess([...currentBadges]) || isOwner

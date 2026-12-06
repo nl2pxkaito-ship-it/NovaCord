@@ -219,10 +219,20 @@ async function authenticate(request: Request, env: Env): Promise<AuthenticatedUs
   }
 }
 
-function requireStaff(user: AuthenticatedUser): void {
-  if (user.uid !== rootOwnerUid && !user.staff) {
-    throw new HttpError(403, 'Une autorisation staff est nécessaire.')
+async function requireStaff(env: Env, user: AuthenticatedUser): Promise<Set<string>> {
+  if (user.uid === rootOwnerUid) return new Set(['owner'])
+  const badges = await getUserBadges(env, user.uid)
+  if (
+    user.staff
+    || badges.has('owner')
+    || badges.has('manager-staff')
+    || badges.has('admin')
+    || badges.has('moderator')
+    || badges.has('support')
+  ) {
+    return badges
   }
+  throw new HttpError(403, 'Une autorisation staff est nécessaire.')
 }
 
 function accountLevel(activeWarnings: number, permanentlySuspended: boolean): string {
@@ -543,7 +553,7 @@ async function getAccountStatus(request: Request, env: Env): Promise<Response> {
   const data = await readJson(request)
   const targetUid = typeof data.targetUid === 'string' ? data.targetUid.trim() : user.uid
   if (!targetUid || targetUid.length > 128) throw new HttpError(400, 'Identifiant Firebase invalide.')
-  if (targetUid !== user.uid) requireStaff(user)
+  if (targetUid !== user.uid) await requireStaff(env, user)
 
   const [account, infractions] = await Promise.all([
     env.DB.prepare(
@@ -612,7 +622,7 @@ async function recordLoginIp(request: Request, env: Env): Promise<Response> {
 
 async function getStaffAccountDetails(request: Request, env: Env): Promise<Response> {
   const user = await authenticate(request, env)
-  requireStaff(user)
+  await requireStaff(env, user)
   const data = await readJson(request)
   const targetUid = typeof data.targetUid === 'string' ? data.targetUid.trim() : ''
   if (!targetUid || targetUid.length > 128) throw new HttpError(400, 'Identifiant Firebase cible invalide.')
@@ -751,7 +761,7 @@ async function sendModerationSystemMessage(
 
 async function moderateAccount(request: Request, env: Env): Promise<Response> {
   const staff = await authenticate(request, env)
-  requireStaff(staff)
+  await requireStaff(env, staff)
   const data = await readJson(request)
   const targetUid = typeof data.targetUid === 'string' ? data.targetUid.trim() : ''
   const action = data.action
