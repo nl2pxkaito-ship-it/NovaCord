@@ -167,7 +167,7 @@ async function createCheckout(request: Request, env: Env): Promise<Response> {
     throw new HttpError(400, 'Sélectionne une offre Nitro valide.')
   }
   if (plan === 'perqui' && await hasFreeNitroEntitlement(uid, idToken, env.FIREBASE_PROJECT_ID)) {
-    throw new HttpError(409, 'Nitro Perqui est offert gratuitement avec le badge Owner.')
+    throw new HttpError(409, 'Nova Low est offert gratuitement avec le badge Owner.')
   }
   const existing = await getSubscription(env, uid)
   if (existing?.plan

@@ -905,10 +905,10 @@ const badgeCatalog: { id: BadgeId; icon: string; image?: string; name: string; d
   { id: 'tenure', icon: '🌳', image: '/badges/tenure.png', name: 'Ancienneté du compte', description: 'Attribué aux comptes fidèles depuis au moins un an.' },
   { id: 'booster', icon: '🔷', image: '/badges/booster.png', name: 'Booster de serveur', description: 'Nécessite un Nitro actif et un serveur boosté.' },
   { id: 'nitro', icon: '💎', name: 'Nitro', description: 'Attribué avec une offre Nitro ou gratuitement avec le badge Owner.' },
-  { id: 'nitro-perqui', icon: '🏆', image: '/badges/nitro-perqui.png', name: 'Nitro Perqui', description: 'Offre Nitro Perqui attribuée à ce compte.' },
-  { id: 'nitro-deluxe', icon: '💎', image: '/badges/nitro-deluxe.png', name: 'Nitro Deluxe', description: 'Offre Nitro Deluxe attribuée à ce compte.' },
-  { id: 'nitro-kaitoune', icon: '🔷', image: '/badges/nitro-kaitoune.png', name: 'Nitro Kaitoune', description: 'Offre Nitro Kaitoune attribuée à ce compte.' },
-  { id: 'exclusive', icon: '✨', image: '/badges/exclusive.png', name: 'Badge exclusif', description: 'Inclus avec les offres Perqui et Deluxe.' },
+  { id: 'nitro-perqui', icon: '🏆', image: '/badges/nitro-perqui.png', name: 'Nova Low', description: 'Abonnement Nova Low attribué à ce compte.' },
+  { id: 'nitro-deluxe', icon: '💎', image: '/badges/nitro-deluxe.png', name: 'Nova Mid', description: 'Abonnement Nova Mid attribué à ce compte.' },
+  { id: 'nitro-kaitoune', icon: '🔷', image: '/badges/nitro-kaitoune.png', name: 'Nova High', description: 'Abonnement Nova High attribué à ce compte.' },
+  { id: 'exclusive', icon: '✨', image: '/badges/exclusive.png', name: 'Badge exclusif', description: 'Inclus avec les abonnements Nova Low et Nova Mid.' },
   { id: 'mutual', icon: '🤝', image: '/badges/mutual.png', name: 'Amis en commun', description: 'Attribué dès qu’au moins un ami est enregistré.' },
   { id: 'bot', icon: '🤖', image: '/badges/bot.png', name: 'Bot', description: 'Badge administré manuellement par le propriétaire ou un détenteur du badge Owner.' },
   { id: 'partner', icon: '🌐', image: '/badges/partner.png', name: 'Partenaire', description: 'Badge administré manuellement par le propriétaire ou un détenteur du badge Owner.' },
@@ -1013,7 +1013,7 @@ function ProfileBadgeIcon({ badge, nitroPlan }: {
 const nitroPlans: { id: NitroPlan; name: string; icon: string; image: string; price: string; features: string[] }[] = [
   {
     id: 'perqui',
-    name: 'Le Perqui',
+    name: 'Nova Low',
     icon: '🏆',
     image: '/badges/nitro-perqui.png',
     price: '9,99 €',
@@ -1021,7 +1021,7 @@ const nitroPlans: { id: NitroPlan; name: string; icon: string; image: string; pr
   },
   {
     id: 'deluxe',
-    name: 'Le Deluxe',
+    name: 'Nova Mid',
     icon: '💎',
     image: '/badges/nitro-deluxe.png',
     price: '5,99 €',
@@ -1029,7 +1029,7 @@ const nitroPlans: { id: NitroPlan; name: string; icon: string; image: string; pr
   },
   {
     id: 'kaitoune',
-    name: 'Le Kaitoune',
+    name: 'Nova High',
     icon: '🔷',
     image: '/badges/nitro-kaitoune.png',
     price: '2,99 €',
@@ -8924,7 +8924,7 @@ function ServerSettingsView({
                 <button className="server-settings-action" disabled={actionLoading || boostStatus.boostCount === 0} onClick={() => void changeBoostAllocation(false)}>Retirer un boost</button>
               </div>
               <p className="server-settings-note">
-                Ton quota dépend de ton offre Nitro : Kaitoune inclut 1 boost, Deluxe 2 et Perqui 3. Tu peux les répartir entre plusieurs serveurs.
+                Ton quota dépend de ton abonnement : Nova High inclut 1 boost, Nova Mid 2 et Nova Low 3. Tu peux les répartir entre plusieurs serveurs.
               </p>
             </section>
           )}
@@ -9927,7 +9927,7 @@ function SettingsView({
           : adminNitroDurationMonths % 12 === 0
             ? `pour ${adminNitroDurationMonths / 12} ans`
             : `pour ${adminNitroDurationMonths} mois`
-      setAdminNotice(`Nitro ${adminNitroPlan === 'perqui' ? 'Perqui' : adminNitroPlan === 'deluxe' ? 'Deluxe' : 'Kaitoune'} attribué à ${targetId} ${durationLabel}.`)
+      setAdminNotice(`${adminNitroPlan === 'perqui' ? 'Nova Low' : adminNitroPlan === 'deluxe' ? 'Nova Mid' : 'Nova High'} attribué à ${targetId} ${durationLabel}.`)
     } catch (error) {
       setAdminNotice(error instanceof Error ? error.message : 'Impossible d’attribuer ce Nitro.')
     }
@@ -10180,7 +10180,7 @@ function SettingsView({
                   <h3>Offres Nitro</h3>
                   <p className="account-settings-note">
                     {nitroIsFree
-                      ? 'Votre abonnement gratuit Perqui est offert avec le badge Owner. Vous pouvez aussi gérer un abonnement Stripe existant.'
+                      ? 'Votre abonnement gratuit Nova Low est offert avec le badge Owner. Vous pouvez aussi gérer un abonnement Stripe existant.'
                       : 'Choisissez une offre Nitro et payez mensuellement via Stripe.'}
                   </p>
                   {nitroSubscriptionLoading && <p className="account-settings-note" role="status">Vérification de l’abonnement…</p>}
@@ -10282,9 +10282,9 @@ function SettingsView({
                     <button className="badge-admin-submit" onClick={() => void assignBadge()}>Attribuer le badge</button>
                     <label>Offre Nitro à attribuer
                       <select value={adminNitroPlan} onChange={(event) => setAdminNitroPlan(event.target.value as NitroPlan)}>
-                        <option value="perqui">Nitro Perqui</option>
-                        <option value="deluxe">Nitro Deluxe</option>
-                        <option value="kaitoune">Nitro Kaitoune</option>
+                        <option value="perqui">Nova Low</option>
+                        <option value="deluxe">Nova Mid</option>
+                        <option value="kaitoune">Nova High</option>
                       </select>
                     </label>
                     <label>Durée du Nitro
