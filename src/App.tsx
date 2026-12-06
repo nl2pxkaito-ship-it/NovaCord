@@ -5310,11 +5310,11 @@ function DirectMessageView({
             const isFriendMessage = message.senderUid === friend.id
               || (message.senderUid !== currentUserId && message.author === friendName)
             const isSystemMessage = message.senderUid === 'novacord-system'
+            const isOwnMessage = message.senderUid === currentUserId
             const inviteLink = getCommunityInviteLink(message.text)
             const officialMessage = isSystemMessage ? formatOfficialDmMessage(message.text) : null
-            const isOwnDmMessage = !isFriendMessage && !isSystemMessage && message.senderUid === currentUserId
             return (
-            <article className={`message dm-message${isSystemMessage ? ' dm-message-system' : isOwnDmMessage ? ' dm-message-own' : ' dm-message-incoming'}`} key={message.id}>
+            <article className={`message${isSystemMessage ? ' message-system' : ''}${isOwnMessage && !isSystemMessage ? ' message-sent' : ''}`} key={message.id}>
               {isSystemMessage ? (
                 <img className="avatar message-avatar novacord-system-avatar" src="/novacord-bot.png?v=20261204" alt="NovaCord" />
               ) : isFriendMessage ? (
