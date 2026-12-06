@@ -65,11 +65,13 @@ export function createVoiceRoomCode(communityId: string, channelId: string): str
   return `voice_${hash(source, 2166136261)}_${hash(source, 2246822507)}`
 }
 
-function snapshotParticipants(room: Room): ParticipantCard[] {
+function snapshotParticipants(room: Room, participantAvatars: Record<string, string>, localAvatar: string): ParticipantCard[] {
   return [room.localParticipant, ...room.remoteParticipants.values()].map((participant) => ({
     id: participant.identity,
     name: participant.name || 'Membre NovaCord',
-    avatarKey: participant.metadata ?? '',
+    avatarKey: participant.isLocal
+      ? localAvatar
+      : (participantAvatars[participant.metadata ?? ''] || ''),
     isLocal: participant.isLocal,
     speaking: participant.isSpeaking,
     microphoneEnabled: participant.isMicrophoneEnabled,
@@ -127,6 +129,7 @@ export function VoiceRoomView({
   communityId,
   profileName,
   participantAvatars,
+  localAvatar,
   availableSounds,
   customSounds,
   muted,
@@ -138,6 +141,7 @@ export function VoiceRoomView({
   communityId: string
   profileName: string
   participantAvatars: Record<string, string>
+  localAvatar: string
   availableSounds?: string[]
   customSounds?: { id: string; name: string; attachmentId: string }[]
   muted: boolean
@@ -167,10 +171,16 @@ export function VoiceRoomView({
   const soundFileInputRef = useRef<HTMLInputElement>(null)
   const liveKitModuleRef = useRef<typeof import('livekit-client') | null>(null)
   const callbacksRef = useRef({ onJoin, onLeave, onToggleMute })
+  const participantAvatarsRef = useRef(participantAvatars)
+  const localAvatarRef = useRef(localAvatar)
 
   useEffect(() => {
     callbacksRef.current = { onJoin, onLeave, onToggleMute }
   }, [onJoin, onLeave, onToggleMute])
+  useEffect(() => {
+    participantAvatarsRef.current = participantAvatars
+    localAvatarRef.current = localAvatar
+  }, [participantAvatars, localAvatar])
 
   useEffect(() => {
     mountedRef.current = true
@@ -198,7 +208,7 @@ export function VoiceRoomView({
 
   const refreshRoom = (room: Room) => {
     if (roomRef.current !== room) return
-    setParticipants(snapshotParticipants(room))
+    setParticipants(snapshotParticipants(room, participantAvatarsRef.current, localAvatarRef.current))
     setMediaTiles(snapshotMedia(room))
     setCameraEnabled(room.localParticipant.isCameraEnabled)
     setScreenShareEnabled(room.localParticipant.isScreenShareEnabled)
@@ -527,7 +537,9 @@ export function VoiceRoomView({
             {participants.map((participant) => (
               <article className={`voice-participant-card ${participant.speaking ? 'speaking' : ''}`} key={participant.id}>
                 <div className="voice-participant-avatar">
-                  {participantAvatars[participant.avatarKey]
+                  {(/^https?:\/\//.test(participant.avatarKey) || /^data:image\//.test(participant.avatarKey))
+                    ? <img src={participant.avatarKey} alt="" />
+                    : participantAvatars[participant.avatarKey]
                     ? <img src={participantAvatars[participant.avatarKey]} alt="" />
                     : participant.name.slice(0, 2).toUpperCase()}
                 </div>

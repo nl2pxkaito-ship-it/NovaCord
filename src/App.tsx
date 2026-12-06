@@ -4588,6 +4588,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 communityId={activeCommunity.id}
                 profileName={profile.name}
                 participantAvatars={voiceAvatars}
+                localAvatar={profileAppearance.avatar}
                 availableSounds={activeCommunity.soundboard}
                 customSounds={activeCommunity.customSounds}
                 muted={isMuted}
@@ -5328,7 +5329,10 @@ function FriendsView({
                 )}
                 {widget.id === 'official' && (
                   <>
-                    <header><h2>Messages officiels</h2><span><BadgeCheck size={11} /> Vérifié</span></header>
+                    <header className="friends-widget-official-heading">
+                      <h2><span className="friends-widget-official-heading-icon"><Inbox size={13} /></span>Messages officiels</h2>
+                      <span><BadgeCheck size={11} /> Vérifié</span>
+                    </header>
                     <div className="friends-widget-body friends-widget-official-body">
                       {officialContact ? (
                         <button className="friends-widget-official" onClick={() => onMessage(officialContact)}>
