@@ -1485,7 +1485,7 @@ button { border: 0; color: inherit; background: none; }
 .dm-page > .topbar { flex:0 0 58px; }
 .dm-profile-name-trigger { padding:0;background:transparent;color:inherit;font:inherit;font-weight:700;cursor:pointer; }
 .dm-profile-name-trigger:hover { color:#b6aaff; }
-.dm-conversation { width:min(980px,100%);min-width:0;min-height:0;flex:1;margin:0 auto;padding:0 20px 14px;display:flex;flex-direction:column; }
+.dm-conversation { width:min(1180px,100%);min-width:0;min-height:0;flex:1;margin:0 auto;padding:0 20px 14px;display:flex;flex-direction:column; }
 .dm-call-button { color:#a99cff!important; }
 .dm-call-button:disabled { opacity:.4;cursor:not-allowed; }
 .direct-call-toast { position:fixed;z-index:25;right:18px;bottom:18px;max-width:min(420px,calc(100vw - 36px));padding:12px 14px;border:1px solid rgba(128,108,255,.3);border-radius:10px;background:#24232f;color:#f0efff;display:flex;align-items:center;gap:14px;box-shadow:0 12px 34px rgba(0,0,0,.35);font-size:11px; }
@@ -1519,9 +1519,9 @@ button { border: 0; color: inherit; background: none; }
 .dm-messages .message-sent { flex-direction:row-reverse }
 .dm-messages .message-sent .message-body { max-width:min(72%,620px);flex:0 1 auto;display:flex;flex-direction:column;align-items:flex-end }
 .dm-messages .message-sent .message-meta { width:100%;justify-content:flex-end }
-.dm-messages .message-sent .dm-message-content { width:max-content;max-width:100%;margin:2px 0 0;padding:9px 12px;border:1px solid rgba(170,157,255,.18);border-radius:14px 4px 14px 14px;background:linear-gradient(135deg,#7767d7,#6251b8);color:#fff;box-shadow:0 8px 20px rgba(74,57,150,.16);line-height:1.45 }
-.dm-messages .message:not(.message-sent):not(.message-system) .dm-message-content { width:max-content;max-width:min(72%,620px);margin:2px 0 0;padding:9px 12px;border:1px solid rgba(255,255,255,.055);border-radius:4px 14px 14px 14px;background:#292a34;color:#e7e8ef;line-height:1.45 }
-.dm-message-text-wrap { max-width:min(72%,620px);display:grid;gap:5px }
+.dm-messages .message-sent .dm-message-content { width:max-content;max-width:min(78%,760px);margin:2px 0 0;padding:9px 12px;border:1px solid rgba(170,157,255,.18);border-radius:14px 4px 14px 14px;background:linear-gradient(135deg,#7767d7,#6251b8);color:#fff;box-shadow:0 8px 20px rgba(74,57,150,.16);line-height:1.45 }
+.dm-messages .message:not(.message-sent):not(.message-system) .dm-message-content { width:max-content;max-width:min(78%,760px);margin:2px 0 0;padding:9px 12px;border:1px solid rgba(255,255,255,.055);border-radius:4px 14px 14px 14px;background:#292a34;color:#e7e8ef;line-height:1.45 }
+.dm-message-text-wrap { max-width:min(78%,760px);display:grid;gap:5px }
 .dm-messages .message-sent .dm-message-text-wrap { justify-items:end }
 .dm-message-actions { display:flex;align-items:center;gap:4px;opacity:0;transition:opacity .15s ease }
 .dm-messages .message:hover .dm-message-actions,.dm-messages .message:focus-within .dm-message-actions { opacity:1 }
@@ -3513,6 +3513,11 @@ button { border: 0; color: inherit; background: none; }
   }
   .dm-messages {
     min-height:0;
+  }
+  .dm-messages .message-sent .dm-message-content,
+  .dm-messages .message:not(.message-sent):not(.message-system) .dm-message-content,
+  .dm-message-text-wrap {
+    max-width:88%;
   }
   .dm-compose-wrap {
     position:sticky;
