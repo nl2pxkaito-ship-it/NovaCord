@@ -413,8 +413,8 @@ export async function editFirebaseDirectMessage(
   newText: string,
 ): Promise<void> {
   const text = newText.trim()
-  if (!text || text.length > 2000) {
-  throw new Error('Le message ne peut pas être vide et doit contenir au maximum 2 000 caractères.')
+  if (!text || text.length > 10000) {
+  throw new Error('Le message ne peut pas être vide et doit contenir au maximum 10 000 caractères.')
   }
   const db = getFirebaseFirestore()
   const conversationRef = doc(db, 'conversations', directConversationId(uid, friendUid))
@@ -1200,6 +1200,7 @@ export function subscribeFirebaseDirectMessages(
           if (
             typeof data.text !== 'string'
             || typeof data.author !== 'string'
+            || (typeof data.text === 'string' && data.text.length > 10000)
             || (data.attachments !== undefined
               && (!Array.isArray(data.attachments) || data.attachments.length > 5 || !data.attachments.every(isMessageAttachment)))
           ) {
@@ -1236,8 +1237,8 @@ export async function sendFirebaseDirectMessage(
   attachments: MessageAttachment[] = [],
 ): Promise<void> {
   const text = textInput.trim()
-  if ((!text && attachments.length === 0) || text.length > 2000) {
-    throw new Error('Écris un message ou ajoute un fichier; le texte est limité à 2 000 caractères.')
+  if ((!text && attachments.length === 0) || text.length > 10000) {
+    throw new Error('Écris un message ou ajoute un fichier; le texte est limité à 10 000 caractères.')
   }
   if (attachments.length > 5 || !attachments.every(isMessageAttachment)) {
     throw new Error('La liste des pièces jointes est invalide.')

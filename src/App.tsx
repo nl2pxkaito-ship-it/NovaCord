@@ -5257,8 +5257,8 @@ function DirectMessageView({
     const start = input?.selectionStart ?? draft.length
     const end = input?.selectionEnd ?? draft.length
     const nextDraft = `${draft.slice(0, start)}${value}${draft.slice(end)}`
-    if (nextDraft.length > 2000) {
-      setComposerError('Un message ne peut pas dépasser 2 000 caractères.')
+    if (nextDraft.length > 10000) {
+      setComposerError('Un message ne peut pas dépasser 10 000 caractères.')
       return
     }
     setComposerError('')
@@ -5506,7 +5506,7 @@ function DirectMessageView({
                         setComposerError(editError instanceof Error ? editError.message : 'Impossible de modifier ce message.')
                       }
                     }}>
-                      <textarea value={editingMessageText} maxLength={2000} rows={2} onChange={(event) => setEditingMessageText(event.target.value)} autoFocus />
+                      <textarea value={editingMessageText} maxLength={10000} rows={2} onChange={(event) => setEditingMessageText(event.target.value)} autoFocus />
                       <div>
                         <button type="button" onClick={() => { setEditingMessageId(''); setEditingMessageText('') }}>Annuler</button>
                         <button type="submit">Enregistrer</button>
@@ -5642,7 +5642,7 @@ function DirectMessageView({
             <textarea
               ref={messageInputRef}
               value={draft}
-              maxLength={2000}
+              maxLength={10000}
               rows={1}
               onChange={(event) => {
                 onDraftChange(event.target.value)
