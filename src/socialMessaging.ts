@@ -141,6 +141,8 @@ export type FirebasePublicProfile = FirebaseProfileAppearance & {
   about: string
   banner: string
   bannerColor: string
+  gameId?: string
+  gameName?: string
 }
 
 export type FirebaseProfileFrame = {
@@ -748,6 +750,14 @@ export async function updateFirebasePublicProfile(
   }
 }
 
+export async function updateFirebaseGameActivity(gameId: string, gameName: string): Promise<void> {
+  const uid = getFirebaseAuthUid()
+  await updateDoc(doc(getFirebaseFirestore(), 'users', uid), {
+    gameId: gameId.slice(0, 32),
+    gameName: gameName.slice(0, 64),
+  })
+}
+
 export async function updateFirebasePublicProfileSearchVisibility(
   uid: string,
   hideFromSearch: boolean,
@@ -798,6 +808,8 @@ export function subscribeFirebasePublicProfile(
           && (data.avatar.length > 10 * 1024 * 1024
             || (!/^data:image\/gif/i.test(data.avatar) && data.avatar.length > 500_000)))))
       || (data.status !== undefined && (typeof data.status !== 'string' || data.status.length > 60))
+      || (data.gameId !== undefined && (typeof data.gameId !== 'string' || data.gameId.length > 32))
+      || (data.gameName !== undefined && (typeof data.gameName !== 'string' || data.gameName.length > 64))
       || (data.accountLevel !== undefined && (typeof data.accountLevel !== 'number' || !Number.isInteger(data.accountLevel) || data.accountLevel < 1 || data.accountLevel > 100))
       || (data.about !== undefined && (typeof data.about !== 'string' || data.about.length > 190))
       || (data.banner !== undefined && (typeof data.banner !== 'string'
@@ -852,6 +864,8 @@ export function subscribeFirebasePublicProfile(
       hideFromSearch: data.hideFromSearch === true,
       avatar: typeof data.avatar === 'string' ? data.avatar : '',
       status: typeof data.status === 'string' ? data.status : '',
+      gameId: typeof data.gameId === 'string' ? data.gameId : '',
+      gameName: typeof data.gameName === 'string' ? data.gameName : '',
       accountLevel: typeof data.accountLevel === 'number' ? data.accountLevel : 1,
       about: typeof data.about === 'string' ? data.about : '',
       banner: typeof data.banner === 'string' ? data.banner : '',

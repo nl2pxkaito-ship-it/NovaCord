@@ -1,11 +1,27 @@
 import { useEffect, useState } from 'react'
 import { fetchFirebaseAccountStatus, formatFirebaseAccountStatusError, type FirebaseAccountStatus } from './firebaseAuth'
+import { updateFirebaseGameActivity } from './socialMessaging'
 
 type SettingsPage = 'privacy' | 'messaging' | 'notifications'
 type Visibility = 'friends-and-servers' | 'small-servers' | 'friends-only'
 type MediaFilter = 'blur' | 'show' | 'block'
 type SpamFilter = 'all' | 'non-friends' | 'none'
 type GameMessageVisibility = 'all' | 'same-game' | 'none'
+
+export type NovaCordGame = { id: string; name: string; icon: string; accent: string }
+
+export const NOVACORD_GAME_CATALOG: NovaCordGame[] = [
+  { id: 'minecraft', name: 'Minecraft', icon: '🟩', accent: '#64a85a' },
+  { id: 'fortnite', name: 'Fortnite', icon: '⚡', accent: '#6759d9' },
+  { id: 'valorant', name: 'Valorant', icon: 'V', accent: '#ef5f6b' },
+  { id: 'roblox', name: 'Roblox', icon: '◼', accent: '#e0e3ea' },
+  { id: 'league-of-legends', name: 'League of Legends', icon: 'LoL', accent: '#b99a67' },
+  { id: 'gta-v', name: 'Grand Theft Auto V', icon: 'V', accent: '#5fb0a6' },
+  { id: 'rocket-league', name: 'Rocket League', icon: 'RL', accent: '#6ba7df' },
+  { id: 'apex-legends', name: 'Apex Legends', icon: 'A', accent: '#d95c59' },
+  { id: 'genshin-impact', name: 'Genshin Impact', icon: '✦', accent: '#89a9c9' },
+  { id: 'call-of-duty', name: 'Call of Duty', icon: 'COD', accent: '#8f9a72' },
+]
 
 type AccountPreferences = {
   improveNovaCord: boolean
@@ -31,6 +47,7 @@ type AccountPreferences = {
   gameMessages: boolean
   gameInvites: boolean
   gameMessageVisibility: GameMessageVisibility
+  selectedGame: string
   blockedUserIds: string[]
   desktopNotifications: boolean
   soundNotifications: boolean
@@ -61,6 +78,7 @@ const defaultPreferences: AccountPreferences = {
   gameMessages: true,
   gameInvites: true,
   gameMessageVisibility: 'all',
+  selectedGame: '',
   blockedUserIds: [],
   desktopNotifications: true,
   soundNotifications: true,
@@ -80,6 +98,7 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
         || (['filterFriendsMedia', 'filterOtherMedia', 'filterServerMedia'].includes(key) && ['blur', 'show', 'block'].includes(String(preferences[key])))
         || (key === 'spamFilter' && ['all', 'non-friends', 'none'].includes(String(preferences[key])))
         || (key === 'gameMessageVisibility' && ['all', 'same-game', 'none'].includes(String(preferences[key])))
+        || (key === 'selectedGame' && (typeof preferences[key] === 'string'))
   ))
 }
 
@@ -98,6 +117,15 @@ function readPreferences(key: string): AccountPreferences {
 
 function preferenceStorageKey(userId: string): string {
   return `novacord:${userId}:account-preferences`
+}
+
+export function readNovaCordSelectedGame(userId: string): string {
+  try {
+    const preferences = readPreferences(preferenceStorageKey(userId))
+    return preferences.selectedGame
+  } catch {
+    return ''
+  }
 }
 
 function SettingsSwitch({
@@ -168,6 +196,16 @@ export function AccountSettingsExtras({
     setPreferences(updatedPreferences)
     try {
       localStorage.setItem(storageKey, JSON.stringify(updatedPreferences))
+      if (key === 'selectedGame') {
+        const game = NOVACORD_GAME_CATALOG.find((item) => item.id === value)
+        void updateFirebaseGameActivity(typeof value === 'string' ? value : '', game?.name ?? '').catch((error) => {
+          console.error('Impossible d’enregistrer l’activité de jeu.', error)
+          setStorageNotice('Impossible de publier le jeu sur ton profil.')
+        })
+        window.dispatchEvent(new CustomEvent('novacord:game-selection-changed', {
+          detail: { gameId: value },
+        }))
+      }
       setStorageNotice('')
     } catch (error) {
       console.error('Impossible d’enregistrer les préférences du compte.', error)
@@ -424,6 +462,24 @@ function MessagingSettings({
         )}
         {section === 'games' && (
           <>
+            <h2>Jeux connectés</h2>
+            <p className="settings-page-description">Sélectionne le jeu auquel tu joues actuellement pour l’afficher sur ton profil.</p>
+            <div className="game-selection-grid" role="radiogroup" aria-label="Jeu actuellement joué">
+              {NOVACORD_GAME_CATALOG.map((game) => (
+                <button
+                  type="button"
+                  key={game.id}
+                  role="radio"
+                  aria-checked={preferences.selectedGame === game.id}
+                  className={preferences.selectedGame === game.id ? 'selected' : ''}
+                  onClick={() => updatePreference('selectedGame', preferences.selectedGame === game.id ? '' : game.id)}
+                >
+                  <span style={{ background: `${game.accent}22`, color: game.accent }}>{game.icon}</span>
+                  <strong>{game.name}</strong>
+                  {preferences.selectedGame === game.id && <b>Joue actuellement</b>}
+                </button>
+              ))}
+            </div>
             <h2>Messagerie dans les jeux connectés</h2>
             <p className="settings-page-description">Gère les messages et invitations liés à tes jeux connectés.</p>
             <SettingsSwitch title="Autoriser les amis des jeux à m’envoyer des messages privés et des invitations" checked={preferences.gameMessages} onChange={(value) => updatePreference('gameMessages', value)} />

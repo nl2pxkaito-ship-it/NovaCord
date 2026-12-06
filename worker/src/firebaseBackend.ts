@@ -3791,6 +3791,8 @@ async function updatePublicProfileViaAdmin(
     cardGradientEnd: typeof profile.cardGradientEnd === 'string' ? profile.cardGradientEnd : '#251c28',
     cardBorderColor: typeof profile.cardBorderColor === 'string' ? profile.cardBorderColor : '#806cff',
     cardShadow: typeof profile.cardShadow === 'string' ? profile.cardShadow : 'soft',
+    gameId: typeof profile.gameId === 'string' ? profile.gameId.slice(0, 32) : '',
+    gameName: typeof profile.gameName === 'string' ? profile.gameName.slice(0, 64) : '',
   }
 
   const integerFields: Record<string, unknown> = {
@@ -3955,6 +3957,8 @@ async function updatePublicProfileViaAdmin(
     cardRadius: firestoreInteger(integerFields.cardRadius, 18),
     cardOpacity: firestoreInteger(integerFields.cardOpacity, 100),
     cardShadow: firestoreString(stringFields.cardShadow),
+    gameId: firestoreString(stringFields.gameId),
+    gameName: firestoreString(stringFields.gameName),
     accountLevel: firestoreInteger(integerFields.accountLevel, 1),
   }
 

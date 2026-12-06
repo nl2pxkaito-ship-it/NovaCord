@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import AuthView from './AuthView'
 import EmailVerificationView from './EmailVerificationView'
-import { AccountSettingsExtras, AccountStatusSection } from './AccountSettingsExtras'
+import { AccountSettingsExtras, AccountStatusSection, NOVACORD_GAME_CATALOG, readNovaCordSelectedGame } from './AccountSettingsExtras'
 import {
   fetchFirebaseAccountStatus,
   fetchFirebaseOfficialCommunityInvite,
@@ -1979,6 +1979,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [serverMemberProfiles, setServerMemberProfiles] = useState<Record<string, FirebasePublicProfile>>({})
   const [serverMemberSpotifyActivities, setServerMemberSpotifyActivities] = useState<Record<string, ExternalProfileConnection['activity']>>({})
   const [ownSpotifyActivity, setOwnSpotifyActivity] = useState<ExternalProfileConnection['activity']>(null)
+  const [ownGameId, setOwnGameId] = useState(() => readNovaCordSelectedGame(authUser.authUid ?? authUser.id))
   const [serverMessageError, setServerMessageError] = useState('')
   const [isSendingServerMessage, setIsSendingServerMessage] = useState(false)
   const [voiceAvatars, setVoiceAvatars] = useState<Record<string, string>>({})
@@ -2544,6 +2545,22 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     })
     return () => { active = false }
   }, [firebaseUid, hideFromSearch, nitroPlan, nitroSubscriptionLoading])
+
+  useEffect(() => {
+    const refreshGame = (event?: Event) => {
+      const changedGameId = event instanceof CustomEvent && typeof event.detail?.gameId === 'string'
+        ? event.detail.gameId
+        : readNovaCordSelectedGame(firebaseUid)
+      setOwnGameId(changedGameId)
+    }
+    refreshGame()
+    window.addEventListener('novacord:game-selection-changed', refreshGame)
+    window.addEventListener('storage', refreshGame)
+    return () => {
+      window.removeEventListener('novacord:game-selection-changed', refreshGame)
+      window.removeEventListener('storage', refreshGame)
+    }
+  }, [firebaseUid])
 
   useEffect(() => subscribeFirebaseBadgeAssignments(setBadgeAssignments, (error) => {
     console.error('Impossible de synchroniser les badges.', error)
@@ -4465,6 +4482,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           <FriendsView
             friends={visibleFriends}
             ownActivity={ownSpotifyActivity}
+            ownGameId={ownGameId}
             ownStatus={presenceDescription}
             ownPresence={presenceStatus}
             topMessageCounts={topMessageCounts}
@@ -5152,6 +5170,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 function FriendsView({
   friends,
   ownActivity,
+  ownGameId,
   ownStatus,
   ownPresence,
   topMessageCounts,
@@ -5175,6 +5194,7 @@ function FriendsView({
 }: {
   friends: Friend[]
   ownActivity: ExternalProfileConnection['activity']
+  ownGameId: string
   ownStatus: string
   ownPresence: PresenceStatus
   topMessageCounts: Record<string, number>
@@ -5258,6 +5278,7 @@ function FriendsView({
   }
   const availableWidgetIds: FriendWidgetId[] = ['friends', 'myActivity', 'requests', 'activity', 'topVoice', 'topMessages']
   const listeningFriends = friends.filter((friend) => spotifyActivities[friend.id])
+  const ownGame = NOVACORD_GAME_CATALOG.find((game) => game.id === ownGameId) ?? null
   useEffect(() => {
     if (!canCustomizeWidgets) return
     let active = true
@@ -5429,6 +5450,12 @@ function FriendsView({
                           <span className="friends-widget-friend-copy">
                             <strong>{friend.name}</strong>
                             <small>@{friend.handle}</small>
+                            {friendProfiles[friend.id]?.gameName && (
+                              <b className="friends-widget-friend-playing">
+                                <span aria-hidden="true">●</span>
+                                Joue à {friendProfiles[friend.id]?.gameName}
+                              </b>
+                            )}
                             {spotifyActivities[friend.id] && (
                               <b className="friends-widget-friend-listening">
                                 {spotifyActivities[friend.id]?.coverUrl
@@ -5452,7 +5479,16 @@ function FriendsView({
                   <>
                     <header><h2>My activity</h2><Activity size={14} /></header>
                     <div className="friends-widget-body friends-widget-my-activity">
-                      {ownActivity ? (
+                      {ownGame ? (
+                        <div className="friends-widget-my-activity-card friends-widget-playing">
+                          <span className="friends-widget-game-icon" style={{ background: `${ownGame.accent}22`, color: ownGame.accent }}>{ownGame.icon}</span>
+                          <span>
+                            <small><span className="friends-widget-activity-live" /> Joue actuellement</small>
+                            <strong>{ownGame.name}</strong>
+                            <b>Activité NovaCord</b>
+                          </span>
+                        </div>
+                      ) : ownActivity ? (
                         <a
                           className="friends-widget-my-activity-card"
                           href={ownActivity.url ?? undefined}

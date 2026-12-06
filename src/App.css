@@ -1130,6 +1130,13 @@ button { border: 0; color: inherit; background: none; }
 .messaging-settings-content > h3 { margin:30px 0 12px;font-size:13px; }
 .settings-select-row { min-height:56px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.045);display:flex;align-items:center;justify-content:space-between;gap:15px;color:#e5e6eb;font-size:10px; }
 .settings-select-row select,.blocked-user-add select { min-width:150px;min-height:34px;padding:0 9px;border:1px solid rgba(255,255,255,.1);border-radius:6px;background:#272930;color:#e5e6eb;font-size:10px; }
+.game-selection-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0 6px }
+.game-selection-grid button { position:relative;min-height:82px;padding:10px;border:1px solid rgba(255,255,255,.08);border-radius:10px;background:rgba(255,255,255,.025);display:flex;align-items:center;gap:9px;text-align:left;transition:.18s ease }
+.game-selection-grid button:hover { border-color:rgba(128,108,255,.34);background:rgba(128,108,255,.07);transform:translateY(-1px) }
+.game-selection-grid button.selected { border-color:rgba(157,143,255,.58);background:linear-gradient(135deg,rgba(128,108,255,.16),rgba(255,255,255,.035));box-shadow:0 8px 18px rgba(72,58,145,.12) }
+.game-selection-grid button > span { width:42px;height:42px;flex:0 0 42px;border-radius:11px;display:grid;place-items:center;font-size:13px;font-weight:900 }
+.game-selection-grid button > strong { min-width:0;flex:1;font-size:10px;line-height:1.25 }
+.game-selection-grid button > b { position:absolute;right:7px;bottom:6px;color:#b4aaff;font-size:7px }
 .blocked-user-add { margin:20px 0;padding:13px;border:1px solid rgba(255,255,255,.07);border-radius:8px;display:flex;gap:8px; }
 .blocked-user-add select { min-width:0;flex:1; }
 .blocked-user-add button,.blocked-user-row button,.account-status-heading button { min-height:34px;padding:0 11px;border-radius:6px;background:#414249;color:#e8e9ee;font-size:9px;font-weight:650; }
@@ -1582,6 +1589,10 @@ button { border: 0; color: inherit; background: none; }
 .friends-widget-presence { width:46px;height:46px;flex:0 0 46px;border:3px solid rgba(255,255,255,.08);border-radius:50%;background:#54b889;box-shadow:0 8px 18px rgba(84,184,137,.16) }
 .friends-widget-presence.idle { background:#d8a85e }
 .friends-widget-presence.dnd { background:#df6572 }
+.friends-widget-game-icon { width:54px;height:54px;flex:0 0 54px;border-radius:12px;display:grid;place-items:center;font-size:14px;font-weight:900 }
+.friends-widget-playing { background:linear-gradient(135deg,rgba(128,108,255,.16),rgba(36,38,49,.84)) }
+.friends-widget-friend-playing { position:absolute;left:43px;right:7px;bottom:5px;height:22px;padding:0 6px;border:1px solid rgba(128,108,255,.22);border-radius:7px;background:rgba(24,24,36,.94);display:flex!important;align-items:center;gap:5px;color:#cbc3ff;font-size:7.5px!important }
+.friends-widget-friend-playing > span { color:#78dca1 }
 .friends-widget-empty { min-height:105px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#777c8a;text-align:center }
 .friends-widget-empty p { margin:7px 0 0;font-size:9px }
 .friends-widget-official-heading h2 { display:flex;align-items:center;gap:8px }
@@ -3713,6 +3724,7 @@ button { border: 0; color: inherit; background: none; }
   .settings-radio-list {
     gap:8px;
   }
+  .game-selection-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .settings-radio-option {
     align-items:center;
   }

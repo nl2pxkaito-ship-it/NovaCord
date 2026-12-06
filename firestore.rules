@@ -123,7 +123,13 @@ service cloud.firestore {
         && request.resource.data.publicId is string
         && request.resource.data.createdAt is string
         && (!('hideFromSearch' in request.resource.data)
-          || request.resource.data.hideFromSearch is bool);
+          || request.resource.data.hideFromSearch is bool)
+        && (!('gameId' in request.resource.data)
+          || (request.resource.data.gameId is string
+            && request.resource.data.gameId.size() <= 32))
+        && (!('gameName' in request.resource.data)
+          || (request.resource.data.gameName is string
+            && request.resource.data.gameName.size() <= 64));
       allow update: if signedIn()
         && request.auth.uid == uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -134,7 +140,8 @@ service cloud.firestore {
           'nameGradientEnd', 'nameDecoration', 'badgeStyle', 'statsStyle',
           'themeColor', 'textColor', 'cardGradientStart', 'cardGradientEnd', 'cardBorderColor',
           'cardBorderWidth', 'cardRadius', 'cardOpacity', 'cardShadow', 'gamingCardColor',
-          'hideFromSearch', 'termsAcceptedVersion', 'termsAcceptedAt'
+          'hideFromSearch', 'termsAcceptedVersion', 'termsAcceptedAt',
+          'gameId', 'gameName'
         ])
         && request.resource.data.nickname is string
         && request.resource.data.nickname.size() >= 2
