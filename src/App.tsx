@@ -5057,6 +5057,16 @@ function FriendsView({
             <div className="friends-rows">
               {incomingRequests.map((request) => (
                 <article className="friend-card-row" key={request.id}>
+                  <div
+                    className="friend-card-banner"
+                    style={profileBannerStyle(
+                      friendProfiles[request.fromUid]?.banner ?? '',
+                      friendProfiles[request.fromUid]?.bannerColor ?? '#34314e',
+                      friendProfiles[request.fromUid]?.bannerScale ?? 1,
+                      friendProfiles[request.fromUid]?.bannerPositionX ?? 50,
+                      friendProfiles[request.fromUid]?.bannerPositionY ?? 50,
+                    )}
+                  />
                   <ProfileAvatar
                     image={friendProfiles[request.fromUid]?.avatar ?? ''}
                     overlay={friendProfiles[request.fromUid]?.avatarOverlay ?? ''}
@@ -5083,6 +5093,7 @@ function FriendsView({
             <header><h2>Messages officiels</h2><span>NovaCord</span></header>
             <div className="friends-rows">
               <article className="friend-card-row">
+                <div className="friend-card-banner" style={{ backgroundImage: 'linear-gradient(135deg,#806cff,#34314e 55%,#20212a)' }} />
                 <ProfileAvatar image="" overlay="" frame="none" effect="none" effectColor="#7967c8" fallback="NC" className="friend-card-avatar" backgroundColor="#7967c8" label="Compte officiel NovaCord" />
                 <div className="friend-card-identity">
                   <strong>NovaCord <img className="dm-system-bot-badge" src="/badges/bot.png" alt="Bot" /></strong>
@@ -5106,6 +5117,16 @@ function FriendsView({
             <div className="friends-rows">
               {friends.map((friend) => (
                 <article className="friend-card-row" key={friend.id}>
+                  <div
+                    className="friend-card-banner"
+                    style={profileBannerStyle(
+                      friendProfiles[friend.id]?.banner ?? '',
+                      friendProfiles[friend.id]?.bannerColor ?? '#34314e',
+                      friendProfiles[friend.id]?.bannerScale ?? 1,
+                      friendProfiles[friend.id]?.bannerPositionX ?? 50,
+                      friendProfiles[friend.id]?.bannerPositionY ?? 50,
+                    )}
+                  />
                   <ProfileAvatar
                     image={friendProfiles[friend.id]?.avatar ?? ''}
                     overlay={friendProfiles[friend.id]?.avatarOverlay ?? ''}
