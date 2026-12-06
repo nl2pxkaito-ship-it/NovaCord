@@ -51,22 +51,18 @@ function isRoomCode(value: string): boolean {
   return /^[A-Za-z0-9_-]{16,64}$/.test(value.trim())
 }
 
-function createRoomCode(): string {
-  return crypto.randomUUID().replaceAll('-', '')
-}
-
-function readRoomCode(channelId: string): string {
-  const key = `novacord:${channelId}:voice-room-code`
-  try {
-    const saved = localStorage.getItem(key)
-    if (saved && isRoomCode(saved)) return saved
-    const created = createRoomCode()
-    localStorage.setItem(key, created)
-    return created
-  } catch (error) {
-    console.error('Impossible de mémoriser le code du salon vocal.', error)
-    return createRoomCode()
+export function createVoiceRoomCode(communityId: string, channelId: string): string {
+  const hash = (value: string, seed: number) => {
+    let result = seed >>> 0
+    for (let index = 0; index < value.length; index += 1) {
+      result ^= value.charCodeAt(index)
+      result = Math.imul(result, 16777619)
+      result >>>= 0
+    }
+    return result.toString(16).padStart(8, '0')
   }
+  const source = `${communityId}:${channelId}`
+  return `voice_${hash(source, 2166136261)}_${hash(source, 2246822507)}`
 }
 
 function snapshotParticipants(room: Room): ParticipantCard[] {
@@ -152,7 +148,7 @@ export function VoiceRoomView({
   const visibleSoundEffects = availableSounds === undefined
     ? soundEffects.slice(0, 4)
     : soundEffects.filter((sound) => availableSounds.includes(sound.id))
-  const [roomCode, setRoomCode] = useState(() => readRoomCode(channel.id))
+  const roomCode = createVoiceRoomCode(communityId, channel.id)
   const [isConnecting, setIsConnecting] = useState(false)
   const [isConnected, setIsConnected] = useState(false)
   const [cameraEnabled, setCameraEnabled] = useState(false)
@@ -355,18 +351,6 @@ export function VoiceRoomView({
     }
   }
 
-  const saveRoomCode = (value: string) => {
-    setRoomCode(value)
-    setError('')
-    if (!isRoomCode(value)) return
-    try {
-      localStorage.setItem(`novacord:${channel.id}:voice-room-code`, value.trim())
-    } catch (storageError) {
-      console.error('Impossible de mémoriser le code du salon vocal.', storageError)
-      setNotice('Le code fonctionne, mais ne sera pas mémorisé dans ce navigateur.')
-    }
-  }
-
   const playSoundEffect = async (sound: typeof soundEffects[number]) => {
     const room = roomRef.current
     const liveKit = liveKitModuleRef.current
@@ -519,7 +503,7 @@ export function VoiceRoomView({
           </div>
           <label className="voice-room-code">
             Code du salon
-            <span><input aria-label="Code du salon vocal" value={roomCode} onChange={(event) => saveRoomCode(event.target.value)} disabled={isConnected} maxLength={64} /><button title="Copier le code du salon" onClick={() => void copyRoomCode()}><Copy size={15} /></button></span>
+            <span><input aria-label="Code du salon vocal" value={roomCode} readOnly /><button title="Copier le code du salon" onClick={() => void copyRoomCode()}><Copy size={15} /></button></span>
           </label>
         </div>
 

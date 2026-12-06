@@ -172,6 +172,19 @@ const liveKitRoomPattern = /^[A-Za-z0-9_-]{16,64}$/
 const maxPrivateDataAgeMs = 30 * 24 * 60 * 60 * 1000
 let cachedAdminToken: { token: string; expiresAt: number } | null = null
 
+function createVoiceRoomCode(communityId: string, channelId: string): string {
+  const hash = (value: string, seed: number) => {
+    let result = seed >>> 0
+    for (let index = 0; index < value.length; index += 1) {
+      result ^= value.charCodeAt(index)
+      result = Math.imul(result, 16777619) >>> 0
+    }
+    return result.toString(16).padStart(8, '0')
+  }
+  const source = `${communityId}:${channelId}`
+  return `voice_${hash(source, 2166136261)}_${hash(source, 2246822507)}`
+}
+
 function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -951,6 +964,9 @@ async function createVoiceToken(request: Request, env: Env): Promise<Response> {
   const voiceChannel = (communityData.channels as Array<Record<string, unknown>>)
     .find((channel) => channel.id === channelId && channel.type === 'voice')
   if (!voiceChannel) throw new HttpError(404, 'Ce salon vocal n’existe pas.')
+  if (roomName !== createVoiceRoomCode(communityId, channelId)) {
+    throw new HttpError(400, 'Ce code ne correspond pas à ce salon vocal.')
+  }
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(user.uid)))
   const metadata = `u_${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
   return response(await createLiveKitToken(env, crypto.randomUUID(), displayName, roomName, false, metadata))
