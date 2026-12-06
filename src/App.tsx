@@ -2020,7 +2020,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       const cached = localStorage.getItem(`novacord:${firebaseUid}:interface-background`)
       if (cached) {
         const parsed = JSON.parse(cached) as FirebaseInterfaceBackground
-        if (typeof parsed.dataUrl === 'string') setInterfaceBackground(parsed)
+        if (typeof parsed.dataUrl === 'string' && parsed.dataUrl) setInterfaceBackground(parsed)
       }
     } catch {}
     void fetchFirebaseInterfaceBackground()
@@ -3966,7 +3966,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     <main
       className={`app text-zoom-${textZoom}${interfaceBackground ? ' interface-customized' : ''}${hasNitroFeature(nitroPlan, 'customCursor') ? ' perqui-custom-cursor' : ''}`}
       style={interfaceBackground ? {
-        backgroundImage: `linear-gradient(rgba(8,9,17,${interfaceBackground.overlayOpacity / 100}),rgba(8,9,17,${interfaceBackground.overlayOpacity / 100})),url("${interfaceBackground.dataUrl}")`,
+        backgroundImage: `linear-gradient(rgba(8,9,17,${interfaceBackground.overlayOpacity / 100}),rgba(8,9,17,${interfaceBackground.overlayOpacity / 100})), url(${JSON.stringify(interfaceBackground.dataUrl)})`,
         backgroundSize: interfaceBackground.fitMode === 'fill' ? '100% 100%' : interfaceBackground.fitMode,
         backgroundPosition: 'center',
         backgroundRepeat: 'no-repeat',
