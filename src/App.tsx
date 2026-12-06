@@ -5349,15 +5349,19 @@ function DirectMessageView({
             <small>@{friendHandle}</small>
             <p>{friend.id === NOVACORD_SYSTEM_UID ? 'Les alertes de modération et informations officielles seront affichées ici.' : 'C’est le début de votre conversation privée.'}</p>
           </div>
-          {messages.map((message) => {
+          {messages.map((message, messageIndex) => {
             const isFriendMessage = message.senderUid === friend.id
               || (message.senderUid !== currentUserId && message.author === friendName)
             const isSystemMessage = message.senderUid === 'novacord-system'
             const isOwnMessage = message.senderUid === currentUserId
+            const previousMessage = messageIndex > 0 ? messages[messageIndex - 1] : null
+            const hasMessageSeparator = !previousMessage
+              || previousMessage.senderUid !== message.senderUid
+              || (isSystemMessage !== (previousMessage.senderUid === 'novacord-system'))
             const inviteLink = getCommunityInviteLink(message.text)
             const officialMessage = isSystemMessage ? formatOfficialDmMessage(message.text) : null
             return (
-            <article className={`message${isSystemMessage ? ' message-system' : ''}${isOwnMessage && !isSystemMessage ? ' message-sent' : ''}`} key={message.id}>
+            <article className={`message${isSystemMessage ? ' message-system' : ''}${isOwnMessage && !isSystemMessage ? ' message-sent' : ''}${hasMessageSeparator ? ' message-separated' : ''}`} key={message.id}>
               {isSystemMessage ? (
                 <img className="avatar message-avatar novacord-system-avatar" src="/novacord-bot.png?v=20261204" alt="NovaCord" />
               ) : isFriendMessage ? (
