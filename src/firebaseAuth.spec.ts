@@ -18,8 +18,11 @@ const firestoreMocks = vi.hoisted(() => ({
   getFirestore: vi.fn(),
   orderBy: vi.fn(),
   query: vi.fn(),
+  runTransaction: vi.fn(),
   serverTimestamp: vi.fn(),
   setDoc: vi.fn(),
+  transactionGet: vi.fn(),
+  transactionSet: vi.fn(),
 }))
 
 vi.mock('firebase/app', () => ({
@@ -52,6 +55,7 @@ vi.mock('firebase/firestore', () => ({
   getFirestore: firestoreMocks.getFirestore,
   orderBy: firestoreMocks.orderBy,
   query: firestoreMocks.query,
+  runTransaction: firestoreMocks.runTransaction,
   serverTimestamp: firestoreMocks.serverTimestamp,
   setDoc: firestoreMocks.setDoc,
 }))
@@ -96,8 +100,11 @@ describe('Firebase account flows', () => {
     firestoreMocks.getFirestore.mockReset().mockReturnValue({})
     firestoreMocks.orderBy.mockReset().mockReturnValue({})
     firestoreMocks.query.mockReset().mockReturnValue({})
+    firestoreMocks.runTransaction.mockReset()
     firestoreMocks.serverTimestamp.mockReset().mockReturnValue('server-timestamp')
     firestoreMocks.setDoc.mockReset().mockResolvedValue(undefined)
+    firestoreMocks.transactionGet.mockReset()
+    firestoreMocks.transactionSet.mockReset()
   })
 
   afterEach(() => {
@@ -137,6 +144,61 @@ describe('Firebase account flows', () => {
 
     expect(publicId).toMatch(/^\d{18}$/)
     await expect(generatePublicAccountId('firebase-user-id')).resolves.toBe(publicId)
+  })
+
+  it('chooses and saves an available username when the saved name is already reserved', async () => {
+    const uid = 'firebase-user-id'
+    const savedAccount = {
+      id: uid,
+      publicId: '321883390113919495',
+      email: 'member@example.com',
+      username: '5x30',
+      nickname: "L'Aiglze",
+      createdAt: '2026-12-08T19:56:31.000Z',
+    }
+    localStorage.setItem('novacord-firebase-profiles', JSON.stringify({ [uid]: savedAccount }))
+    firebaseMocks.signIn.mockResolvedValue({
+      user: {
+        uid,
+        email: savedAccount.email,
+        emailVerified: true,
+        displayName: savedAccount.nickname,
+        metadata: { creationTime: savedAccount.createdAt },
+      },
+    })
+    firestoreMocks.doc.mockImplementation((_db, ...segments: string[]) => ({ path: segments.join('/') }))
+    firestoreMocks.runTransaction.mockImplementation(async (_db, operation) => operation({
+      get: firestoreMocks.transactionGet,
+      set: firestoreMocks.transactionSet,
+    }))
+    firestoreMocks.transactionGet.mockImplementation(async (reference: { path: string }) => {
+      if (reference.path === 'users/firebase-user-id') {
+        return { exists: () => false, data: () => undefined }
+      }
+      if (reference.path === 'usernames/5x30') {
+        return { exists: () => true, data: () => ({ uid: 'another-user' }) }
+      }
+      return { exists: () => false, data: () => undefined }
+    })
+
+    const { signInFirebaseAccount } = await import('./firebaseAuth')
+    const result = await signInFirebaseAccount('member@example.com', 'a-secure-password')
+    const selectedUsername = '5x30.3901139194950'
+
+    expect(result).toMatchObject({
+      status: 'authenticated',
+      account: { username: selectedUsername },
+    })
+    expect(firestoreMocks.transactionSet).toHaveBeenCalledWith(
+      { path: 'users/firebase-user-id' },
+      expect.objectContaining({ username: selectedUsername, usernameLower: selectedUsername }),
+    )
+    expect(firestoreMocks.transactionSet).toHaveBeenCalledWith(
+      { path: `usernames/${selectedUsername}` },
+      { uid, createdAt: 'server-timestamp' },
+    )
+    expect(JSON.parse(localStorage.getItem('novacord-firebase-profiles') ?? '{}')[uid].username)
+      .toBe(selectedUsername)
   })
 
   it('does not authenticate an account until its email is verified', async () => {

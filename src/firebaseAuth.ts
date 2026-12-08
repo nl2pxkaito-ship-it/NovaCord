@@ -1997,41 +1997,69 @@ function normalizeFirebaseProfileUsername(value: string): { username: string; us
   return { username: username || 'novacord', usernameLower: (username || 'novacord').toLowerCase() }
 }
 
-async function ensureFirebasePublicProfile(uid: string, account: LocalAccount): Promise<void> {
+async function ensureFirebasePublicProfile(uid: string, account: LocalAccount): Promise<string | null> {
   const db = getFirestore(requireFirebaseAuth().app)
   const profileRef = doc(db, 'users', uid)
   const normalized = normalizeFirebaseProfileUsername(account.username)
-  const usernameRef = doc(db, 'usernames', normalized.usernameLower)
-  await runTransaction(db, async (transaction) => {
+  return runTransaction(db, async (transaction) => {
     const [profileSnapshot, usernameSnapshot] = await Promise.all([
       transaction.get(profileRef),
-      transaction.get(usernameRef),
+      transaction.get(doc(db, 'usernames', normalized.usernameLower)),
     ])
-    if (!profileSnapshot.exists()) {
-      transaction.set(profileRef, {
-        username: normalized.username,
-        usernameLower: normalized.usernameLower,
-        nickname: account.nickname || normalized.username,
-        publicId: account.publicId,
-        createdAt: account.createdAt,
-        hideFromSearch: false,
+
+    if (profileSnapshot.exists()) return null
+
+    let username = normalized.username
+    let usernameLower = normalized.usernameLower
+    let reservationSnapshot = usernameSnapshot
+    if (usernameSnapshot.exists() && usernameSnapshot.data()?.uid !== uid) {
+      const identity = (account.publicId || uid).toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12) || 'member'
+      const alternatives = Array.from({ length: 10 }, (_, index) => {
+        const suffix = `${identity}${index.toString(36)}`
+        return `${normalized.username.slice(0, 23 - suffix.length)}.${suffix}`
       })
+      const alternativeSnapshots = await Promise.all(alternatives.map((candidate) =>
+        transaction.get(doc(db, 'usernames', candidate.toLowerCase())),
+      ))
+      const availableIndex = alternativeSnapshots.findIndex((snapshot) =>
+        !snapshot.exists() || snapshot.data()?.uid === uid,
+      )
+      if (availableIndex < 0) {
+        throw new Error('Impossible de trouver un nom d’utilisateur disponible pour le profil Firebase.')
+      }
+      username = alternatives[availableIndex]
+      usernameLower = username.toLowerCase()
+      reservationSnapshot = alternativeSnapshots[availableIndex]
     }
-    if (!usernameSnapshot.exists()) {
-      transaction.set(usernameRef, {
+
+    transaction.set(profileRef, {
+      username,
+      usernameLower,
+      nickname: account.nickname || username,
+      publicId: account.publicId,
+      createdAt: account.createdAt,
+      hideFromSearch: false,
+    })
+    if (!reservationSnapshot.exists()) {
+      transaction.set(doc(db, 'usernames', usernameLower), {
         uid,
         createdAt: serverTimestamp(),
       })
     }
+    return username
   })
 }
 
 async function accountForUser(user: User): Promise<LocalAccount> {
   const savedProfile = readFirebaseProfiles()[user.uid]
   if (savedProfile?.publicId) {
-    const account = { ...savedProfile, authUid: user.uid, email: user.email ?? savedProfile.email }
+    let account = { ...savedProfile, authUid: user.uid, email: user.email ?? savedProfile.email }
     try {
-      await ensureFirebasePublicProfile(user.uid, account)
+      const username = await ensureFirebasePublicProfile(user.uid, account)
+      if (username && username !== account.username) {
+        account = { ...account, username }
+        saveFirebaseProfile(user.uid, account)
+      }
     } catch (error) {
       console.warn('Firebase public profile synchronization is deferred.', error)
     }
@@ -2042,7 +2070,7 @@ async function accountForUser(user: User): Promise<LocalAccount> {
   const legacyProfile = readLegacyProfiles().find((profile) => profile.email.toLowerCase() === email.toLowerCase())
   const fallbackName = email.split('@')[0].replace(/[^a-zA-Z0-9._]/g, '').slice(0, 24) || 'novacord'
   const publicId = savedProfile?.publicId ?? legacyProfile?.publicId ?? await generatePublicAccountId(user.uid)
-  const account: LocalAccount = legacyProfile
+  let account: LocalAccount = legacyProfile
     ? { ...legacyProfile, authUid: user.uid, email, publicId }
     : {
         id: user.uid,
@@ -2055,7 +2083,11 @@ async function accountForUser(user: User): Promise<LocalAccount> {
       }
   saveFirebaseProfile(user.uid, account)
   try {
-    await ensureFirebasePublicProfile(user.uid, account)
+    const username = await ensureFirebasePublicProfile(user.uid, account)
+    if (username && username !== account.username) {
+      account = { ...account, username }
+      saveFirebaseProfile(user.uid, account)
+    }
   } catch (error) {
     console.warn('Firebase public profile synchronization is deferred.', error)
   }
