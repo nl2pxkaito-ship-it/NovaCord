@@ -97,6 +97,7 @@ export type NicknameDecoration = 'none' | 'sparkles' | 'crown' | 'stars' | 'brac
 export type ProfileCardShadow = 'none' | 'soft' | 'glow'
 export type ProfileBadgeStyle = 'subtle' | 'solid' | 'outline'
 export type ProfileStatsStyle = 'pills' | 'cards' | 'minimal'
+export type VoiceDisplayMode = 'classic' | 'avatar'
 
 export type FirebaseProfileAppearance = {
   avatarOverlay: string
@@ -109,6 +110,7 @@ export type FirebaseProfileAppearance = {
   bannerScale: number
   bannerPositionX: number
   bannerPositionY: number
+  voiceDisplayMode: VoiceDisplayMode
   nameColor: string
   nameStyle: NicknameStyle
   nameSize: number
@@ -143,6 +145,13 @@ export type FirebasePublicProfile = FirebaseProfileAppearance & {
   bannerColor: string
   gameId?: string
   gameName?: string
+  desktopActivityEnabled?: boolean
+  desktopActivityKind?: 'game' | 'app'
+  desktopActivityName?: string
+  desktopProcessName?: string
+  desktopUsageSeconds?: number
+  desktopActivityDate?: string
+  desktopActivityUpdatedAt?: string
 }
 
 export type FirebaseProfileFrame = {
@@ -221,7 +230,7 @@ function mapDirectCall(id: string, value: DocumentData): FirebaseDirectCall {
     ? value.createdAt.toMillis()
     : Date.now()
   const isExpiredInvite = value.status === 'ringing'
-    && createdAtMillis <= Date.now() - 3 * 60 * 1000
+    && createdAtMillis <= Date.now() - 60_000
   return {
     id,
     callerUid: value.callerUid,
@@ -239,7 +248,7 @@ export async function createFirebaseDirectCall(
   callerName: string,
 ): Promise<FirebaseDirectCall> {
   if (!callerUid || !calleeUid || callerUid === calleeUid) {
-    throw new Error('Sélectionne un ami valide pour lancer un appel.')
+    throw new Error('Sélectionne une personne valide pour lancer un appel.')
   }
   const id = directConversationId(callerUid, calleeUid)
   const call: FirebaseDirectCall = {
@@ -258,7 +267,7 @@ export async function createFirebaseDirectCall(
       const current = snapshot.data()
       const staleRingingCall = current.status === 'ringing'
         && current.createdAt instanceof Timestamp
-        && current.createdAt.toMillis() <= Date.now() - 3 * 60 * 1000
+        && current.createdAt.toMillis() <= Date.now() - 60_000
       if (current.status === 'ringing' && !staleRingingCall || current.status === 'accepted') {
         throw new Error('Un appel avec cette personne est déjà en cours.')
       }
@@ -313,6 +322,7 @@ export async function updateFirebaseDirectCallStatus(
   callerUid: string,
   calleeUid: string,
   status: Extract<FirebaseDirectCall['status'], 'accepted' | 'declined' | 'cancelled' | 'ended'>,
+  roomName: string,
 ): Promise<void> {
   const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '')
   if (!apiBaseUrl) throw new Error('Le backend NovaCord n’est pas configuré.')
@@ -328,7 +338,7 @@ export async function updateFirebaseDirectCallStatus(
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ action: 'update-direct-call', callId, status }),
+        body: JSON.stringify({ action: 'update-direct-call', callId, status, roomName }),
       })
       lastResult = await lastResponse.json().catch(() => null)
       if (lastResponse.ok) return
@@ -599,6 +609,9 @@ export async function updateFirebasePublicProfile(
       .every((value) => Number.isFinite(value) && value >= 0 && value <= 100)) {
     throw new Error('Le cadrage du profil est invalide.')
   }
+  if (profile.voiceDisplayMode !== 'classic' && profile.voiceDisplayMode !== 'avatar') {
+    throw new Error('L’apparence du profil en vocal est invalide.')
+  }
   if (![profile.nameSize, profile.nameWeight].every(Number.isInteger)
     || profile.nameSize < 18 || profile.nameSize > 40
     || ![400, 500, 600, 700, 800, 900].includes(profile.nameWeight)) {
@@ -653,6 +666,7 @@ export async function updateFirebasePublicProfile(
       bannerScale: profile.bannerScale,
       bannerPositionX: profile.bannerPositionX,
       bannerPositionY: profile.bannerPositionY,
+      voiceDisplayMode: profile.voiceDisplayMode,
       nameColor: profile.nameColor,
       nameStyle: profile.nameStyle,
       nameSize: profile.nameSize,
@@ -725,6 +739,7 @@ export async function updateFirebasePublicProfile(
           bannerScale: profile.bannerScale,
           bannerPositionX: profile.bannerPositionX,
           bannerPositionY: profile.bannerPositionY,
+          voiceDisplayMode: profile.voiceDisplayMode,
           nameColor: profile.nameColor,
           nameStyle: profile.nameStyle,
           nameSize: profile.nameSize,
@@ -810,6 +825,13 @@ export function subscribeFirebasePublicProfile(
       || (data.status !== undefined && (typeof data.status !== 'string' || data.status.length > 60))
       || (data.gameId !== undefined && (typeof data.gameId !== 'string' || data.gameId.length > 32))
       || (data.gameName !== undefined && (typeof data.gameName !== 'string' || data.gameName.length > 64))
+      || (data.desktopActivityEnabled !== undefined && typeof data.desktopActivityEnabled !== 'boolean')
+      || (data.desktopActivityKind !== undefined && (typeof data.desktopActivityKind !== 'string' || !['game', 'app'].includes(data.desktopActivityKind)))
+      || (data.desktopActivityName !== undefined && (typeof data.desktopActivityName !== 'string' || data.desktopActivityName.length > 64))
+      || (data.desktopProcessName !== undefined && (typeof data.desktopProcessName !== 'string' || data.desktopProcessName.length > 128))
+      || (data.desktopUsageSeconds !== undefined && (typeof data.desktopUsageSeconds !== 'number' || !Number.isInteger(data.desktopUsageSeconds) || data.desktopUsageSeconds < 0 || data.desktopUsageSeconds > 86400))
+      || (data.desktopActivityDate !== undefined && (typeof data.desktopActivityDate !== 'string' || data.desktopActivityDate.length > 10))
+      || (data.desktopActivityUpdatedAt !== undefined && typeof data.desktopActivityUpdatedAt !== 'object')
       || (data.accountLevel !== undefined && (typeof data.accountLevel !== 'number' || !Number.isInteger(data.accountLevel) || data.accountLevel < 1 || data.accountLevel > 100))
       || (data.about !== undefined && (typeof data.about !== 'string' || data.about.length > 190))
       || (data.banner !== undefined && (typeof data.banner !== 'string'
@@ -832,6 +854,7 @@ export function subscribeFirebasePublicProfile(
         && (typeof data[key] !== 'number' || !Number.isFinite(data[key]) || data[key] < 1 || data[key] > 2.5))
       || ['avatarPositionX', 'avatarPositionY', 'bannerPositionX', 'bannerPositionY'].some((key) => data[key] !== undefined
         && (typeof data[key] !== 'number' || !Number.isFinite(data[key]) || data[key] < 0 || data[key] > 100))
+      || (data.voiceDisplayMode !== undefined && data.voiceDisplayMode !== 'classic' && data.voiceDisplayMode !== 'avatar')
       || (data.nameStyle !== undefined
         && (typeof data.nameStyle !== 'string' || !['normal', 'bold', 'italic', 'bold-italic', 'underline', 'strike', 'small-caps', 'monospace', 'serif', 'spaced'].includes(data.nameStyle)))
       || (data.nameEffect !== undefined && (typeof data.nameEffect !== 'string' || !['none', 'gradient', 'glow'].includes(data.nameEffect)))
@@ -866,6 +889,14 @@ export function subscribeFirebasePublicProfile(
       status: typeof data.status === 'string' ? data.status : '',
       gameId: typeof data.gameId === 'string' ? data.gameId : '',
       gameName: typeof data.gameName === 'string' ? data.gameName : '',
+      desktopActivityEnabled: data.desktopActivityEnabled === true,
+      desktopActivityKind: data.desktopActivityKind === 'game' || data.desktopActivityKind === 'app' ? data.desktopActivityKind : undefined,
+      desktopActivityName: typeof data.desktopActivityName === 'string' ? data.desktopActivityName : undefined,
+      desktopProcessName: typeof data.desktopProcessName === 'string' ? data.desktopProcessName : undefined,
+      desktopUsageSeconds: typeof data.desktopUsageSeconds === 'number' ? data.desktopUsageSeconds : 0,
+      desktopActivityDate: typeof data.desktopActivityDate === 'string' ? data.desktopActivityDate : undefined,
+      desktopActivityUpdatedAt: data.desktopActivityUpdatedAt?.toDate?.()?.toISOString?.()
+        ?? (typeof data.desktopActivityUpdatedAt === 'string' ? data.desktopActivityUpdatedAt : undefined),
       accountLevel: typeof data.accountLevel === 'number' ? data.accountLevel : 1,
       about: typeof data.about === 'string' ? data.about : '',
       banner: typeof data.banner === 'string' ? data.banner : '',
@@ -882,6 +913,7 @@ export function subscribeFirebasePublicProfile(
       bannerScale: typeof data.bannerScale === 'number' ? data.bannerScale : 1,
       bannerPositionX: typeof data.bannerPositionX === 'number' ? data.bannerPositionX : 50,
       bannerPositionY: typeof data.bannerPositionY === 'number' ? data.bannerPositionY : 50,
+      voiceDisplayMode: data.voiceDisplayMode === 'avatar' ? 'avatar' : 'classic',
       nameColor: typeof data.nameColor === 'string' ? data.nameColor : '#f5f2ff',
       nameStyle: [
         'normal', 'bold', 'italic', 'bold-italic',
@@ -1071,8 +1103,10 @@ export function subscribeFirebaseFriendRequests(
   uid: string,
   onRequests: (requests: FriendRequest[]) => void,
   onError: (error: Error) => void,
+  direction: 'incoming' | 'outgoing' = 'incoming',
 ): Unsubscribe {
-  return onSnapshot(query(collection(getFirebaseFirestore(), 'friendRequests'), where('toUid', '==', uid)), (snapshot) => {
+  const field = direction === 'incoming' ? 'toUid' : 'fromUid'
+  return onSnapshot(query(collection(getFirebaseFirestore(), 'friendRequests'), where(field, '==', uid)), (snapshot) => {
     try {
       onRequests(snapshot.docs
         .filter((request) => request.data().status === 'pending')
@@ -1085,7 +1119,7 @@ export function subscribeFirebaseFriendRequests(
 
 export async function sendFirebaseFriendRequest(
   account: LocalAccount,
-  target: FirebaseUserSearchResult,
+  target: Pick<FirebaseUserSearchResult, 'id'>,
 ): Promise<void> {
   const uid = account.authUid ?? account.id
   if (uid === target.id) throw new Error('Tu ne peux pas t’ajouter toi-même.')

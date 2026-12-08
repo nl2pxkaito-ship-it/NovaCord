@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>NovaCord Desktop</title>
+    <style>
+      :root { color-scheme: dark; font-family: Inter, Segoe UI, sans-serif; background: #101116; color: #f7f7fb; }
+      body { margin: 0; min-width: 380px; background: linear-gradient(145deg, #171820, #0e0f14); }
+      main { min-height: 100vh; box-sizing: border-box; padding: 28px; }
+      h1 { margin: 0 0 6px; font-size: 24px; }
+      p { color: #aaaebe; }
+      label { display: block; margin-top: 14px; color: #d8dae5; font-size: 13px; }
+      input { width: 100%; box-sizing: border-box; margin-top: 7px; padding: 11px 12px; border: 1px solid #313442; border-radius: 9px; background: #181a22; color: white; }
+      button { width: 100%; margin-top: 16px; padding: 11px 14px; border: 0; border-radius: 9px; background: #806cff; color: white; font-weight: 700; cursor: pointer; }
+      button.secondary { background: #252835; }
+      button:disabled { opacity: .55; cursor: wait; }
+      #status { min-height: 20px; margin-top: 14px; color: #cfd2df; }
+      .row { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+      .row input { width: auto; margin: 0; }
+      #app { display: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>NovaCord Desktop</h1>
+      <p>Partage uniquement l’application ou le jeu actuellement actif.</p>
+      <section id="login">
+        <label>E-mail<input id="email" type="email" autocomplete="email" /></label>
+        <label>Mot de passe<input id="password" type="password" autocomplete="current-password" /></label>
+        <button id="loginButton">Se connecter</button>
+      </section>
+      <section id="app">
+        <div class="row"><input id="enabled" type="checkbox" /><label for="enabled">Partager mon activité</label></div>
+        <button id="toggle">Démarrer</button>
+        <button id="logout" class="secondary">Se déconnecter</button>
+      </section>
+      <div id="status" role="status"></div>
+    </main>
+    <script src="./renderer.js"></script>
+  </body>
+</html>

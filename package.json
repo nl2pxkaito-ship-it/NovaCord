@@ -12,7 +12,15 @@
     "worker:dev": "wrangler dev",
     "worker:deploy": "wrangler deploy",
     "worker:db:create": "wrangler d1 create novacord",
-    "worker:db:migrate": "wrangler d1 migrations apply novacord --remote"
+    "worker:db:migrate": "wrangler d1 migrations apply novacord --remote",
+    "desktop-agent:login": "npm --prefix desktop-agent run login",
+    "desktop-agent:start": "npm --prefix desktop-agent run start",
+    "desktop-agent:logout": "npm --prefix desktop-agent run logout",
+    "pterodactyl-adapter:install": "npm --prefix pterodactyl-adapter install",
+    "pterodactyl-adapter:start": "npm --prefix pterodactyl-adapter start",
+    "pterodactyl-adapter:check": "npm --prefix pterodactyl-adapter run check",
+    "desktop-app:install": "npm --prefix desktop-app install",
+    "desktop-app:build:win": "npm --prefix desktop-app run build:win"
   },
   "dependencies": {
     "firebase": "^13.4.0",

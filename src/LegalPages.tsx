@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from 'react'
 
-export type LegalPageType = 'privacy' | 'terms' | 'legal'
+export type LegalPageType = 'privacy' | 'terms'
 
 const identity = {
   name: (import.meta.env.VITE_LEGAL_ENTITY_NAME as string | undefined)?.trim() || 'À compléter',
@@ -60,7 +60,7 @@ function LegalLayout({ type, title, description, children }: {
   children: ReactNode
 }) {
   useEffect(() => {
-    setSeo(title, description, `/${type === 'legal' ? 'legal' : type}`)
+    setSeo(title, description, `/${type}`)
     const previousHtmlOverflow = document.documentElement.style.overflow
     const previousBodyOverflow = document.body.style.overflow
     document.documentElement.style.overflow = 'auto'
@@ -82,7 +82,6 @@ function LegalLayout({ type, title, description, children }: {
         <nav aria-label="Documents légaux">
           <a className={type === 'privacy' ? 'active' : ''} href="/privacy">Confidentialité</a>
           <a className={type === 'terms' ? 'active' : ''} href="/terms">CGU</a>
-          <a className={type === 'legal' ? 'active' : ''} href="/legal">Mentions légales</a>
         </nav>
       </header>
 
@@ -113,13 +112,6 @@ function LegalLayout({ type, title, description, children }: {
               <a href="#contact">Contact</a>
             </>
           )}
-          {type === 'legal' && (
-            <>
-              <a href="#editeur">Éditeur</a>
-              <a href="#hebergement">Hébergement</a>
-              <a href="#contact">Contact</a>
-            </>
-          )}
         </aside>
 
         <article className="legal-document" id="document">
@@ -139,9 +131,8 @@ function LegalLayout({ type, title, description, children }: {
           <a href="/privacy">Politique de confidentialité</a>
           <a href="/terms">Conditions d’utilisation</a>
           {identity.email === 'À compléter'
-            ? <a href="/legal">Contact</a>
+            ? <a href="/terms#contact">Contact</a>
             : <a href={`mailto:${identity.email}`}>Contact</a>}
-          <a href="/legal">Mentions légales</a>
         </nav>
         <small>{baseUrl}</small>
       </footer>
@@ -322,30 +313,3 @@ export function TermsPage() {
   )
 }
 
-export function LegalNoticePage() {
-  return (
-    <LegalLayout
-      type="legal"
-      title="Mentions légales"
-      description="Informations concernant l’identité de l’éditeur, l’hébergement et les modalités de contact de NovaCord."
-    >
-      <section id="editeur">
-        <h2>Éditeur du site</h2>
-        <p><strong>Nom ou raison sociale :</strong> {identity.name}</p>
-        <p><strong>Adresse :</strong> {identity.address}</p>
-        <p><strong>SIRET ou identifiant d’entreprise :</strong> {identity.registration}</p>
-        <p><strong>E-mail :</strong> {identity.email}</p>
-        <IdentityNotice />
-      </section>
-      <section id="hebergement">
-        <h2>Hébergement technique</h2>
-        <p>L’application publique est actuellement déployée sur Vercel à l’adresse configurée : <strong>{publicAppUrl()}</strong>.</p>
-        <p>Le backend API est hébergé via Cloudflare Workers. Les données de service peuvent être stockées dans Firebase, Cloudflare D1, Cloudflare R2 ou d’autres prestataires décrits dans la politique de confidentialité.</p>
-      </section>
-      <section id="contact">
-        <h2>Contact</h2>
-        <p>Pour toute demande légale, technique ou relative à un compte : <strong>{identity.email}</strong>.</p>
-      </section>
-    </LegalLayout>
-  )
-}

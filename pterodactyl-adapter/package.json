@@ -1,0 +1,15 @@
+{
+  "name": "novacord-pterodactyl-adapter",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "check": "node --check src/index.js && node --check src/syncPlan.js",
+    "test": "node --test src/syncPlan.node.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.930.0",
+    "adm-zip": "^0.5.16",
+    "ws": "^8.18.3"
+  }
+}

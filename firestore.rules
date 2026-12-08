@@ -136,7 +136,7 @@ service cloud.firestore {
           'nickname', 'username', 'usernameLower', 'avatar', 'status', 'accountLevel', 'about',
           'banner', 'bannerColor', 'avatarOverlay', 'avatarFrame', 'avatarEffect', 'effectColor',
           'avatarScale', 'avatarPositionX', 'avatarPositionY', 'bannerScale', 'bannerPositionX',
-          'bannerPositionY', 'nameColor', 'nameStyle', 'nameSize', 'nameWeight', 'nameEffect',
+          'bannerPositionY', 'voiceDisplayMode', 'nameColor', 'nameStyle', 'nameSize', 'nameWeight', 'nameEffect',
           'nameGradientEnd', 'nameDecoration', 'badgeStyle', 'statsStyle',
           'themeColor', 'textColor', 'cardGradientStart', 'cardGradientEnd', 'cardBorderColor',
           'cardBorderWidth', 'cardRadius', 'cardOpacity', 'cardShadow', 'gamingCardColor',
@@ -146,6 +146,8 @@ service cloud.firestore {
         && request.resource.data.nickname is string
         && request.resource.data.nickname.size() >= 2
         && request.resource.data.nickname.size() <= 32
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['voiceDisplayMode'])
+          || request.resource.data.voiceDisplayMode in ['classic', 'avatar'])
         && (!('termsAcceptedVersion' in request.resource.data)
           || request.resource.data.termsAcceptedVersion is string)
         && (!('termsAcceptedAt' in request.resource.data)
@@ -354,11 +356,8 @@ service cloud.firestore {
         return signedIn() && request.auth.uid in resource.data.memberUids;
       }
 
-      allow get: if !exists(
-        /databases/$(database)/documents/directCalls/$(callId)
-      ) || areCallMembers();
-      allow list: if signedIn() && resource.data.calleeUid == request.auth.uid;
-      allow create: if signedIn()
+      function validNewCall() {
+        return signedIn()
         && request.resource.data.keys().hasOnly([
           'callerUid', 'calleeUid', 'callerName', 'roomName', 'memberUids', 'status', 'createdAt'
         ])
@@ -384,50 +383,25 @@ service cloud.firestore {
         && request.resource.data.roomName.matches('^[A-Za-z0-9_-]{16,64}$')
         && request.resource.data.status == 'ringing'
         && request.resource.data.createdAt == request.time
-        && hasCurrentFriendship(
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.calleeUid))
+        && canInteract(
           request.resource.data.callerUid,
           request.resource.data.calleeUid
         );
+      }
+
+      allow get: if !exists(
+        /databases/$(database)/documents/directCalls/$(callId)
+      ) || areCallMembers();
+      allow list: if signedIn() && resource.data.calleeUid == request.auth.uid;
+      allow create: if validNewCall();
       allow update: if areCallMembers()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'callerUid', 'calleeUid', 'callerName', 'roomName', 'memberUids', 'status', 'createdAt'
-        ])
-        && request.resource.data.callerUid == resource.data.callerUid
-        && request.resource.data.calleeUid == resource.data.calleeUid
         && request.resource.data.memberUids == resource.data.memberUids
-        && hasCurrentFriendship(resource.data.callerUid, resource.data.calleeUid)
+        && validNewCall()
         && (
-          (resource.data.status == 'ringing'
-            && request.resource.data.status in ['accepted', 'declined', 'cancelled']
-            && ((request.auth.uid == resource.data.calleeUid
-                && request.resource.data.status in ['accepted', 'declined'])
-              || (request.auth.uid == resource.data.callerUid
-                && request.resource.data.status == 'cancelled')))
-          || (resource.data.status == 'accepted'
-            && request.resource.data.status == 'ended')
-          || (resource.data.status in ['declined', 'cancelled', 'ended']
-            && request.auth.uid == resource.data.callerUid
-            && request.resource.data.status == 'ringing'
-            && request.resource.data.roomName.matches('^[A-Za-z0-9_-]{16,64}$')
-            && request.resource.data.createdAt == request.time
-            && request.resource.data.callerName is string
-            && request.resource.data.callerName.size() >= 1
-            && request.resource.data.callerName.size() <= 48
-            && request.resource.data.callerName == get(
-              /databases/$(database)/documents/users/$(request.resource.data.callerUid)
-            ).data.nickname)
+          resource.data.status in ['declined', 'cancelled', 'ended']
           || (resource.data.status == 'ringing'
-            && resource.data.createdAt <= request.time - duration.value(3, 'm')
-            && request.auth.uid == resource.data.callerUid
-            && request.resource.data.status == 'ringing'
-            && request.resource.data.roomName.matches('^[A-Za-z0-9_-]{16,64}$')
-            && request.resource.data.createdAt == request.time
-            && request.resource.data.callerName is string
-            && request.resource.data.callerName.size() >= 1
-            && request.resource.data.callerName.size() <= 48
-            && request.resource.data.callerName == get(
-              /databases/$(database)/documents/users/$(request.resource.data.callerUid)
-            ).data.nickname)
+            && resource.data.createdAt <= request.time - duration.value(60, 's'))
         );
       allow delete: if areCallMembers()
         && resource.data.status in ['declined', 'cancelled', 'ended'];

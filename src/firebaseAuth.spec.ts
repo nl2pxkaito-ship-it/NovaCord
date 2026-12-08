@@ -208,6 +208,64 @@ describe('Firebase email verification', () => {
     )
   })
 
+  it('removes a badge through the authenticated Worker API', async () => {
+    firebaseMocks.auth.currentUser = { uid: 'firebase-user-id', getIdToken: vi.fn().mockResolvedValue('firebase-id-token') }
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ removed: true })))
+    vi.stubGlobal('fetch', fetchMock)
+    const { removeFirebaseBadge } = await import('./firebaseAuth')
+
+    await expect(removeFirebaseBadge('123456789012345678', 'partner')).resolves.toBe(true)
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.example.com/api/backend/remove-badge',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ targetPublicId: '123456789012345678', badgeId: 'partner' }),
+      }),
+    )
+  })
+
+  it('loads the channel structure and rejects invalid responses', async () => {
+    firebaseMocks.auth.currentUser = { uid: 'firebase-user-id', getIdToken: vi.fn().mockResolvedValue('firebase-id-token') }
+    const structure = {
+      channels: [{ id: 'vocal', name: 'Vocal', type: 'voice' }],
+      categories: [{ id: 'category', name: 'Accueil' }],
+    }
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(structure)))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ channels: 'invalid', categories: [] })))
+    vi.stubGlobal('fetch', fetchMock)
+    const { fetchFirebaseCommunityChannelStructure } = await import('./firebaseAuth')
+    await expect(fetchFirebaseCommunityChannelStructure('server')).resolves.toEqual(structure)
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toEqual({ action: 'channel-structure', communityId: 'server' })
+    await expect(fetchFirebaseCommunityChannelStructure('server')).rejects.toThrow('liste des salons reçue est invalide')
+  })
+
+  it('validates featured partnership data returned by the Worker', async () => {
+    firebaseMocks.auth.currentUser = { uid: 'firebase-user-id', getIdToken: vi.fn().mockResolvedValue('firebase-id-token') }
+    const partnership = {
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      name: 'Communauté partenaire',
+      description: 'Une communauté de jeux.',
+      websiteUrl: 'https://example.test',
+      discordInviteUrl: null,
+      logoUrl: 'https://api.example.com/logo.png',
+      bannerUrl: 'https://api.example.com/banner.png',
+      presentationUrl: 'https://api.example.com/presentation.png',
+      enabled: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      expiresAt: '2026-01-02T00:00:00.000Z',
+    }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ partnership })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ partnership: { ...partnership, expiresAt: 'invalid' } })))
+    vi.stubGlobal('fetch', fetchMock)
+    const { fetchFeaturedPartnership } = await import('./firebaseAuth')
+
+    await expect(fetchFeaturedPartnership()).resolves.toEqual(partnership)
+    await expect(fetchFeaturedPartnership()).rejects.toThrow('partenariat à la une reçu est invalide')
+  })
+
   it('surfaces Worker errors and rejects malformed status responses', async () => {
     firebaseMocks.auth.currentUser = { uid: 'firebase-user-id', getIdToken: vi.fn().mockResolvedValue('firebase-id-token') }
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'Permission refusée.' }), { status: 403 })))

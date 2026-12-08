@@ -1,0 +1,189 @@
+name: Publish NovaCord
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: novacord-production-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build website
+        run: npm run build
+
+  package-desktop:
+    name: Package Windows desktop app
+    needs: validate
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop-app/package-lock.json
+
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: desktop-app
+
+      - name: Set release version
+        shell: pwsh
+        run: |
+          $path = "package.json"
+          $package = Get-Content $path -Raw | ConvertFrom-Json
+          $package.version = "1.0.$env:GITHUB_RUN_NUMBER"
+          $package | ConvertTo-Json -Depth 100 | Set-Content $path
+        working-directory: desktop-app
+
+      - name: Build Windows installer
+        run: npm run build:win
+        working-directory: desktop-app
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: novacord-desktop-windows
+          path: desktop-app/dist/NovaCord-Desktop-Setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Announce and deploy production
+    needs:
+      - validate
+      - package-desktop
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install deployment tools
+        run: npm ci
+
+      - name: Verify deployment secrets
+        env:
+          DISCORD_UPDATE_WEBHOOK_URL: ${{ secrets.DISCORD_UPDATE_WEBHOOK_URL }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          for name in \
+            DISCORD_UPDATE_WEBHOOK_URL \
+            CLOUDFLARE_API_TOKEN \
+            CLOUDFLARE_ACCOUNT_ID \
+            FIREBASE_TOKEN \
+            VERCEL_TOKEN \
+            VERCEL_ORG_ID \
+            VERCEL_PROJECT_ID
+          do
+            if [ -z "${!name}" ]; then
+              echo "Required GitHub Actions secret is missing: $name"
+              exit 1
+            fi
+          done
+
+      - name: Announce update in Discord
+        env:
+          DISCORD_UPDATE_WEBHOOK_URL: ${{ secrets.DISCORD_UPDATE_WEBHOOK_URL }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node --input-type=module -e '
+            const response = await fetch(process.env.DISCORD_UPDATE_WEBHOOK_URL, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                content: `NovaCord : une mise à jour sera déployée dans 10 minutes. Des interruptions momentanées sont possibles. Commit : https://github.com/${process.env.REPOSITORY}/commit/${process.env.SHA} — suivi : ${process.env.RUN_URL}`,
+                allowed_mentions: { parse: [] }
+              })
+            });
+            if (!response.ok) {
+              console.error(`Discord webhook failed with HTTP ${response.status}.`);
+              process.exit(1);
+            }
+          '
+
+      - name: Wait 10 minutes
+        run: sleep 600
+
+      - name: Apply D1 migrations and deploy Cloudflare Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx wrangler d1 migrations apply novacord --remote
+          npx wrangler deploy
+
+      - name: Deploy Firestore rules
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: npx --yes firebase-tools@14 deploy --only firestore:rules --project novacord-f3906 --token "$FIREBASE_TOKEN"
+
+      - name: Deploy website to Vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          npx --yes vercel@latest pull --yes --environment=production --token "$VERCEL_TOKEN"
+          npx --yes vercel@latest build --prod
+          npx --yes vercel@latest deploy --prebuilt --prod --token "$VERCEL_TOKEN"
+
+      - name: Download Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: novacord-desktop-windows
+          path: release-assets
+
+      - name: Publish Windows installer to Cloudflare R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx wrangler r2 object put \
+            novacord/desktop/NovaCord-Desktop-Setup.exe \
+            --file release-assets/NovaCord-Desktop-Setup.exe \
+            --remote \
+            --content-type application/vnd.microsoft.portable-executable \
+            --force

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  createCommunityBlueprintStructure,
+  removeCommunityCategory,
+  filterOnlineCommunityMembers,
   groupCommunityMembersByRole,
   getCommunityInviteLink,
   getCommunityInviteCode,
@@ -9,7 +12,52 @@ import {
   isMessageAttachment,
   type CommunityMember,
   type CommunityRole,
+  type Community,
 } from './serverCommunities'
+
+describe('removing a category', () => {
+  const restricted = { id: 'everyone', type: 'role' as const, allow: [], deny: ['view'] }
+  const extra = { id: 'member', type: 'member' as const, allow: ['view'], deny: [] }
+  const community: Community = {
+    id: 'server', name: 'Serveur', color: '#806cff', roles: [],
+    categories: [{ id: 'private', name: 'Privé', overwrites: [restricted] }, { id: 'other', name: 'Autre' }],
+    channels: [
+      { id: 'text', name: 'secret', type: 'text', categoryId: 'private', overwrites: [extra] },
+      { id: 'voice', name: 'vocal', type: 'voice', categoryId: 'private', syncPermissions: false },
+      { id: 'other', name: 'autre', type: 'text', categoryId: 'other' },
+    ],
+  }
+
+  it('keeps channels and their inherited restrictions while detaching them', () => {
+    const updated = removeCommunityCategory(community, 'private')
+    expect(updated.categories?.map((category) => category.id)).toEqual(['other'])
+    expect(updated.channels[0]).toMatchObject({ id: 'text', overwrites: [restricted, extra] })
+    expect(updated.channels[0].categoryId).toBeUndefined()
+    expect(updated.channels[1].categoryId).toBeUndefined()
+    expect(updated.channels[1].overwrites).toBeUndefined()
+    expect(updated.channels[2]).toEqual(community.channels[2])
+    expect(community.channels[0].categoryId).toBe('private')
+  })
+
+  it('refuses deletion rather than losing restrictions when too many overwrites would be needed', () => {
+    const full = { ...community, channels: [{ ...community.channels[0], overwrites: Array(100).fill(extra) }] }
+    expect(() => removeCommunityCategory(full, 'private')).toThrow('trop de permissions')
+  })
+})
+
+describe('AI community blueprint', () => {
+  it('creates linked categories and channels while leaving generated roles unprivileged', () => {
+    const result = createCommunityBlueprintStructure({
+      categories: [{ name: ' Jeux ' }],
+      channels: [{ name: ' Parties ', type: 'voice', category: 0 }, { name: 'accueil', type: 'text', category: -1 }],
+      roles: [{ name: ' Joueur ' }],
+    })
+    expect(result.categories[0].name).toBe('Jeux')
+    expect(result.channels[0]).toMatchObject({ name: 'Parties', type: 'voice', categoryId: result.categories[0].id })
+    expect(result.channels[1]).not.toHaveProperty('categoryId')
+    expect(result.roles[0]).toMatchObject({ name: 'Joueur', permissions: [] })
+  })
+})
 
 const validCommunity = {
   id: 'community-1',
@@ -125,6 +173,12 @@ describe('community member role groups', () => {
       ['Modérateur', ['moderator']],
       ['Membres', ['owner', 'member']],
     ])
+  })
+
+  it('only keeps members with an active presence', () => {
+    expect(filterOnlineCommunityMembers(members, ['moderator', 'member']).map((member) => member.uid))
+      .toEqual(['moderator', 'member'])
+    expect(filterOnlineCommunityMembers(members, [])).toEqual([])
   })
 })
 

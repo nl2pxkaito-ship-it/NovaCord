@@ -1,18 +1,30 @@
 import { Component, Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ErrorInfo, type FormEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
+import { FirebaseError } from 'firebase/app'
 import JSZip from 'jszip'
 import {
-  Bell, ChevronDown, ChevronRight, Headphones, Hash, Inbox, Menu, Users,
+  Bell, ChevronDown, ChevronRight, Headphones, Hash, Inbox, Users,
   Mic, Plus, Search, Settings, Sparkles, Video, Volume2, X, Zap, Send,
   CalendarDays, Pin, MessageCircle, Upload, UserRound, LogOut, Shield, Ban,
-  Copy, Trash2, Flag, PhoneCall,
-  ZoomIn, BadgeCheck, Check, Image as ImageIcon, Link2, LoaderCircle, Palette, RotateCcw,
+  Copy, Trash2, Flag, PhoneCall, UserPlus, Gamepad2,
+  BadgeCheck, Check, Image as ImageIcon, Link2, LoaderCircle, Palette, RotateCcw,
   Save, SlidersHorizontal, GripVertical, ChevronUp, Smile, Bot, History, Music,
   Play, Square, Pause, Activity, Cpu, HardDrive, Gauge, Terminal, Download, FolderOpen, LayoutDashboard,
+  Code2, Languages, Monitor,
 } from 'lucide-react'
 import AuthView from './AuthView'
 import EmailVerificationView from './EmailVerificationView'
-import { AccountSettingsExtras, AccountStatusSection, NOVACORD_GAME_CATALOG, readNovaCordSelectedGame } from './AccountSettingsExtras'
+import UpdateAnnouncement from './UpdateAnnouncement'
+import { bannerDragOverflow } from './bannerCrop'
+import { liveKitIdentityForUid } from './voiceIdentity'
+import type { CommunityBlueprint } from '../shared/communityBlueprint'
+import { externalOAuthResultMessage, readExternalOAuthResult, type ExternalOAuthResult } from './externalOAuth'
+import { AccountSettingsExtras, AccountStatusSection, NOVACORD_GAME_CATALOG } from './AccountSettingsExtras'
+import LanguageOnboarding from './LanguageOnboarding'
+import CommunityRail from './CommunityRail'
+import PartnershipSpotlight from './PartnershipSpotlight'
+import { completeNovaCordLanguageSetup, hasCompletedNovaCordLanguageSetup } from './languagePreferences'
+import { useNovaCordLanguage } from './i18n'
 import {
   fetchFirebaseAccountStatus,
   fetchFirebaseOfficialCommunityInvite,
@@ -23,12 +35,18 @@ import {
   leaveFirebaseCommunity,
   warnFirebaseCommunity,
   fetchFirebaseCommunities,
+  fetchFirebaseCommunityChannelStructure,
+  fetchPublicCommunityDirectory,
+  generateFirebaseCommunityBlueprint,
+  joinPublicFirebaseCommunity,
+  updateCommunityDirectorySettings,
   fetchFirebaseCommunityAuditLogs,
   fetchFirebaseCommunityBans,
   fetchFirebaseCommunityBoostStatus,
   fetchFirebaseCommunityInvites,
   fetchFirebaseCommunityMessages,
   fetchFirebaseCommunityMembers,
+  fetchFirebaseOnlineCommunityMembers,
   fetchFirebaseCommunityPermissionContext,
   searchFirebaseCommunities,
   downloadFirebaseMessageAttachment,
@@ -42,6 +60,7 @@ import {
   setFirebaseCommunityBoost,
   signOutFirebase,
   sendFirebaseCommunityMessage,
+  sendFirebasePresenceHeartbeat,
   deleteFirebaseCommunityMessage,
   sendFirebaseCommunityInviteMessage,
   sendOwnerAnnouncement,
@@ -84,6 +103,17 @@ import {
   deleteFirebaseNativeBotHostSchedule,
   createFirebaseNativeBotHostBackup,
   fetchFirebaseNativeBotHostBackups,
+  listFirebaseUserBots,
+  createFirebaseUserBot,
+  getFirebaseUserBot,
+  saveFirebaseUserBot,
+  deleteFirebaseUserBot,
+  diagnoseFirebaseUserBot,
+  hostFirebaseUserBotAction,
+  provisionFirebaseUserBotRuntimeToken,
+  listFirebaseUserBotSecrets,
+  setFirebaseUserBotSecret,
+  deleteFirebaseUserBotSecret,
   uploadFirebaseInterfaceBackground,
   fetchFirebaseInterfaceBackground,
   saveFirebaseInterfaceBackgroundPreferences,
@@ -91,6 +121,7 @@ import {
   fetchFriendsDashboardPreferences,
   saveFriendsDashboardPreferences,
   type FirebaseInterfaceBackground,
+  type PublicCommunitySummary,
   type NativeBot,
   type NativeBotModule,
   type NativeBotCommand,
@@ -100,6 +131,9 @@ import {
   type NativeBotHosting,
   type NativeBotHostLog,
   type NativeBotHostQuota,
+  type UserOwnedBot,
+  type UserOwnedBotSecret,
+  type UserOwnedBotHostingSnapshot,
   startFirebaseExternalOAuth,
   disconnectFirebaseExternalConnection,
   type ExternalProfileConnection,
@@ -126,9 +160,18 @@ import {
   updateFirebaseCommunitySuggestionStatus,
   type FirebaseAccountStatus,
   type FirebaseAuthSnapshot,
+  type FirebasePresenceStatus,
 } from './firebaseAuth'
-import { grantFirebaseBadge, grantFirebaseNitroPlan, revokeAllFirebaseNitroPlans, revokeFirebaseNitroPlan, subscribeFirebaseBadgeAssignments, type BadgeId } from './firebaseBadges'
+import { grantFirebaseBadge, grantFirebaseNitroPlan, removeFirebaseBadgeAssignment, revokeAllFirebaseNitroPlans, revokeFirebaseNitroPlan, subscribeFirebaseBadgeAssignments, type BadgeId } from './firebaseBadges'
 import { hasGlobalCommunityDeleteAccess } from '../shared/staffBadgePolicy'
+import { friendWidgetIds, isExtraFriendWidgetId, type FriendWidget, type FriendWidgetId } from '../shared/friendsDashboard'
+import {
+  createDiscordBotProject,
+  createNovaCordBotProject,
+  type BotTemplateId,
+} from '../shared/botBuilder'
+import { FriendsDashboardExtraWidget } from './FriendsDashboardWidgets'
+import { startSpotifyActivityPolling } from './spotifyActivityPolling'
 import {
   acceptFirebaseFriendRequest,
   addFirebaseProfileFrame,
@@ -198,7 +241,10 @@ import {
   type CommunityPermissionGroupId,
 } from '../shared/communityPermissions'
 import {
+  createCommunityBlueprintStructure,
+  filterOnlineCommunityMembers,
   groupCommunityMembersByRole,
+  removeCommunityCategory,
   type Community as SharedCommunity,
   type CommunityAuditLog,
   type CommunityBan,
@@ -214,7 +260,7 @@ import {
   getCommunityInviteCode,
 } from './serverCommunities'
 import CommunityInviteCard from './CommunityInviteCard'
-import { LegalNoticePage, PrivacyPage, TermsPage } from './LegalPages'
+import { PrivacyPage, TermsPage } from './LegalPages'
 import './App.css'
 
 type View = 'friends' | 'dm' | 'home' | 'settings' | 'serverSettings' | 'voice'
@@ -330,6 +376,28 @@ function profileBannerStyle(image: string, color: string, scale = 1, positionX =
     : { backgroundImage: `linear-gradient(135deg,${color},#15141c)`, backgroundColor: color }
 }
 
+export function DirectMessageBanner({ image, color, scale, positionX, positionY }: {
+  image: string
+  color: string
+  scale: number
+  positionX: number
+  positionY: number
+}) {
+  const position = `${positionX}% ${positionY}%`
+  return (
+    <div className="dm-topbar-banner" style={image ? { backgroundColor: color } : profileBannerStyle('', color)} aria-hidden="true">
+      {image && (
+        <img
+          src={image}
+          alt=""
+          draggable={false}
+          style={{ objectPosition: position, transformOrigin: position, transform: `scale(${scale})` }}
+        />
+      )}
+    </div>
+  )
+}
+
 function ProfileAvatar({
   image,
   overlay,
@@ -422,16 +490,11 @@ type Community = SharedCommunity
 type ChatMessage = CommunityChatMessage
 type ScheduledMessage = { id: string; communityId: string; channelId: string; text: string; sendAt: number }
 type Friend = FriendContact
-type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible'
+type PresenceStatus = FirebasePresenceStatus
 const emptyChatMessages: ChatMessage[] = []
 const emptyCommunityMembers: CommunityMember[] = []
 const OWNER_FIREBASE_UID = '60Px00unZucT52b2DDAONEsqNj32'
 const OWNER_PUBLIC_ID = '125561944236878744'
-
-async function liveKitIdentityForUid(uid: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(uid)))
-  return `u_${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
-}
 
 function messageTime(isoTime: string): string {
   const date = new Date(isoTime)
@@ -637,11 +700,32 @@ function CommunityMemberGroups({
   )
 }
 
+export function ServerMemberFriendButton({ isSelf, isFriend, isBlocked, hasIncoming, hasOutgoing, busy, onClick }: {
+  isSelf: boolean
+  isFriend: boolean
+  isBlocked: boolean
+  hasIncoming: boolean
+  hasOutgoing: boolean
+  busy: boolean
+  onClick: () => void
+}) {
+  if (isSelf) return null
+  const label = isBlocked ? 'Compte bloqué'
+    : isFriend ? 'Déjà ami'
+      : hasIncoming ? 'Accepter la demande'
+        : hasOutgoing ? 'Demande envoyée'
+          : 'Ajouter en ami'
+  return <button type="button" className="server-member-add-role" disabled={busy || isBlocked || isFriend || (!hasIncoming && hasOutgoing)} onClick={onClick}>
+    <UserPlus size={15} /> {busy ? 'En cours…' : label}
+  </button>
+}
+
 function ServerMemberProfileDialog({
   member,
   memberProfile,
   memberBadges,
   spotifyActivity,
+  ownGameName,
   communityName,
   communityColor,
   communityOwnerUid,
@@ -659,11 +743,19 @@ function ServerMemberProfileDialog({
   canBanMember,
   onKickMember,
   onBanMember,
+  onCallMember,
+  canCallMember,
+  isFriend,
+  isBlocked,
+  hasIncomingFriendRequest,
+  hasOutgoingFriendRequest,
+  onFriendAction,
 }: {
   member: CommunityMember
   memberProfile?: FirebasePublicProfile
   memberBadges: BadgeId[]
   spotifyActivity: ExternalProfileConnection['activity']
+  ownGameName: string
   communityName: string
   communityColor: string
   communityOwnerUid?: string
@@ -681,6 +773,13 @@ function ServerMemberProfileDialog({
   canBanMember: boolean
   onKickMember: (memberUid: string) => Promise<void>
   onBanMember: (memberUid: string, reason: string) => Promise<void>
+  onCallMember: () => void
+  canCallMember: boolean
+  isFriend: boolean
+  isBlocked: boolean
+  hasIncomingFriendRequest: boolean
+  hasOutgoingFriendRequest: boolean
+  onFriendAction: () => Promise<void>
 }) {
   const [rolePickerOpen, setRolePickerOpen] = useState(false)
   const [savingRoleId, setSavingRoleId] = useState('')
@@ -688,6 +787,9 @@ function ServerMemberProfileDialog({
   const [moderationReason, setModerationReason] = useState('')
   const [moderationError, setModerationError] = useState('')
   const [moderationBusy, setModerationBusy] = useState('')
+  const [friendActionBusy, setFriendActionBusy] = useState(false)
+  const [friendActionError, setFriendActionError] = useState('')
+  const [friendActionNotice, setFriendActionNotice] = useState('')
   const isSelf = member.uid === currentUid
   const name = memberProfile?.name ?? (isSelf ? currentName : member.displayName)
   const handle = memberProfile?.handle ?? (isSelf ? currentHandle : member.username)
@@ -706,6 +808,23 @@ function ServerMemberProfileDialog({
   const textColor = memberProfile?.textColor ?? (isSelf ? currentAppearance.textColor : '#f1f1f4')
   const cardAppearance = memberProfile ?? (isSelf ? currentAppearance : null)
   const assignedRoles = roles.filter((role) => role.name !== '@everyone' && member.roleIds.includes(role.id))
+
+  const handleFriendAction = async () => {
+    setFriendActionBusy(true)
+    setFriendActionError('')
+    setFriendActionNotice('')
+    try {
+      await onFriendAction()
+      setFriendActionNotice(hasIncomingFriendRequest ? 'Demande acceptée.' : 'Demande envoyée.')
+    } catch (error) {
+      console.error('Impossible de mettre à jour la demande d’ami.', error)
+      setFriendActionError(error instanceof FirebaseError && error.code === 'permission-denied'
+        ? 'Demande refusée. Vérifie les paramètres de blocage ou réessaie.'
+        : error instanceof Error ? error.message : 'Impossible de traiter cette demande d’ami.')
+    } finally {
+      setFriendActionBusy(false)
+    }
+  }
 
   const addRole = async (roleId: string) => {
     setSavingRoleId(roleId)
@@ -799,6 +918,11 @@ function ServerMemberProfileDialog({
               })}
             </div>
           )}
+          <GameActivityBadge
+            name={isSelf ? ownGameName : memberProfile?.gameName ?? ''}
+            desktopName={isSelf ? undefined : memberProfile?.desktopActivityName}
+            desktopKind={isSelf ? undefined : memberProfile?.desktopActivityKind}
+          />
           {spotifyActivity && (
             <a
               className="server-member-listening-card"
@@ -814,6 +938,22 @@ function ServerMemberProfileDialog({
           )}
           <p className="server-member-profile-server">{communityName}</p>
           {about && <p className="server-member-profile-about">{about}</p>}
+          {!isSelf && (
+            <div className="server-member-profile-actions">
+              <button type="button" className="server-member-add-role" disabled={!canCallMember} onClick={onCallMember}><PhoneCall size={15} /> Appeler</button>
+              <ServerMemberFriendButton
+                isSelf={isSelf}
+                isFriend={isFriend}
+                isBlocked={isBlocked}
+                hasIncoming={hasIncomingFriendRequest}
+                hasOutgoing={hasOutgoingFriendRequest}
+                busy={friendActionBusy}
+                onClick={() => void handleFriendAction()}
+              />
+            </div>
+          )}
+          {friendActionError && <p className="server-member-role-error" role="alert">{friendActionError}</p>}
+          {friendActionNotice && <p className="server-member-friend-notice" role="status">{friendActionNotice}</p>}
           <div className="server-member-profile-roles">
             <strong>Rôles</strong>
             {assignedRoles.length
@@ -882,6 +1022,15 @@ function ServerMemberProfileDialog({
   )
 }
 
+export function GameActivityBadge({ name, desktopName, desktopKind }: { name: string; desktopName?: string; desktopKind?: 'game' | 'app' }) {
+  const detectedName = desktopName?.trim() ? desktopName : ''
+  if (detectedName) {
+    return <div className="profile-game-activity"><Gamepad2 size={17} aria-hidden="true" /><span>{desktopKind === 'game' ? 'Joue à ' : 'Utilise '}<strong>{detectedName}</strong></span></div>
+  }
+  if (!name) return null
+  return <div className="profile-game-activity"><Gamepad2 size={17} aria-hidden="true" /><span>Joue à <strong>{name}</strong></span></div>
+}
+
 function MessageAttachmentView({ attachment }: { attachment: MessageAttachment }) {
   const [imageUrl, setImageUrl] = useState('')
   const [error, setError] = useState('')
@@ -937,6 +1086,7 @@ function MessageAttachmentView({ attachment }: { attachment: MessageAttachment }
 
 const VoiceRoomView = lazy(() => import('./VoiceRoomView').then(({ VoiceRoomView }) => ({ default: VoiceRoomView })))
 const DirectCallView = lazy(() => import('./DirectCallView').then(({ DirectCallView }) => ({ default: DirectCallView })))
+const DirectCallRingingView = lazy(() => import('./DirectCallView').then(({ DirectCallRingingView }) => ({ default: DirectCallRingingView })))
 
 const presenceOptions: { id: PresenceStatus; label: string; description: string }[] = [
   { id: 'online', label: 'En ligne', description: 'Disponible pour discuter' },
@@ -1256,6 +1406,7 @@ function readProfileAppearance(key: string): ProfileAppearance {
     bannerScale: 1,
     bannerPositionX: 50,
     bannerPositionY: 50,
+    voiceDisplayMode: 'classic',
     avatarFrame: 'none',
     bannerImage: '',
     bannerColor: '#392c47',
@@ -1312,6 +1463,7 @@ function readProfileAppearance(key: string): ProfileAppearance {
       bannerPositionY: typeof parsed.bannerPositionY === 'number' && parsed.bannerPositionY >= 0 && parsed.bannerPositionY <= 100
         ? parsed.bannerPositionY
         : defaults.bannerPositionY,
+      voiceDisplayMode: parsed.voiceDisplayMode === 'avatar' ? 'avatar' : 'classic',
       avatarFrame: parsed.avatarFrame === 'violet' || parsed.avatarFrame === 'gold' ? parsed.avatarFrame : 'none',
       bannerImage: typeof parsed.bannerImage === 'string' ? parsed.bannerImage : defaults.bannerImage,
       bannerColor: typeof parsed.bannerColor === 'string' && /^#[\da-f]{6}$/i.test(parsed.bannerColor) ? parsed.bannerColor : defaults.bannerColor,
@@ -1464,7 +1616,7 @@ function TermsGate({ account, onLogout, children }: { account: LocalAccount; onL
   const [accepting, setAccepting] = useState(false)
   const [acceptError, setAcceptError] = useState('')
 
-  if (accepted) return <>{children}</>
+  if (accepted) return <>{children}<UpdateAnnouncement accountId={account.authUid ?? account.id} /></>
 
   const acceptTerms = async () => {
     if (!acceptedConsent || accepting) return
@@ -1543,9 +1695,12 @@ function TermsGate({ account, onLogout, children }: { account: LocalAccount; onL
 }
 
 function App() {
+  const { t } = useNovaCordLanguage()
   const [authState, setAuthState] = useState<FirebaseAuthSnapshot | { status: 'loading' }>(
     () => typeof window === 'undefined' ? { status: 'signed-out' } : { status: 'loading' },
   )
+  const [languageSetupComplete, setLanguageSetupComplete] = useState(hasCompletedNovaCordLanguageSetup)
+  const [languageSetupError, setLanguageSetupError] = useState('')
   const isInitialAuthEvent = useRef(true)
 
   useEffect(() => observeFirebaseAuth((snapshot) => {
@@ -1556,6 +1711,16 @@ function App() {
 
   const setAuthenticatedAccount = (account: LocalAccount) => setAuthState({ status: 'authenticated', account })
   const setVerificationRequired = (email: string) => setAuthState({ status: 'verification-required', email })
+  const completeLanguageSetup = () => {
+    try {
+      completeNovaCordLanguageSetup()
+      setLanguageSetupError('')
+    } catch (error) {
+      console.error('Impossible d’enregistrer la configuration de langue.', error)
+      setLanguageSetupError(t('languageError'))
+    }
+    setLanguageSetupComplete(true)
+  }
 
   const logout = async () => {
     try {
@@ -1571,16 +1736,24 @@ function App() {
     const publicPath = window.location.pathname.replace(/\/+$/, '') || '/'
     if (publicPath === '/privacy') return <PrivacyPage />
     if (publicPath === '/terms') return <TermsPage />
-    if (publicPath === '/legal' || publicPath === '/mentions-legales') return <LegalNoticePage />
   }
 
   if (authState.status === 'loading') {
-    return <main className="auth-screen"><section className="auth-card"><p className="auth-eyebrow">NovaCord</p><p className="auth-description">Connexion à Firebase…</p></section></main>
+    return <main className="auth-screen"><section className="auth-card"><p className="auth-eyebrow">NovaCord</p><p className="auth-description">{t('firebaseConnecting')}</p></section></main>
   }
   if (authState.status === 'verification-required') {
     return <EmailVerificationView email={authState.email} onVerified={setAuthenticatedAccount} onSignOut={logout} />
   }
   if (authState.status === 'authenticated') {
+    if (typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/bots') {
+      return (
+        <TermsGate account={authState.account} onLogout={logout}>
+          <AppWorkspaceErrorBoundary>
+            <MyBotsPage authUser={authState.account} onLogout={logout} />
+          </AppWorkspaceErrorBoundary>
+        </TermsGate>
+      )
+    }
     if (typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/hosting') {
       return (
         <TermsGate account={authState.account} onLogout={logout}>
@@ -1599,12 +1772,606 @@ function App() {
     )
   }
 
+  if (!languageSetupComplete) {
+    return <LanguageOnboarding onContinue={completeLanguageSetup} error={languageSetupError} />
+  }
+
   return (
     <AuthView
-      initialError={authState.status === 'error' ? authState.message : ''}
+      initialError={authState.status === 'error' ? authState.message : languageSetupError}
       onAuthenticated={setAuthenticatedAccount}
       onVerificationRequired={setVerificationRequired}
     />
+  )
+}
+
+function MyBotsPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout: () => void }) {
+  const [bots, setBots] = useState<UserOwnedBot[]>([])
+  const [communities, setCommunities] = useState<Community[]>([])
+  const [communityId, setCommunityId] = useState('')
+  const [selectedBotId, setSelectedBotId] = useState('')
+  const [selectedBot, setSelectedBot] = useState<UserOwnedBot | null>(null)
+  const [projectFiles, setProjectFiles] = useState<Array<{ path: string; isDirectory: boolean; contentType: string; size: number; updatedAt: string }>>([])
+  const [secrets, setSecrets] = useState<UserOwnedBotSecret[]>([])
+  const [secretKey, setSecretKey] = useState('BOT_SETTING')
+  const [secretValue, setSecretValue] = useState('')
+  const [externalRuntimeToken, setExternalRuntimeToken] = useState('')
+  const [hosting, setHosting] = useState<UserOwnedBotHostingSnapshot | null>(null)
+  const [hostingError, setHostingError] = useState('')
+  const [diagnosis, setDiagnosis] = useState<Awaited<ReturnType<typeof diagnoseFirebaseUserBot>> | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [createOpen, setCreateOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [avatarUrl, setAvatarUrl] = useState('')
+  const [prefix, setPrefix] = useState('!')
+  const [language, setLanguage] = useState<'javascript' | 'python'>('javascript')
+  const [hostingProvider, setHostingProvider] = useState<UserOwnedBot['hostingProvider']>('manual')
+
+  const selectBot = useCallback((botId: string) => {
+    if (botId === selectedBotId) return
+    setSelectedBot(null)
+    setProjectFiles([])
+    setSecrets([])
+    setExternalRuntimeToken('')
+    setHosting(null)
+    setHostingError('')
+    setDiagnosis(null)
+    setSelectedBotId(botId)
+  }, [selectedBotId])
+
+  const refresh = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const current = await listFirebaseUserBots()
+      setBots(current)
+      if (!selectedBotId && current[0]) selectBot(current[0].id)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Impossible de charger les bots.')
+    } finally {
+      setLoading(false)
+    }
+  }, [selectedBotId, selectBot])
+
+  useEffect(() => { void refresh() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    let active = true
+    void fetchFirebaseCommunities().then((loaded) => {
+      if (!active) return
+      setCommunities(loaded)
+      setCommunityId((current) => current || loaded.find((community) => community.ownerUid === authUser.id)?.id || '')
+    }).catch((caught) => {
+      if (active) setError(caught instanceof Error ? caught.message : 'Impossible de charger les communautés NovaCord.')
+    })
+    return () => { active = false }
+  }, [authUser.id])
+
+  useEffect(() => {
+    if (!selectedBotId) {
+      setSelectedBot(null)
+      setProjectFiles([])
+      setSecrets([])
+      setHosting(null)
+      setHostingError('')
+      setDiagnosis(null)
+      return
+    }
+    let active = true
+    void (async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const dashboard = await getFirebaseUserBot(selectedBotId)
+        if (!active) return
+        setSelectedBot(dashboard.bot)
+        setProjectFiles(dashboard.files)
+        setSecrets(await listFirebaseUserBotSecrets(selectedBotId))
+        setDiagnosis(await diagnoseFirebaseUserBot(selectedBotId))
+        setHosting(null)
+        setHostingError('')
+      } catch (caught) {
+        if (active) setError(caught instanceof Error ? caught.message : 'Impossible de charger le bot.')
+      } finally {
+        if (active) setLoading(false)
+      }
+    })()
+    return () => { active = false }
+  }, [selectedBotId])
+
+  const selectedBotPlatform = selectedBot?.platform
+  const selectedBotHostingProvider = selectedBot?.hostingProvider
+
+  useEffect(() => {
+    if (!selectedBotId || selectedBotPlatform !== 'novacord' || selectedBotHostingProvider !== 'pterodactyl') return
+    let active = true
+    void hostFirebaseUserBotAction(selectedBotId, 'status').then((snapshot) => {
+      if (active) {
+        setHosting(snapshot)
+        setHostingError('')
+      }
+    }).catch((caught) => {
+      if (active) {
+        setHosting(null)
+        setHostingError(caught instanceof Error ? caught.message : 'Impossible de vérifier Pterodactyl.')
+      }
+    })
+    return () => { active = false }
+  }, [selectedBotId, selectedBotPlatform, selectedBotHostingProvider])
+
+  const createBot = async () => {
+    if (!name.trim() || !communityId) return
+    setLoading(true)
+    setError('')
+    try {
+      const created = await createFirebaseUserBot({
+        platform: 'novacord',
+        communityId,
+        hostingProvider,
+        name: name.trim(),
+        description: description.trim(),
+        avatarUrl: avatarUrl.trim(),
+        prefix,
+        applicationId: '',
+        guildId: '',
+        language,
+        templateId: 'custom',
+      })
+      setCreateOpen(false)
+      setName('')
+      setDescription('')
+      setAvatarUrl('')
+      setPrefix('!')
+      setHostingProvider('manual')
+      selectBot(created.bot.id)
+      await refresh()
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Impossible de créer le bot.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const saveBot = async () => {
+    if (!selectedBot) return
+    setLoading(true)
+    setError('')
+    try {
+      const version = await saveFirebaseUserBot(selectedBot)
+      setSelectedBot((current) => current ? { ...current, projectVersion: version, updatedAt: new Date().toISOString() } : current)
+      setDiagnosis(await diagnoseFirebaseUserBot(selectedBot.id))
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Impossible d’enregistrer le bot.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const exportProject = async () => {
+    if (!selectedBot) return
+    const zip = new JSZip()
+    if (selectedBot.platform === 'novacord') {
+      const files = createNovaCordBotProject({
+        name: selectedBot.name,
+        language: selectedBot.language,
+        prefix: selectedBot.prefix,
+      })
+      const entrypoint = selectedBot.language === 'python' ? 'novacord.py' : 'novacord.js'
+      for (const file of files) zip.file(file.path, file.path === entrypoint && selectedBot.codeSource ? selectedBot.codeSource : file.content)
+      zip.file('EXPORT-NOVACORD.txt', 'Projet de bot natif NovaCord. Le jeton d’accès interne et tout secret sont exclus de cette archive.')
+    } else {
+      const files = createDiscordBotProject({
+        name: selectedBot.name,
+        templateId: selectedBot.templateId as BotTemplateId,
+        prefix: selectedBot.prefix,
+        applicationId: selectedBot.applicationId,
+        guildId: selectedBot.guildId,
+      })
+      for (const file of files) zip.file(file.path, file.path === 'src/index.js' && selectedBot.codeSource ? selectedBot.codeSource : file.content)
+      zip.file('EXPORT-NOVACORD.txt', 'Projet Discord indépendant exporté depuis NovaCord. Aucun token n’est inclus dans cette archive.')
+    }
+    const blob = await zip.generateAsync({ type: 'blob' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `${selectedBot.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'novacord-bot'}-v${selectedBot.projectVersion}.zip`
+    anchor.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const runHostingAction = async (action: 'start' | 'stop' | 'restart') => {
+    if (!selectedBot || selectedBot.hostingProvider !== 'pterodactyl') return
+    setLoading(true)
+    setError('')
+    try {
+      const snapshot = await hostFirebaseUserBotAction(selectedBot.id, action)
+      setHosting(snapshot)
+      setHostingError('')
+      setSelectedBot((current) => current ? { ...current, enabled: snapshot.status !== 'stopped' } : current)
+      setSecrets(await listFirebaseUserBotSecrets(selectedBot.id))
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : 'Impossible d’exécuter cette action Pterodactyl.'
+      setHostingError(message)
+      setError(message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const generateExternalRuntimeToken = async () => {
+    if (!selectedBot) return
+    const rotate = secrets.some((secret) => secret.key === 'NOVACORD_BOT_TOKEN')
+    if (rotate && !window.confirm('Renouveler ce jeton invalidera immédiatement sa version précédente. Confirme seulement si tu peux aussi le remplacer sur ton hébergeur.')) return
+    setLoading(true)
+    setError('')
+    try {
+      setExternalRuntimeToken(await provisionFirebaseUserBotRuntimeToken(selectedBot.id, rotate))
+      setSecrets(await listFirebaseUserBotSecrets(selectedBot.id))
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Impossible de générer le jeton du runtime.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const hostingProviderLabels: Partial<Record<UserOwnedBot['hostingProvider'], string>> = {
+    manual: 'Installation manuelle / ZIP',
+    docker: 'Docker',
+    pterodactyl: 'Pterodactyl',
+    railway: 'Railway',
+    render: 'Render',
+    fly: 'Fly.io',
+    vps: 'VPS Linux',
+    local: 'Développement local',
+    novacord: 'NovaCord (ancien)',
+    other: 'Autre fournisseur',
+  }
+
+  const entrypoint = selectedBot?.language === 'python' ? 'novacord.py' : 'novacord.js'
+
+  return (
+    <main className="hosting-page botbuilder-page">
+      <aside className="hosting-page-sidebar">
+        <button type="button" className="hosting-page-brand" onClick={() => window.location.assign('/')}>
+          <img src="/novacord-logo.webp?v=20261204" alt="" />
+          <span><b>NovaCord</b><small>Mes bots</small></span>
+        </button>
+        <nav className="hosting-page-bots" aria-label="Mes bots NovaCord">
+          <small>BOTS NOVACORD</small>
+          {bots.map((bot) => (
+            <button type="button" key={bot.id} className={selectedBotId === bot.id ? 'active' : ''} onClick={() => selectBot(bot.id)}>
+              <span className="hosting-page-bot-avatar">{bot.avatarUrl ? <img src={bot.avatarUrl} alt="" /> : <Bot size={17} />}</span>
+              <span><b>{bot.name}</b><small>{bot.hostingProvider === 'pterodactyl' ? 'Pterodactyl' : 'Projet exportable'}</small></span>
+            </button>
+          ))}
+          {bots.length === 0 && <p className="hosting-page-empty">Aucun bot créé.</p>}
+          <button type="button" onClick={() => setCreateOpen(true)}><Plus size={14} /> Nouveau bot</button>
+        </nav>
+        <button type="button" className="hosting-page-back" onClick={() => window.location.assign('/')}><LogOut size={14} /> Retour à NovaCord</button>
+      </aside>
+
+      <section className="hosting-page-workspace">
+        <header className="hosting-page-header">
+          <div>          <small>NOVACORD BOT BUILDER</small><h1>Mes bots</h1></div>
+          <div className="hosting-page-header-actions">
+            <button type="button" onClick={() => setCreateOpen(true)}><Plus size={14} /> Nouveau bot</button>
+            <button type="button" onClick={onLogout}><LogOut size={14} /> Quitter</button>
+          </div>
+        </header>
+
+        {error && <p className="hosting-page-error" role="alert">{error}</p>}
+
+        {createOpen && (
+          <section className="botbuilder-create" aria-labelledby="botbuilder-create-title">
+            <div className="botbuilder-create-heading">
+              <div>
+                <span className="botbuilder-eyebrow"><Sparkles size={13} /> CONFIGURATION DU PROJET</span>
+                <h2 id="botbuilder-create-title">Crée ton prochain bot</h2>
+                <p>Crée un bot natif NovaCord et personnalise son code dans son fichier d’entrée.</p>
+              </div>
+              <div className="botbuilder-progress" aria-label="Étapes de création">
+                <span className="active"><i>1</i> Identité</span><b />
+                <span className={communityId ? 'active' : ''}><i>2</i> Communauté</span><b />
+                <span><i>3</i> Code</span>
+              </div>
+            </div>
+
+            <div className="botbuilder-create-layout">
+              <div className="botbuilder-create-main">
+                <section className="botbuilder-card">
+                  <header className="botbuilder-card-heading">
+                    <span className="botbuilder-card-icon"><Bot size={17} /></span>
+                    <div><h3>Informations générales</h3><p>Choisis l’identité et le langage de ton bot NovaCord.</p></div>
+                    <span className="botbuilder-card-step">01</span>
+                  </header>
+                  <div className="botbuilder-fields">
+                    <label className="botbuilder-field">
+                      <span>Nom du bot <b>*</b></span>
+                      <input autoFocus value={name} maxLength={48} onChange={(event) => setName(event.target.value)} placeholder="Ex. Gardien Nova" required />
+                    </label>
+                    <label className="botbuilder-field">
+                      <span>Préfixe des commandes</span>
+                      <input value={prefix} maxLength={12} onChange={(event) => setPrefix(event.target.value)} placeholder="!" />
+                    </label>
+                    <label className="botbuilder-field">
+                      <span>Communauté NovaCord <b>*</b></span>
+                      <select value={communityId} onChange={(event) => setCommunityId(event.target.value)} required>
+                        <option value="">Choisir une communauté…</option>
+                        {communities.map((community) => <option value={community.id} key={community.id}>{community.name}</option>)}
+                      </select>
+                      <small>Tu dois disposer des droits de gestion de cette communauté.</small>
+                    </label>
+                    <label className="botbuilder-field botbuilder-field-wide">
+                      <span>Description</span>
+                      <textarea value={description} maxLength={500} onChange={(event) => setDescription(event.target.value)} placeholder="Décris ce que ton bot fera pour ta communauté…" rows={3} />
+                      <small>{description.length}/500 caractères</small>
+                    </label>
+                    <label className="botbuilder-field botbuilder-field-wide">
+                      <span>URL de l’avatar <em>HTTPS</em></span>
+                      <input type="url" value={avatarUrl} maxLength={500} onChange={(event) => setAvatarUrl(event.target.value)} placeholder="https://exemple.com/avatar.png" />
+                    </label>
+                    <label className="botbuilder-field">
+                      <span>Langage</span>
+                      <select value={language} onChange={(event) => setLanguage(event.target.value as 'javascript' | 'python')}>
+                        <option value="javascript">JavaScript (novacord.js)</option>
+                        <option value="python">Python (novacord.py)</option>
+                      </select>
+                    </label>
+                    <label className="botbuilder-field">
+                      <span>Hébergeur prévu</span>
+                      <select value={hostingProvider} onChange={(event) => setHostingProvider(event.target.value as UserOwnedBot['hostingProvider'])}>
+                        <option value="manual">Manuel / ZIP (gratuit)</option>
+                        <option value="docker">Docker / Compose</option>
+                        <option value="railway">Railway (crédits gratuits limités)</option>
+                        <option value="render">Render (gratuit avec mise en veille)</option>
+                        <option value="fly">Fly.io (crédits, paiement requis)</option>
+                        <option value="pterodactyl">Pterodactyl (connexion API)</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+
+                <section className="botbuilder-card">
+                  <header className="botbuilder-card-heading">
+                    <span className="botbuilder-card-icon"><Terminal size={17} /></span>
+                    <div><h3>Fichier du bot</h3><p>Le processus hébergé exécutera ce fichier d’entrée.</p></div>
+                    <span className="botbuilder-card-step">02</span>
+                  </header>
+                  <p className="botbuilder-template-note"><Code2 size={14} /> Le projet contient <code>{language === 'python' ? 'novacord.py' : 'novacord.js'}</code>, un Dockerfile et un fichier Compose. Pterodactyl est facultatif; les fournisseurs sans API se déploient à partir du ZIP exporté.</p>
+                </section>
+              </div>
+
+              <aside className="botbuilder-create-aside">
+                <section className="botbuilder-preview-card">
+                  <div className="botbuilder-preview-cover"><span>APERÇU DU BOT</span><span className="botbuilder-online-dot" /></div>
+                  <div className="botbuilder-preview-body">
+                    <div className="botbuilder-preview-avatar">
+                      {avatarUrl ? <img src={avatarUrl} alt="" onError={(event) => { event.currentTarget.style.display = 'none' }} /> : <Bot size={25} />}
+                    </div>
+                    <span className="botbuilder-preview-badge"><Bot size={11} /> NOVACORD</span>
+                    <h3>{name.trim() || 'Ton nouveau bot'}</h3>
+                    <p>{description.trim() || 'Ton bot natif apparaîtra ici.'}</p>
+                    <div className="botbuilder-preview-prefix"><span>PRÉFIXE</span><code>{prefix || '!'}</code></div>
+                    <div className="botbuilder-preview-model"><span>HÉBERGEUR</span><b>{hostingProviderLabels[hostingProvider] || 'Manuel / ZIP'}</b></div>
+                  </div>
+                </section>
+                <section className="botbuilder-tip-card">
+                  <Sparkles size={16} />
+                  <div><b>Aucun compte Discord ni VPS requis</b><p>Le jeton interne est généré séparément, puis configuré comme secret sur l’hébergeur choisi. Il n’est jamais inclus dans le ZIP.</p></div>
+                </section>
+              </aside>
+            </div>
+
+            <footer className="botbuilder-create-footer">
+              <button type="button" className="botbuilder-cancel" onClick={() => setCreateOpen(false)}>Annuler</button>
+              <button type="button" className="botbuilder-submit" disabled={!name.trim() || !communityId || loading} onClick={() => void createBot()}>
+                {loading ? <LoaderCircle size={16} className="botbuilder-spin" /> : <Plus size={16} />}
+                {loading ? 'Création en cours…' : 'Créer mon bot'}
+              </button>
+            </footer>
+          </section>
+        )}
+
+        {!selectedBot && !createOpen && (
+          <section className="botbuilder-empty-state">
+            <span className="botbuilder-empty-icon"><Bot size={30} /></span>
+            <span className="botbuilder-eyebrow">TON ESPACE DE CRÉATION</span>
+            <h2>Tout commence par une idée.</h2>
+            <p>Crée un bot NovaCord pour une communauté, puis personnalise son code et son comportement.</p>
+            <button type="button" className="botbuilder-submit" onClick={() => setCreateOpen(true)}><Plus size={16} /> Créer mon premier bot</button>
+          </section>
+        )}
+
+        {selectedBot && (
+          <div className="hosting-page-content">
+            <section className="botbuilder-project-card">
+              <div className="botbuilder-project-heading">
+                <span className="botbuilder-project-icon"><Bot size={21} /></span>
+                <div className="botbuilder-project-title">
+                  <small>{selectedBot.platform === 'novacord' ? 'BOT NOVACORD NATIF' : 'ANCIEN PROJET DISCORD'} · V{selectedBot.projectVersion}</small>
+                  <h2>{selectedBot.name}</h2>
+                </div>
+                <div className="botbuilder-project-status">
+                  <span className={`botbuilder-deployment-status${hosting?.status === 'running' ? ' running' : ''}`}><i />
+                    {selectedBot.platform !== 'novacord' ? 'Projet exportable' : selectedBot.hostingProvider !== 'pterodactyl' ? 'Déploiement externe' : hosting?.status === 'running' ? 'En cours d’exécution' : hosting?.status === 'stopped' ? 'Arrêté' : hosting?.status === 'error' ? 'Erreur hébergeur' : 'État non vérifié'}
+                  </span>
+                  <small>Fournisseur choisi : {hostingProviderLabels[selectedBot.hostingProvider] || 'Autre fournisseur'}</small>
+                </div>
+              </div>
+              <div className="botbuilder-project-footer">
+                <p><span>ID interne</span><code>{selectedBot.id}</code></p>
+                <div className="botbuilder-project-actions">
+                  <button type="button" onClick={() => void saveBot()}><Save size={14} /> Enregistrer</button>
+                  <button type="button" onClick={() => void exportProject()}><Download size={14} /> Exporter en ZIP</button>
+                  {selectedBot.platform === 'novacord' && selectedBot.hostingProvider === 'pterodactyl' && <>
+                    <button type="button" disabled={loading} onClick={() => void runHostingAction('start')}><Play size={14} /> Démarrer</button>
+                    <button type="button" disabled={loading} onClick={() => void runHostingAction('stop')}><Square size={14} /> Arrêter</button>
+                    <button type="button" disabled={loading} onClick={() => void runHostingAction('restart')}><RotateCcw size={14} /> Redémarrer</button>
+                  </>}
+                </div>
+              </div>
+            </section>
+
+            {selectedBot.platform === 'novacord' && (
+              <section className="hosting-page-panel">
+                <header><div><small>DÉPLOIEMENT</small><h2>{selectedBot.hostingProvider === 'pterodactyl' ? 'Connexion Pterodactyl' : 'Héberge ton bot'}</h2></div></header>
+                {selectedBot.hostingProvider === 'pterodactyl' ? (
+                  <p>Les commandes et la console ne sont actives que si l’adaptateur Pterodactyl est réellement connecté. {hostingError || 'Vérification de la connexion en cours…'}</p>
+                ) : (
+                  <>
+                    <p>Le projet n’est pas déployé automatiquement sur {hostingProviderLabels[selectedBot.hostingProvider] || 'ce fournisseur'}. Exporte le ZIP, crée un service compatible Node.js ou Python (ou utilise Docker), puis configure les variables d’environnement ci-dessous dans le panneau de cet hébergeur. La disponibilité dépend de son offre.</p>
+                    <ol>
+                      <li>Exporte le projet ZIP et déploie-le comme service persistant ou conteneur.</li>
+                      <li>Configure <code>NOVACORD_API_URL</code> (URL incluse dans <code>.env.example</code>), <code>NOVACORD_BOT_TOKEN</code> et <code>PREFIX</code> dans les secrets de l’hébergeur.</li>
+                      <li>Lance <code>{selectedBot.language === 'python' ? 'python novacord.py' : 'npm start'}</code>. Le bot recevra les événements NovaCord; ce bot natif ne se connecte pas à Discord.</li>
+                    </ol>
+                    <div className="hosting-page-variable-form botbuilder-runtime-token-actions">
+                      <button type="button" disabled={loading} onClick={() => void generateExternalRuntimeToken()}>
+                        <Copy size={14} /> {secrets.some((secret) => secret.key === 'NOVACORD_BOT_TOKEN') ? 'Générer un nouveau jeton' : 'Générer le jeton du bot'}
+                      </button>
+                      {externalRuntimeToken && <button type="button" onClick={() => void navigator.clipboard.writeText(externalRuntimeToken).then(() => setExternalRuntimeToken('')).catch(() => setError('Copie impossible. Sélectionne et copie le jeton affiché.'))}>Copier le jeton</button>}
+                    </div>
+                    {externalRuntimeToken && <p role="status"><b>Copie ce jeton maintenant :</b> il ne sera plus affiché après avoir quitté cette page. <code>{externalRuntimeToken}</code></p>}
+                    {!externalRuntimeToken && secrets.some((secret) => secret.key === 'NOVACORD_BOT_TOKEN') && <p>Un jeton est déjà configuré; sa valeur n’est pas récupérable. Pour le déplacer sur un autre hébergeur, génère un nouveau jeton et remplace immédiatement l’ancien dans les secrets du service.</p>}
+                    <p>Le jeton est révélé une seule fois, stocké chiffré côté NovaCord et exclu de l’export ZIP. Un renouvellement invalide l’ancien jeton.</p>
+                  </>
+                )}
+              </section>
+            )}
+
+            <section className="botbuilder-config-card" aria-labelledby="botbuilder-settings-title">
+              <header className="botbuilder-config-heading">
+                <span className="botbuilder-config-icon"><Settings size={17} /></span>
+                <div><small>IDENTITÉ &amp; ENVIRONNEMENT</small><h2 id="botbuilder-settings-title">Paramètres du bot NovaCord</h2></div>
+              </header>
+              <div className="botbuilder-config-grid">
+                <label className="botbuilder-config-field">
+                  <span>Nom du bot</span>
+                  <input value={selectedBot.name} maxLength={48} onChange={(event) => setSelectedBot({ ...selectedBot, name: event.target.value })} />
+                </label>
+                <label className="botbuilder-config-field">
+                  <span>Préfixe</span>
+                  <input value={selectedBot.prefix} maxLength={12} onChange={(event) => setSelectedBot({ ...selectedBot, prefix: event.target.value })} />
+                </label>
+                <label className="botbuilder-config-field">
+                  <span>Communauté NovaCord</span>
+                  <select value={selectedBot.communityId} disabled>
+                    {communities.filter((community) => community.id === selectedBot.communityId).map((community) => <option value={community.id} key={community.id}>{community.name}</option>)}
+                    {!communities.some((community) => community.id === selectedBot.communityId) && <option value={selectedBot.communityId}>{selectedBot.communityId || 'Non associée'}</option>}
+                  </select>
+                </label>
+                <label className="botbuilder-config-field">
+                  <span>Hébergeur</span>
+                  <select value={selectedBot.hostingProvider} onChange={(event) => {
+                    setSelectedBot({ ...selectedBot, hostingProvider: event.target.value as UserOwnedBot['hostingProvider'] })
+                    setHosting(null)
+                    setHostingError('')
+                  }}>
+                    <option value="manual">Manuel / ZIP</option>
+                    <option value="docker">Docker / Compose</option>
+                    <option value="railway">Railway</option>
+                    <option value="render">Render</option>
+                    <option value="fly">Fly.io</option>
+                    <option value="pterodactyl">Pterodactyl (API)</option>
+                  </select>
+                </label>
+                <label className="botbuilder-config-field">
+                  <span>Fichier d’entrée</span>
+                  <input value={selectedBot.language === 'python' ? 'novacord.py' : 'novacord.js'} readOnly />
+                </label>
+                <label className="botbuilder-config-field botbuilder-config-field-wide">
+                  <span>Description</span>
+                  <textarea rows={1} value={selectedBot.description} maxLength={500} onChange={(event) => setSelectedBot({ ...selectedBot, description: event.target.value })} />
+                </label>
+              </div>
+            </section>
+            {hostingError && <p className="hosting-page-error" role="alert">{hostingError}</p>}
+            <section className="hosting-page-console-card">
+              <header><div><small>FICHIER PERSONNALISABLE</small><h2>{entrypoint}</h2></div><span>{projectFiles.length} fichier(s) persistés</span></header>
+              <textarea className="native-bot-code-editor" value={selectedBot.codeSource} maxLength={100000} spellCheck={false} onChange={(event) => setSelectedBot({ ...selectedBot, codeSource: event.target.value })} />
+            </section>
+
+            <section className="hosting-page-panel">
+              <header><div><small>SECRETS</small><h2>Variables d’environnement</h2></div></header>
+              <p>Les variables personnalisées sont chiffrées et exclues des exports. Pour Pterodactyl, elles sont transmises au démarrage si les clés sont déclarées dans l’egg. Pour un hébergeur externe, ajoute-les séparément dans son panneau de configuration.</p>
+              <div className="hosting-page-variable-form">
+                <input value={secretKey} maxLength={64} onChange={(event) => setSecretKey(event.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ''))} />
+                <input value={secretValue} type="password" onChange={(event) => setSecretValue(event.target.value)} placeholder="Valeur secrète" />
+                <button type="button" disabled={!secretKey.trim()} onClick={async () => {
+                  try {
+                    await setFirebaseUserBotSecret(selectedBot.id, secretKey, secretValue)
+                    setSecretValue('')
+                    setSecrets(await listFirebaseUserBotSecrets(selectedBot.id))
+                    setDiagnosis(await diagnoseFirebaseUserBot(selectedBot.id))
+                  } catch (caught) { setError(caught instanceof Error ? caught.message : 'Impossible d’enregistrer la variable.') }
+                }}>Enregistrer</button>
+              </div>
+              {secrets.filter((secret) => secret.key !== 'NOVACORD_BOT_TOKEN' && secret.key !== 'DISCORD_TOKEN').map((secret) => (
+                <div key={secret.key} style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8 }}>
+                  <b>{secret.key}</b>
+                  <button type="button" onClick={async () => {
+                    await deleteFirebaseUserBotSecret(selectedBot.id, secret.key)
+                    setSecrets(await listFirebaseUserBotSecrets(selectedBot.id))
+                  }}>Supprimer</button>
+                </div>
+              ))}
+            </section>
+
+            <section className="hosting-page-log-card">
+              <header><div><small>DIAGNOSTIC</small><h2>Vérification du projet</h2></div></header>
+              {diagnosis?.issues.map((issue) => (
+                <article key={issue.code} className={`level-${issue.severity === 'error' ? 'error' : 'warning'}`}>
+                  <b>{issue.code}</b><p>{issue.message} <small>{issue.solution}</small></p>
+                </article>
+              ))}
+              {diagnosis?.ok && <p>Le projet ne présente aucun problème bloquant détecté.</p>}
+            </section>
+
+            {hosting && (
+              <section className="hosting-page-stats">
+                <article><Cpu size={16} /><small>CPU</small><strong>{hosting.cpuUsagePct === undefined ? 'Non mesuré' : `${hosting.cpuUsagePct.toFixed(1)} %`}</strong></article>
+                <article><Gauge size={16} /><small>RAM</small><strong>{hosting.memoryUsageMb === undefined ? 'Non mesurée' : `${hosting.memoryUsageMb.toFixed(1)} Mo`}</strong></article>
+                <article><HardDrive size={16} /><small>Stockage</small><strong>{hosting.diskUsageMb === undefined ? 'Non mesuré' : `${hosting.diskUsageMb.toFixed(1)} Mo`}</strong></article>
+                <article><Activity size={16} /><small>Uptime</small><strong>{hosting.uptimeSeconds === undefined ? 'Non mesuré' : `${Math.floor(hosting.uptimeSeconds / 3600)} h ${Math.floor((hosting.uptimeSeconds % 3600) / 60)} min`}</strong></article>
+              </section>
+            )}
+            {selectedBot.platform === 'novacord' && selectedBot.hostingProvider === 'pterodactyl' && (
+              <section className="hosting-page-log-card">
+                <header>
+                  <div><small>PTERODACTYL</small><h2>Console du processus</h2></div>
+                  <button type="button" disabled={loading} onClick={() => void (async () => {
+                    setLoading(true)
+                    setHostingError('')
+                    try {
+                      setHosting(await hostFirebaseUserBotAction(selectedBot.id, 'status'))
+                    } catch (caught) {
+                      const message = caught instanceof Error ? caught.message : 'Impossible de récupérer la console Pterodactyl.'
+                      setHostingError(message)
+                    } finally {
+                      setLoading(false)
+                    }
+                  })()}><RotateCcw size={13} /> Actualiser</button>
+                </header>
+                <div className="hosting-page-log-output" role="log" aria-live="polite">
+                  {(hosting?.consoleLines ?? []).map((line, index) => <p key={`${index}-${line}`}>{line}</p>)}
+                  {(!hosting?.consoleLines || hosting.consoleLines.length === 0) && <p>Aucune sortie de console disponible. Vérifie que le serveur Pterodactyl est démarré.</p>}
+                </div>
+              </section>
+            )}
+
+            <button type="button" className="danger" onClick={async () => {
+              if (!window.confirm(`Supprimer définitivement « ${selectedBot.name} » ?`)) return
+              await deleteFirebaseUserBot(selectedBot.id)
+              selectBot('')
+              setSelectedBot(null)
+              await refresh()
+            }}>Supprimer le bot</button>
+          </div>
+        )}
+      </section>
+    </main>
   )
 }
 
@@ -1616,9 +2383,10 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
   const [hosting, setHosting] = useState<NativeBotHosting | null>(null)
   const [logs, setLogs] = useState<NativeBotHostLog[]>([])
   const [quota, setQuota] = useState<NativeBotHostQuota | null>(null)
-  const [tab, setTab] = useState<'console' | 'files' | 'databases' | 'schedules' | 'users' | 'backups' | 'network' | 'startup' | 'settings' | 'activity'>('console')
+  const [tab, setTab] = useState<'console' | 'files' | 'settings'>('console')
   const [files, setFiles] = useState<Array<{ path: string; isDirectory: boolean; contentType: string; size: number; source: 'package' | 'host'; updatedAt: string | null }>>([])
   const [selectedFile, setSelectedFile] = useState('')
+  const [selectedFileSource, setSelectedFileSource] = useState<'package' | 'host' | ''>('')
   const [fileContent, setFileContent] = useState('')
   const [variables, setVariables] = useState<{ key: string; secret: boolean; updatedAt: string }[]>([])
   const [variableKey, setVariableKey] = useState('')
@@ -1634,7 +2402,9 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
       setHosting(dashboard.hosting)
       setLogs(dashboard.logs)
       setQuota(dashboard.quota)
+      setError('')
     } catch (error) {
+      setHosting(null)
       setError(error instanceof Error ? error.message : 'Impossible de charger l’hébergement.')
     }
   }, [])
@@ -1652,6 +2422,12 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
     })
     return () => { active = false }
   }, [authUser.id])
+
+  useEffect(() => {
+    if (!communityId) return
+    const timer = window.setInterval(() => void refreshHosting(communityId), 5000)
+    return () => window.clearInterval(timer)
+  }, [communityId, refreshHosting])
 
   useEffect(() => {
     if (!communityId) return
@@ -1707,16 +2483,9 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
 
   const currentCommunity = communities.find((community) => community.id === communityId)
   const tabs: Array<[typeof tab, string]> = [
-    ['console', 'Console'],
+    ['console', 'État & journaux'],
     ['files', 'Fichiers'],
-    ['databases', 'Bases de données'],
-    ['schedules', 'Planifications'],
-    ['users', 'Utilisateurs'],
-    ['backups', 'Sauvegardes'],
-    ['network', 'Réseau'],
-    ['startup', 'Démarrage'],
     ['settings', 'Paramètres'],
-    ['activity', 'Activité'],
   ]
 
   return (
@@ -1736,7 +2505,7 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
           <small>INSTANCE</small>
           <button type="button" className="active">
             <span className="hosting-page-bot-avatar">{nativeBot?.avatarUrl ? <img src={nativeBot.avatarUrl} alt="" /> : <Bot size={17} />}</span>
-            <span><b>{nativeBot?.name || 'Mon bot NovaCord'}</b><small>{hosting?.status === 'running' ? 'En ligne' : 'Arrêté'}</small></span>
+            <span><b>{nativeBot?.name || 'Mon bot NovaCord'}</b><small>{hosting?.status === 'running' ? 'En ligne' : hosting?.status === 'stopped' ? 'Arrêté' : 'État non vérifié'}</small></span>
           </button>
         </nav>
         <nav className="hosting-page-tabs" aria-label="Modules d’hébergement">
@@ -1744,9 +2513,7 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
             <button type="button" key={value} className={tab === value ? 'active' : ''} onClick={() => setTab(value)}>
               {value === 'console' ? <Terminal size={15} />
                 : value === 'files' ? <FolderOpen size={15} />
-                  : value === 'databases' ? <HardDrive size={15} />
-                    : value === 'settings' ? <SlidersHorizontal size={15} />
-                      : <Activity size={15} />}
+                  : <SlidersHorizontal size={15} />}
               {label}
             </button>
           ))}
@@ -1761,7 +2528,7 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
             <h1>{tabs.find(([value]) => value === tab)?.[1] || 'Hébergement'}</h1>
           </div>
           <div className="hosting-page-header-actions">
-            <span className={`hosting-page-status ${hosting?.status || 'stopped'}`}><i />{hosting?.status === 'running' ? 'En ligne' : 'Non connecté'}</span>
+            <span className={`hosting-page-status ${hosting?.status || 'unknown'}`}><i />{hosting?.status === 'running' ? 'En ligne' : hosting?.status === 'stopped' ? 'Arrêté' : hosting?.status === 'unknown' || !hosting ? 'État non vérifié' : hosting.status}</span>
             <button type="button" onClick={onLogout}><LogOut size={14} /> Quitter</button>
           </div>
         </header>
@@ -1771,7 +2538,7 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
         {tab === 'console' && (
           <div className="hosting-page-content">
             <section className="hosting-page-console-card">
-              <header><div><small>PROCESSUS</small><h2>{nativeBot?.name || 'Mon bot NovaCord'}</h2></div><span>{hosting?.processId ? 'Processus enregistré' : 'Aucun processus actif'}</span></header>
+              <header><div><small>PROCESSUS</small><h2>{nativeBot?.name || 'Mon bot NovaCord'}</h2></div><span>{hosting?.processId ? 'Processus confirmé par le fournisseur' : hosting?.status === 'unknown' || !hosting ? 'État non vérifié' : 'Aucun identifiant fourni'}</span></header>
               <div className="hosting-page-controls">
                 <button type="button" disabled={!nativeBot || loading} onClick={() => void runHostAction('start')}><Play size={14} /> Démarrer</button>
                 <button type="button" disabled={!nativeBot || loading} onClick={() => void runHostAction('stop')}><Square size={14} /> Arrêter</button>
@@ -1779,27 +2546,32 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
                 <button type="button" disabled={!nativeBot || loading} onClick={() => void runHostAction('redeploy')}><Download size={14} /> Redéployer</button>
               </div>
               <dl>
-                <div><dt>Dernier démarrage</dt><dd>{hosting?.startedAt ? new Date(hosting.startedAt).toLocaleString('fr-FR') : 'Jamais'}</dd></div>
-                <div><dt>État</dt><dd>{hosting?.status || 'stopped'}</dd></div>
-                <div><dt>Redémarrages</dt><dd>{hosting?.restartCount ?? 0}</dd></div>
+                <div><dt>Dernier démarrage</dt><dd>{!hosting || hosting.status === 'unknown' ? 'Non vérifié' : hosting.startedAt ? new Date(hosting.startedAt).toLocaleString('fr-FR') : 'Aucun démarrage signalé'}</dd></div>
+                <div><dt>État</dt><dd>{hosting?.status ?? 'unknown'}</dd></div>
+                <div><dt>Redémarrages</dt><dd>{hosting?.status === 'unknown' || !hosting ? 'Non mesuré' : hosting.restartCount}</dd></div>
                 <div><dt>Package</dt><dd>{nativeBotPackage?.fileName || 'Aucun ZIP'}</dd></div>
               </dl>
             </section>
             <section className="hosting-page-stats">
-              <article><Cpu size={16} /><small>CPU</small><strong>Non mesuré</strong></article>
-              <article><Gauge size={16} /><small>RAM</small><strong>Non mesurée</strong></article>
-              <article><HardDrive size={16} /><small>Disque</small><strong>Non mesuré</strong></article>
-              <article><Activity size={16} /><small>Événements</small><strong>{hosting?.eventsProcessed ?? 0}</strong></article>
+              <article><Cpu size={16} /><small>CPU</small><strong>{hosting?.status === 'unknown' || !hosting ? 'Non mesuré' : `${hosting.cpuUsagePct.toFixed(1)} %`}</strong></article>
+              <article><Gauge size={16} /><small>RAM</small><strong>{hosting?.status === 'unknown' || !hosting ? 'Non mesurée' : `${hosting.memoryUsageMb.toFixed(1)} Mo`}</strong></article>
+              <article><HardDrive size={16} /><small>Disque</small><strong>{hosting?.status === 'unknown' || !hosting ? 'Non mesuré' : `${hosting.diskUsageMb.toFixed(1)} Mo`}</strong></article>
+              <article><Activity size={16} /><small>Événements</small><strong>Non mesuré</strong></article>
             </section>
             <section className="hosting-page-log-card">
               <header>
-                <div><small>CONSOLE EN DIRECT</small><h2>Logs</h2></div>
+                <div><small>ÉVÉNEMENTS DE CONTRÔLE</small><h2>Journaux</h2></div>
                 <label><Search size={13} /><input value={logFilter} onChange={(event) => setLogFilter(event.target.value)} placeholder="Rechercher…" /></label>
               </header>
               <div className="hosting-page-log-output" role="log">
                 {logs.filter((log) => !logFilter || `${log.level} ${log.category} ${log.message}`.toLocaleLowerCase().includes(logFilter.toLocaleLowerCase())).map((log) => (
                   <article key={log.id} className={`level-${log.level}`}>
                     <time>{new Date(log.createdAt).toLocaleString('fr-FR')}</time><b>{log.level}</b><span>{log.category}</span><p>{log.message}</p>
+                  </article>
+                ))}
+                {(hosting?.consoleLines ?? []).filter((line) => !logFilter || line.toLocaleLowerCase().includes(logFilter.toLocaleLowerCase())).map((line, index) => (
+                  <article key={`console-${index}`} className="level-info">
+                    <time>{hosting?.measuredAt ? new Date(hosting.measuredAt).toLocaleString('fr-FR') : ''}</time><b>console</b><span>pterodactyl</span><p>{line}</p>
                   </article>
                 ))}
                 {logs.length === 0 && <p>Aucun journal disponible.</p>}
@@ -1811,10 +2583,12 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
 
         {tab === 'files' && (
           <div className="hosting-page-panel">
+            <p className="hosting-page-empty">Stockage NovaCord (R2) synchronisé avec Pterodactyl lorsqu’un adaptateur d’hébergement est configuré.</p>
             <aside className="hosting-page-file-list">
               {files.map((file) => (
                 <button type="button" className={selectedFile === file.path ? 'active' : ''} key={file.path} onClick={async () => {
                   setSelectedFile(file.path)
+                  setSelectedFileSource(file.source)
                   if (file.source === 'host') {
                     try { setFileContent(await fetchFirebaseNativeBotHostFile(communityId, file.path)) } catch (error) { setFileContent(error instanceof Error ? error.message : 'Lecture impossible.') }
                   } else setFileContent('')
@@ -1825,8 +2599,12 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
               {files.length === 0 && <p>Aucun fichier importé.</p>}
             </aside>
             <div className="hosting-page-editor">
-              <header><strong>{selectedFile || 'Sélectionne un fichier'}</strong>{selectedFile && <button type="button" onClick={() => void writeFirebaseNativeBotHostFile(communityId, selectedFile, fileContent)}><Save size={13} /> Enregistrer</button>}</header>
-              <textarea value={fileContent} onChange={(event) => setFileContent(event.target.value)} spellCheck={false} />
+              <header>
+                <strong>{selectedFile || 'Sélectionne un fichier'}</strong>
+                {selectedFileSource === 'package' && <small>Archive ZIP : contenu non extrait dans l’éditeur</small>}
+                {selectedFileSource === 'host' && <button type="button" onClick={() => void writeFirebaseNativeBotHostFile(communityId, selectedFile, fileContent)}><Save size={13} /> Enregistrer</button>}
+              </header>
+              <textarea value={fileContent} onChange={(event) => setFileContent(event.target.value)} readOnly={selectedFileSource !== 'host'} spellCheck={false} />
             </div>
           </div>
         )}
@@ -1834,6 +2612,7 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
         {tab === 'settings' && (
           <div className="hosting-page-panel hosting-page-variables">
             <header><div><small>ENVIRONNEMENT</small><h2>Variables</h2></div></header>
+            <p className="hosting-page-empty">Les valeurs sont chiffrées dans NovaCord. Elles ne sont transmises à un processus que lorsqu’un adaptateur d’hébergement est configuré.</p>
             <div className="hosting-page-variable-form">
               <input value={variableKey} onChange={(event) => setVariableKey(event.target.value)} placeholder="NOM_VARIABLE" />
               <input value={variableValue} type={variableSecret ? 'password' : 'text'} onChange={(event) => setVariableValue(event.target.value)} placeholder="Valeur" />
@@ -1855,14 +2634,6 @@ function HostingPage({ authUser, onLogout }: { authUser: LocalAccount; onLogout:
           </div>
         )}
 
-        {!['console', 'files', 'settings'].includes(tab) && (
-          <div className="hosting-page-panel hosting-page-empty-panel">
-            <Terminal size={26} />
-            <h2>{tabs.find(([value]) => value === tab)?.[1]}</h2>
-            <p>Gestion disponible depuis l’infrastructure d’hébergement NovaCord.</p>
-            {tab === 'activity' && logs.map((log) => <article key={log.id}><time>{new Date(log.createdAt).toLocaleString('fr-FR')}</time><b>{log.level}</b><p>{log.message}</p></article>)}
-          </div>
-        )}
       </section>
     </main>
   )
@@ -1916,8 +2687,10 @@ class AppWorkspaceErrorBoundary extends Component<
 }
 
 function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout: () => void }) {
+  const { t } = useNovaCordLanguage()
   const initialInviteCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('invite') ?? ''
   const isHostingRoute = typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/hosting'
+  const [oauthReturn, setOauthReturn] = useState(() => typeof window === 'undefined' ? null : readExternalOAuthResult(window.location.search))
   useEffect(() => {
     try {
       sessionStorage.removeItem('novacord-tdz-recovery')
@@ -1930,6 +2703,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       // Navigation state remains usable if session storage is unavailable.
     }
   }, [])
+  useEffect(() => {
+    if (!oauthReturn) return
+    const url = new URL(window.location.href)
+    url.searchParams.delete('external_connection')
+    url.searchParams.delete('status')
+    url.searchParams.delete('reason')
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+  }, [oauthReturn])
   const workspaceSessionKey = `novacord-workspace:${authUser.id}`
   let initialWorkspace: { communityId: string; channelId: string; view: View } = {
     communityId: '',
@@ -1955,7 +2736,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   } catch {
     initialWorkspace = { communityId: '', channelId: '', view: 'friends' }
   }
-  const [view, setView] = useState<View>(isHostingRoute ? 'serverSettings' : initialWorkspace.view)
+  const [view, setView] = useState<View>(oauthReturn ? 'settings' : isHostingRoute ? 'serverSettings' : initialWorkspace.view)
   const [showCommunityMenu, setShowCommunityMenu] = useState(false)
   const [communityContextMenu, setCommunityContextMenu] = useState<{ communityId: string; left: number; top: number } | null>(null)
   const communityTitleRef = useRef<HTMLDivElement>(null)
@@ -1964,11 +2745,21 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [communitySyncError, setCommunitySyncError] = useState('')
   const communitySaveTimers = useRef(new Map<string, number>())
   const communitySaveQueues = useRef(new Map<string, Promise<void>>())
+  const communityEditVersions = useRef(new Map<string, number>())
+  const unsavedCommunities = useRef(new Set<string>())
+  const [channelSyncError, setChannelSyncError] = useState('')
   const [serverMembersResult, setServerMembersResult] = useState<{
     communityId: string
     members: CommunityMember[]
     error: string
   } | null>(null)
+  const [serverPresenceResult, setServerPresenceResult] = useState<{
+    communityId: string
+    uids: string[]
+    error: string
+    loading: boolean
+  } | null>(null)
+  const [presenceHeartbeatError, setPresenceHeartbeatError] = useState('')
   const [serverPermissionContextResult, setServerPermissionContextResult] = useState<{
     communityId: string
     roleIds: string[]
@@ -1977,23 +2768,23 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   } | null>(null)
   const [selectedServerMemberUid, setSelectedServerMemberUid] = useState('')
   const [serverMemberProfiles, setServerMemberProfiles] = useState<Record<string, FirebasePublicProfile>>({})
-  const [serverMemberSpotifyActivities, setServerMemberSpotifyActivities] = useState<Record<string, ExternalProfileConnection['activity']>>({})
-  const [ownSpotifyActivity, setOwnSpotifyActivity] = useState<ExternalProfileConnection['activity']>(null)
-  const [ownGameId, setOwnGameId] = useState(() => readNovaCordSelectedGame(authUser.authUid ?? authUser.id))
+  const [spotifyActivities, setSpotifyActivities] = useState<Record<string, ExternalProfileConnection['activity']>>({})
+  const [ownGameId, setOwnGameId] = useState('')
   const [serverMessageError, setServerMessageError] = useState('')
   const [isSendingServerMessage, setIsSendingServerMessage] = useState(false)
-  const [voiceAvatars, setVoiceAvatars] = useState<Record<string, string>>({})
+  const [voiceProfiles, setVoiceProfiles] = useState<Record<string, FirebasePublicProfile>>({})
   const [friends, setFriends] = useState<Friend[]>([])
   const [friendProfiles, setFriendProfiles] = useState<Record<string, FirebasePublicProfile>>({})
-  const [friendSpotifyActivities, setFriendSpotifyActivities] = useState<Record<string, ExternalProfileConnection['activity']>>({})
   const [blockedUserIds, setBlockedUserIds] = useState<string[]>([])
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([])
+  const [sentFriendRequests, setSentFriendRequests] = useState<FriendRequest[]>([])
   const [socialError, setSocialError] = useState('')
   const [dmUnreadCounts, setDmUnreadCounts] = useState<Record<string, number>>({})
   const [dmNotificationPermission, setDmNotificationPermission] = useState<NotificationPermission>(
     typeof Notification === 'undefined' ? 'denied' : Notification.permission,
   )
   const [activeDmFriend, setActiveDmFriend] = useState<Friend | null>(null)
+  const [callPeer, setCallPeer] = useState<Friend | null>(null)
   const [friendProfileOpenUid, setFriendProfileOpenUid] = useState('')
   const [directMessages, setDirectMessages] = useState<DirectMessage[]>([])
   const [dmDraft, setDmDraft] = useState('')
@@ -2077,13 +2868,28 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [isMuted, setIsMuted] = useState(false)
   const [isDeafened, setIsDeafened] = useState(false)
   const [aiOpen, setAiOpen] = useState(false)
-  const [joinedVoiceChannelId, setJoinedVoiceChannelId] = useState('')
+  const [joinedVoice, setJoinedVoice] = useState<{ community: Community; channel: Channel } | null>(null)
   const [search, setSearch] = useState('')
   const [dialog, setDialog] = useState<'community' | 'channel' | 'friend' | 'invite' | null>(initialInviteCode ? 'community' : null)
-  const [communityStep, setCommunityStep] = useState<'choose' | 'name' | 'join'>(initialInviteCode ? 'join' : 'choose')
+  const [communityStep, setCommunityStep] = useState<'choose' | 'name' | 'ai' | 'join' | 'directory'>(initialInviteCode ? 'join' : 'choose')
   const [communityTemplate, setCommunityTemplate] = useState<CommunityTemplate>('custom')
   const [communityName, setCommunityName] = useState('')
   const [communityIconDraft, setCommunityIconDraft] = useState('')
+  const [communityAiPrompt, setCommunityAiPrompt] = useState('')
+  const [communityBlueprint, setCommunityBlueprint] = useState<CommunityBlueprint | null>(null)
+  const [communityAiLoading, setCommunityAiLoading] = useState(false)
+  const communityAiRequest = useRef(0)
+  const [communityCreating, setCommunityCreating] = useState(false)
+  const [directoryQuery, setDirectoryQuery] = useState('')
+  const [directoryLoadedQuery, setDirectoryLoadedQuery] = useState('')
+  const [directoryServers, setDirectoryServers] = useState<PublicCommunitySummary[]>([])
+  const [directoryHasMore, setDirectoryHasMore] = useState(false)
+  const [directoryLoading, setDirectoryLoading] = useState(false)
+  const [directoryNotice, setDirectoryNotice] = useState('')
+  useEffect(() => {
+    if (dialog !== 'community' || communityStep !== 'ai') return
+    return () => { communityAiRequest.current += 1 }
+  }, [dialog, communityStep])
   const [channelName, setChannelName] = useState('')
   const [newChannelType, setNewChannelType] = useState<'text' | 'voice'>('text')
   const [ticketTitle, setTicketTitle] = useState('')
@@ -2112,7 +2918,6 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [friendSearchResults, setFriendSearchResults] = useState<FirebaseUserSearchResult[]>([])
   const [friendSearchNotice, setFriendSearchNotice] = useState('')
   const [friendSearchLoading, setFriendSearchLoading] = useState(false)
-  const [friendRequestSentIds, setFriendRequestSentIds] = useState<string[]>([])
   const [friendActionPendingId, setFriendActionPendingId] = useState('')
   const [inviteFriendSearch, setInviteFriendSearch] = useState('')
   const [communityInviteLink, setCommunityInviteLink] = useState('')
@@ -2139,6 +2944,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [profileSavedSnapshot, setProfileSavedSnapshot] = useState<ProfileDraftSnapshot | null>(null)
   const [profileSyncReady, setProfileSyncReady] = useState(false)
   const profileHydratedRef = useRef(false)
+  const lastPublicProfileWithoutGameRef = useRef<string | null>(null)
   const profileSaveTimerRef = useRef<number | null>(null)
   const profileSaveInFlightRef = useRef<Promise<void> | null>(null)
   const profileDraftRef = useRef({ profile, appearance: profileAppearance })
@@ -2272,11 +3078,25 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     ['text', 'announcement', 'discussion', 'suggestion', 'commands', 'forum', 'media'].includes(channel.type)
     && canViewCommunityChannel(channel),
   ) ?? []
-  const voiceChannels = activeCommunity?.channels.filter((channel) => channel.type === 'voice') ?? []
+  const voiceChannels = activeCommunity?.channels.filter((channel) => channel.type === 'voice' && canViewCommunityChannel(channel)) ?? []
   const serverMembers = serverMembersResult?.communityId === activeCommunityId
     ? serverMembersResult.members
     : emptyCommunityMembers
+  const serverOnlineUids = serverPresenceResult?.communityId === activeCommunityId && !serverPresenceResult.error
+    ? serverPresenceResult.uids
+    : []
+  const onlineServerMembers = filterOnlineCommunityMembers(serverMembers, serverOnlineUids)
+  const spotifyUserIdsKey = JSON.stringify([...new Set([
+    firebaseUid,
+    ...friends.map((friend) => friend.id),
+    ...serverMembers.map((member) => member.uid),
+  ])].sort())
+  const ownSpotifyActivity = spotifyActivities[firebaseUid] ?? null
+  const friendSpotifyActivities = spotifyActivities
+  const serverMemberSpotifyActivities = spotifyActivities
   const serverMembersError = serverMembersResult?.communityId === activeCommunityId ? serverMembersResult.error : ''
+  const serverPresenceError = serverPresenceResult?.communityId === activeCommunityId ? serverPresenceResult.error : ''
+  const serverPresenceLoading = serverPresenceResult?.communityId !== activeCommunityId || serverPresenceResult.loading
   const selectedServerMember = serverMembers.find((member) => member.uid === selectedServerMemberUid)
   const canViewCommunityMembers = Boolean(isActiveCommunityOwner
     || memberListPermissionIds.some((permission) => currentServerPermissions.has(permission)))
@@ -2327,6 +3147,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     || currentServerPermissions.has('channels.move')
     || currentServerPermissions.has('channels.manage_categories')
     || currentServerPermissions.has('channels.permissions.edit'))
+  const canManageCommunityCategories = Boolean(isActiveCommunityOwner
+    || currentServerPermissions.has('channels.manage')
+    || currentServerPermissions.has('channels.manage_categories'))
   const canManageServerRoles = Boolean(isActiveCommunityOwner || currentServerPermissions.has('members.manage'))
   const assignableServerRoles = activeCommunity?.roles.filter((role) => (
     role.name !== '@everyone'
@@ -2359,7 +3182,29 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const canManageBadges = isOwner || currentBadges.has('owner')
   const canManageStaffBadges = currentBadges.has('manager-staff')
   const canDeleteAnyServer = hasGlobalCommunityDeleteAccess([...currentBadges]) || isOwner
-  const incomingCall = incomingCalls.find((call) => call.callerUid !== activeDmFriend?.id)
+  const incomingCall = incomingCalls.find((call) => call.callerUid !== callPeer?.id || directCall?.status !== 'ringing')
+  const incomingCallerUid = incomingCall?.callerUid
+  const callNavigationKey = JSON.stringify(view === 'dm'
+    ? [view, activeDmFriend?.id]
+    : view === 'home' || view === 'voice'
+      ? [view, activeCommunityId, activeChannelId]
+      : [view])
+  const ownCallProfile = {
+    name: profile.name,
+    handle: profile.handle,
+    avatar: profileAppearance.avatar,
+    banner: profileAppearance.bannerImage,
+    bannerColor: profileAppearance.bannerColor,
+    bannerPositionX: profileAppearance.bannerPositionX,
+    bannerPositionY: profileAppearance.bannerPositionY,
+    voiceDisplayMode: profileAppearance.voiceDisplayMode,
+  }
+  const selectedVoice = view === 'voice' && activeCommunity && activeChannel?.type === 'voice' && canJoinCommunityVoice
+    ? { community: activeCommunity, channel: activeChannel }
+    : null
+  const voiceTarget = selectedVoice ?? joinedVoice
+  const voiceVisible = Boolean(voiceTarget && view === 'voice'
+    && activeCommunityId === voiceTarget.community.id && activeChannelId === voiceTarget.channel.id)
   const getServerMemberProfile = (uid: string) => serverMemberProfiles[uid]
   const earnedBadges = new Set<BadgeId>(
     [...currentBadges].filter((badgeId) => ![
@@ -2389,10 +3234,15 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       if (!active) return
       setFriendRequests(requests)
     }, handleError)
+    const unsubscribeSentRequests = subscribeFirebaseFriendRequests(firebaseUid, (requests) => {
+      if (!active) return
+      setSentFriendRequests(requests)
+    }, handleError, 'outgoing')
     return () => {
       active = false
       unsubscribeFriends()
       unsubscribeRequests()
+      unsubscribeSentRequests()
     }
   }, [firebaseUid])
 
@@ -2406,6 +3256,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     const profileUids = [...new Set([
       ...friends.map((friend) => friend.id),
       ...friendRequests.map((request) => request.fromUid),
+      ...(activeDmFriend ? [activeDmFriend.id] : []),
+      ...(callPeer ? [callPeer.id] : []),
+      ...(incomingCallerUid ? [incomingCallerUid] : []),
     ])]
     const unsubscribeProfiles = profileUids.map((uid) => subscribeFirebasePublicProfile(
       uid,
@@ -2421,10 +3274,15 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       active = false
       unsubscribeProfiles.forEach((unsubscribe) => unsubscribe())
     }
-  }, [friends, friendRequests])
+  }, [friends, friendRequests, activeDmFriend, callPeer, incomingCallerUid])
 
   useEffect(() => subscribeFirebasePublicProfile(firebaseUid, (publicProfile) => {
     setHideFromSearch(publicProfile.hideFromSearch)
+    setOwnGameId(publicProfile.gameId ?? '')
+    const { gameId: _gameId, gameName: _gameName, ...profileWithoutGame } = publicProfile
+    const profileSnapshot = JSON.stringify(profileWithoutGame)
+    if (profileHydratedRef.current && profileSnapshot === lastPublicProfileWithoutGameRef.current) return
+    lastPublicProfileWithoutGameRef.current = profileSnapshot
     if (!profileHydratedRef.current) {
       profileHydratedRef.current = true
       const currentDraft = profileDraftRef.current
@@ -2451,6 +3309,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         bannerScale: publicProfile.bannerScale,
         bannerPositionX: publicProfile.bannerPositionX,
         bannerPositionY: publicProfile.bannerPositionY,
+        voiceDisplayMode: publicProfile.voiceDisplayMode,
         nameColor: publicProfile.nameColor,
         nameStyle: publicProfile.nameStyle,
         nameSize: publicProfile.nameSize,
@@ -2500,6 +3359,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         bannerScale: publicProfile.bannerScale,
         bannerPositionX: publicProfile.bannerPositionX,
         bannerPositionY: publicProfile.bannerPositionY,
+        voiceDisplayMode: publicProfile.voiceDisplayMode,
         nameColor: publicProfile.nameColor,
         nameStyle: publicProfile.nameStyle,
         nameSize: publicProfile.nameSize,
@@ -2546,22 +3406,6 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     return () => { active = false }
   }, [firebaseUid, hideFromSearch, nitroPlan, nitroSubscriptionLoading])
 
-  useEffect(() => {
-    const refreshGame = (event?: Event) => {
-      const changedGameId = event instanceof CustomEvent && typeof event.detail?.gameId === 'string'
-        ? event.detail.gameId
-        : readNovaCordSelectedGame(firebaseUid)
-      setOwnGameId(changedGameId)
-    }
-    refreshGame()
-    window.addEventListener('novacord:game-selection-changed', refreshGame)
-    window.addEventListener('storage', refreshGame)
-    return () => {
-      window.removeEventListener('novacord:game-selection-changed', refreshGame)
-      window.removeEventListener('storage', refreshGame)
-    }
-  }, [firebaseUid])
-
   useEffect(() => subscribeFirebaseBadgeAssignments(setBadgeAssignments, (error) => {
     console.error('Impossible de synchroniser les badges.', error)
     setSocialError(error.message)
@@ -2595,48 +3439,37 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   useEffect(() => {
     let active = true
-    const refreshOwnActivity = async () => {
-      try {
-        const activity = await fetchFirebasePublicExternalActivity(firebaseUid)
-        if (active) setOwnSpotifyActivity(activity)
-      } catch {
-        if (active) setOwnSpotifyActivity(null)
-      }
+    const userIds: string[] = JSON.parse(spotifyUserIdsKey)
+    const refreshActivities = async () => {
+      const results = await Promise.all(userIds.map(async (uid) => {
+        try {
+          return { uid, activity: await fetchFirebasePublicExternalActivity(uid), success: true as const }
+        } catch (error) {
+          console.error('Impossible de synchroniser une activité Spotify.', error)
+          return { uid, success: false as const }
+        }
+      }))
+      if (!active) return
+      setSpotifyActivities((current) => {
+        const next: Record<string, ExternalProfileConnection['activity']> = {}
+        for (const result of results) {
+          const activity = result.success ? result.activity : current[result.uid]
+          if (activity) next[result.uid] = activity
+        }
+        return next
+      })
     }
-    void refreshOwnActivity()
-    const timer = window.setInterval(refreshOwnActivity, 30_000)
+    const stop = startSpotifyActivityPolling(refreshActivities)
     return () => {
       active = false
-      window.clearInterval(timer)
+      stop()
     }
-  }, [firebaseUid])
+  }, [spotifyUserIdsKey])
 
   useEffect(() => subscribeFirebaseBlockedUsers(firebaseUid, setBlockedUserIds, (error) => {
     console.error('Impossible de synchroniser les comptes bloqués.', error)
     setSocialError(error.message)
   }), [firebaseUid])
-
-  useEffect(() => {
-    let active = true
-    const refreshFriendActivities = async () => {
-      const entries = await Promise.all(friends.map(async (friend) => {
-        try {
-          const activity = await fetchFirebasePublicExternalActivity(friend.id)
-          return [friend.id, activity] as const
-        } catch {
-          return [friend.id, null] as const
-        }
-      }))
-      if (!active) return
-      setFriendSpotifyActivities(Object.fromEntries(entries.filter(([, activity]) => activity !== null)) as Record<string, ExternalProfileConnection['activity']>)
-    }
-    void refreshFriendActivities()
-    const timer = window.setInterval(refreshFriendActivities, 30_000)
-    return () => {
-      active = false
-      window.clearInterval(timer)
-    }
-  }, [friends])
 
   useEffect(() => {
     const notificationContacts = [
@@ -2706,6 +3539,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   useEffect(() => {
     if (view !== 'dm' || !activeDmFriend) return
     setDmUnreadCounts((current) => ({ ...current, [activeDmFriend.id]: 0 }))
+    if (activeDmFriend.id !== NOVACORD_SYSTEM_UID && !friends.some((friend) => friend.id === activeDmFriend.id)) {
+      setDirectMessages([])
+      return
+    }
     return subscribeFirebaseDirectMessages(firebaseUid, activeDmFriend.id, (messages) => {
       setDirectMessages(messages)
       const latest = [...messages].reverse().find((message) => message.senderUid !== firebaseUid)
@@ -2720,15 +3557,15 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       console.error('Impossible de synchroniser les messages privés.', error)
       setDmError(error.message)
     })
-  }, [activeDmFriend, firebaseUid, view])
+  }, [activeDmFriend, firebaseUid, friends, view])
 
   useEffect(() => {
-    if (view !== 'dm' || !activeDmFriend) return
-    return subscribeFirebaseDirectCall(firebaseUid, activeDmFriend.id, setDirectCall, (error) => {
+    if (!callPeer) return
+    return subscribeFirebaseDirectCall(firebaseUid, callPeer.id, setDirectCall, (error) => {
       console.error('Impossible de synchroniser cet appel privé.', error)
       setDirectCallError(error.message)
     })
-  }, [activeDmFriend, firebaseUid, view])
+  }, [callPeer, firebaseUid])
 
   useEffect(() => {
     if (!directCall || directCall.status !== 'ringing') return
@@ -2839,6 +3676,25 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }
 
   useEffect(() => {
+    let active = true
+    const heartbeat = async () => {
+      try {
+        await sendFirebasePresenceHeartbeat(presenceStatus)
+        if (active) setPresenceHeartbeatError('')
+      } catch (error) {
+        console.error('Impossible de publier le statut de présence.', error)
+        if (active) setPresenceHeartbeatError(error instanceof Error ? error.message : 'Impossible de publier votre présence.')
+      }
+    }
+    void heartbeat()
+    const intervalId = window.setInterval(() => { void heartbeat() }, 30_000)
+    return () => {
+      active = false
+      window.clearInterval(intervalId)
+    }
+  }, [presenceStatus])
+
+  useEffect(() => {
     try {
       localStorage.setItem(userStorageKey(authUser.id, 'communities'), JSON.stringify(communities))
       setStorageError('')
@@ -2906,6 +3762,50 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [authUser.id])
 
   useEffect(() => {
+    setChannelSyncError('')
+    if (!communitiesLoaded || !activeCommunityId || !canViewCommunityChannels) return
+    let active = true
+    let loading = false
+    const refresh = async () => {
+      if (loading || document.visibilityState === 'hidden'
+        || communitySaveTimers.current.has(activeCommunityId) || communitySaveQueues.current.has(activeCommunityId)
+        || unsavedCommunities.current.has(activeCommunityId)) return
+      loading = true
+      const version = communityEditVersions.current.get(activeCommunityId) ?? 0
+      try {
+        const structure = await fetchFirebaseCommunityChannelStructure(activeCommunityId)
+        if (!active || version !== (communityEditVersions.current.get(activeCommunityId) ?? 0)
+          || communitySaveTimers.current.has(activeCommunityId) || communitySaveQueues.current.has(activeCommunityId)
+          || unsavedCommunities.current.has(activeCommunityId)) return
+        setCommunities((current) => current.map((community) => {
+          if (!active || community.id !== activeCommunityId
+            || version !== (communityEditVersions.current.get(activeCommunityId) ?? 0)
+            || communitySaveTimers.current.has(activeCommunityId) || communitySaveQueues.current.has(activeCommunityId)
+            || unsavedCommunities.current.has(activeCommunityId)) return community
+          if (JSON.stringify(community.channels) === JSON.stringify(structure.channels)
+            && JSON.stringify(community.categories ?? []) === JSON.stringify(structure.categories ?? [])) return community
+          return { ...community, channels: structure.channels, categories: structure.categories }
+        }))
+        setChannelSyncError('')
+      } catch (error) {
+        console.error('Impossible de synchroniser les salons du serveur.', error)
+        if (active) setChannelSyncError(error instanceof Error ? error.message : 'Impossible de synchroniser les salons.')
+      } finally {
+        loading = false
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 3000)
+    const onVisibilityChange = () => { if (document.visibilityState === 'visible') void refresh() }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [activeCommunityId, communitiesLoaded, canViewCommunityChannels, authUser.id])
+
+  useEffect(() => {
     if (!communitiesLoaded) return
     if (isHostingRoute && !activeCommunityId) {
       const ownedCommunity = communities.find((community) => community.ownerUid === authUser.id)
@@ -2918,7 +3818,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       }
     }
     if (activeCommunityId) return
-    setView('friends')
+    setView((current) => current === 'settings' ? current : 'friends')
     setActiveChannelId('')
   }, [communitiesLoaded, communities, activeCommunityId, authUser.id, isHostingRoute])
 
@@ -2977,6 +3877,42 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }, [activeCommunityId])
 
   useEffect(() => {
+    if (!activeCommunityId) return
+    if (!canViewCommunityMembers) {
+      setServerPresenceResult({ communityId: activeCommunityId, uids: [], error: '', loading: false })
+      return
+    }
+
+    let active = true
+    let inFlight = false
+    const refreshPresence = async () => {
+      if (inFlight) return
+      inFlight = true
+      setServerPresenceResult({ communityId: activeCommunityId, uids: [], error: '', loading: true })
+      try {
+        const uids = await fetchFirebaseOnlineCommunityMembers(activeCommunityId)
+        if (active) setServerPresenceResult({ communityId: activeCommunityId, uids, error: '', loading: false })
+      } catch (error) {
+        console.error('Impossible de charger les membres connectés.', error)
+        if (active) setServerPresenceResult({
+          communityId: activeCommunityId,
+          uids: [],
+          error: error instanceof Error ? error.message : 'Impossible de charger les membres connectés.',
+          loading: false,
+        })
+      } finally {
+        inFlight = false
+      }
+    }
+    void refreshPresence()
+    const intervalId = window.setInterval(() => { void refreshPresence() }, 30_000)
+    return () => {
+      active = false
+      window.clearInterval(intervalId)
+    }
+  }, [activeCommunityId, canViewCommunityMembers])
+
+  useEffect(() => {
     let active = true
     const subscriptions = serverMembers
       .filter((member) => member.uid !== firebaseUid)
@@ -2997,41 +3933,16 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
   useEffect(() => {
     let active = true
-    const refreshActivities = async () => {
-      const entries = await Promise.all(serverMembers.map(async (member) => {
-        try {
-          const activity = await fetchFirebasePublicExternalActivity(member.uid)
-          return [member.uid, activity] as const
-        } catch {
-          return [member.uid, null] as const
-        }
-      }))
-      if (!active) return
-      setServerMemberSpotifyActivities(Object.fromEntries(entries.filter(([, activity]) => activity !== null)) as Record<string, ExternalProfileConnection['activity']>)
-    }
-    void refreshActivities()
-    const timer = window.setInterval(refreshActivities, 30_000)
-    return () => {
-      active = false
-      window.clearInterval(timer)
-    }
-  }, [serverMembers])
-
-  useEffect(() => {
-    let active = true
-    void Promise.all(serverMembers.map(async (member) => {
+    void Promise.all(serverMembers.filter((member) => member.uid !== firebaseUid && serverMemberProfiles[member.uid]).map(async (member) => {
       const identity = await liveKitIdentityForUid(member.uid)
-      const avatar = member.uid === firebaseUid
-        ? profileAppearance.avatar
-        : serverMemberProfiles[member.uid]?.avatar ?? ''
-      return [identity, avatar] as const
+      return [identity, serverMemberProfiles[member.uid]] as const
     })).then((entries) => {
-      if (active) setVoiceAvatars(Object.fromEntries(entries))
+      if (active) setVoiceProfiles((current) => ({ ...current, ...Object.fromEntries(entries) }))
     }).catch((error: unknown) => {
-      console.error('Impossible de préparer les avatars des participants vocaux.', error)
+      console.error('Impossible de préparer les profils des participants vocaux.', error)
     })
     return () => { active = false }
-  }, [firebaseUid, profileAppearance.avatar, serverMemberProfiles, serverMembers])
+  }, [firebaseUid, serverMemberProfiles, serverMembers])
 
   useEffect(() => {
     if (view !== 'home' || !activeCommunity || !activeChannel || activeChannel.type !== 'text') return
@@ -3133,6 +4044,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       bannerScale: profileAppearance.bannerScale,
       bannerPositionX: profileAppearance.bannerPositionX,
       bannerPositionY: profileAppearance.bannerPositionY,
+      voiceDisplayMode: profileAppearance.voiceDisplayMode,
       nameColor: profileAppearance.nameColor,
       nameStyle: profileAppearance.nameStyle,
       nameSize: profileAppearance.nameSize,
@@ -3180,6 +4092,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     profileAppearance.bannerScale,
     profileAppearance.bannerPositionX,
     profileAppearance.bannerPositionY,
+    profileAppearance.voiceDisplayMode,
     profileAppearance.nameColor,
     profileAppearance.nameStyle,
     profileAppearance.nameSize,
@@ -3344,9 +4257,9 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     )
   }, [activeMessages, search])
 
-  const createCommunity = async () => {
+  const createCommunity = async (blueprint: CommunityBlueprint | null = null) => {
     const name = communityName.trim()
-    if (!name) return
+    if (!name || communityCreating) return
     if (!communitiesLoaded) {
       setCommunitySyncError('Attends la fin du chargement des serveurs avant d’en créer un.')
       return
@@ -3358,18 +4271,24 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       study: [{ name: 'général', type: 'text' }, { name: 'ressources', type: 'text' }, { name: 'Salle de concentration', type: 'voice' }],
       school: [{ name: 'général', type: 'text' }, { name: 'annonces', type: 'text' }, { name: 'entraide', type: 'text' }, { name: 'Salle d’étude', type: 'voice' }],
     }
+    const generated = blueprint ? createCommunityBlueprintStructure(blueprint) : null
     const community: Community = {
       id: crypto.randomUUID(),
       name,
       color: ['#806cff', '#e65f9c', '#33a88a', '#db9a32'][communities.length % 4],
-      channels: channelPresets[communityTemplate].map((channel) => ({ ...channel, id: crypto.randomUUID() })),
+      channels: generated
+        ? generated.channels
+        : channelPresets[communityTemplate].map((channel) => ({ ...channel, id: crypto.randomUUID() })),
+      ...(generated ? { categories: generated.categories } : {}),
       icon: communityIconDraft || undefined,
       roles: [
         { id: crypto.randomUUID(), name: 'Administrateur', color: '#f0b232', permissions: permissionOptions.map((permission) => permission.key) },
+        ...(generated?.roles ?? []),
         { id: crypto.randomUUID(), name: '@everyone', color: '#aeb2bf', permissions: ['channels.view', 'members.view', 'messages.send', 'messages.delete_own', 'voice.join'] },
       ],
       soundboard: COMMUNITY_SOUND_CATALOG.slice(0, 4).map((sound) => sound.id),
     }
+    setCommunityCreating(true)
     try {
       const savedCommunity = await createFirebaseCommunity(community, {
         displayName: profile.name,
@@ -3380,13 +4299,18 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       setActiveChannelId(savedCommunity.channels[0]?.id ?? '')
       setCommunityName('')
       setCommunityIconDraft('')
+      setCommunityAiPrompt('')
+      setCommunityBlueprint(null)
+      setCommunityAiLoading(false)
       setDialog(null)
       setCommunityStep('choose')
-      setView('home')
+      setView(savedCommunity.channels[0]?.type === 'voice' ? 'voice' : 'home')
       setCommunitySyncError('')
     } catch (error) {
       console.error('Impossible de créer le serveur partagé.', error)
       setCommunitySyncError(error instanceof Error ? error.message : 'Impossible de créer le serveur.')
+    } finally {
+      setCommunityCreating(false)
     }
   }
 
@@ -3406,6 +4330,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }
 
   const updateCommunity = (updated: Community) => {
+    communityEditVersions.current.set(updated.id, (communityEditVersions.current.get(updated.id) ?? 0) + 1)
     setCommunities((current) => current.map((community) => community.id === updated.id ? updated : community))
     if (!communitiesLoaded) return
     const previousTimer = communitySaveTimers.current.get(updated.id)
@@ -3414,8 +4339,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       const previousSave = communitySaveQueues.current.get(updated.id) ?? Promise.resolve()
       const save = previousSave.catch(() => undefined).then(async () => {
         await updateFirebaseCommunity(updated)
+        unsavedCommunities.current.delete(updated.id)
         setCommunitySyncError('')
       }).catch((error: unknown) => {
+        unsavedCommunities.current.add(updated.id)
         console.error('Impossible d’enregistrer les paramètres du serveur.', error)
         setCommunitySyncError(error instanceof Error ? error.message : 'Impossible d’enregistrer les paramètres du serveur.')
       })
@@ -3426,6 +4353,18 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       communitySaveTimers.current.delete(updated.id)
     }, 400)
     communitySaveTimers.current.set(updated.id, timer)
+  }
+
+  const removeCategory = (categoryId: string) => {
+    if (!activeCommunity || !canManageCommunityCategories) return
+    const category = activeCommunity.categories?.find((item) => item.id === categoryId)
+    if (!category || !window.confirm(`Supprimer la catégorie « ${category.name} » ? Les salons seront conservés hors catégorie avec leurs permissions.`)) return
+    try {
+      updateCommunity(removeCommunityCategory(activeCommunity, categoryId))
+    } catch (error) {
+      console.error('Impossible de supprimer la catégorie.', error)
+      setCommunitySyncError(error instanceof Error ? error.message : 'Impossible de supprimer la catégorie.')
+    }
   }
 
   const updateCommunityBoost = async (communityId: string, boosted: boolean) => {
@@ -3456,7 +4395,71 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setCommunityStep('choose')
     setCommunityTemplate('custom')
     setInviteNotice('')
+    setCommunityAiPrompt('')
+    setCommunityBlueprint(null)
+    setCommunityAiLoading(false)
+    setDirectoryNotice('')
     setDialog('community')
+  }
+
+  const openCommunityDirectory = () => {
+    setCommunityStep('directory')
+    setDirectoryQuery('')
+    setDirectoryServers([])
+    setDirectoryHasMore(false)
+    setDialog('community')
+    void loadPublicDirectory('', 0)
+  }
+
+  const loadPublicDirectory = async (query: string, offset: number) => {
+    setDirectoryLoading(true)
+    setDirectoryNotice('')
+    try {
+      const result = await fetchPublicCommunityDirectory(query, offset)
+      setDirectoryServers((current) => offset ? [...current, ...result.communities] : result.communities)
+      setDirectoryHasMore(result.hasMore)
+      setDirectoryLoadedQuery(query)
+    } catch (error) {
+      console.error('Impossible de charger l’annuaire.', error)
+      setDirectoryNotice(error instanceof Error ? error.message : 'Impossible de charger les serveurs.')
+    } finally {
+      setDirectoryLoading(false)
+    }
+  }
+
+  const joinPublicCommunity = async (communityId: string) => {
+    setDirectoryLoading(true)
+    setDirectoryNotice('')
+    try {
+      const community = await joinPublicFirebaseCommunity(communityId, { displayName: profile.name, username: profile.handle })
+      setCommunities((current) => current.some((item) => item.id === community.id)
+        ? current.map((item) => item.id === community.id ? community : item)
+        : [...current, community])
+      setCommunitySyncError('')
+      selectCommunity(community)
+      setDialog(null)
+    } catch (error) {
+      console.error('Impossible de rejoindre le serveur public.', error)
+      setDirectoryNotice(error instanceof Error ? error.message : 'Impossible de rejoindre ce serveur.')
+    } finally {
+      setDirectoryLoading(false)
+    }
+  }
+
+  const generateCommunityBlueprint = async () => {
+    const requestId = ++communityAiRequest.current
+    setCommunityAiLoading(true)
+    setCommunitySyncError('')
+    setCommunityBlueprint(null)
+    try {
+      const blueprint = await generateFirebaseCommunityBlueprint(communityAiPrompt)
+      if (requestId === communityAiRequest.current) setCommunityBlueprint(blueprint)
+    } catch (error) {
+      console.error('Impossible de générer le plan du serveur.', error)
+      if (requestId === communityAiRequest.current) setCommunitySyncError(error instanceof Error ? error.message : 'Impossible de générer le plan du serveur.')
+    } finally {
+      if (requestId === communityAiRequest.current) setCommunityAiLoading(false)
+    }
   }
 
   const createCommunityInviteLink = async (communityId: string) => {
@@ -3556,7 +4559,6 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setFriendSearchNotice('')
     try {
       await sendFirebaseFriendRequest(authUser, target)
-      setFriendRequestSentIds((current) => [...current, target.id])
       setFriendSearchNotice(`Demande envoyée à @${target.handle}.`)
     } catch (error) {
       setFriendSearchNotice(error instanceof Error ? error.message : 'Impossible d’envoyer la demande d’ami.')
@@ -3613,7 +4615,22 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       await unblockFirebaseUser(firebaseUid, targetUid)
       return
     }
+    await blockUserAndEndCall(targetUid)
+  }
+
+  const blockUserAndEndCall = async (targetUid: string) => {
     await blockFirebaseUser(firebaseUid, targetUid)
+    if (!directCall || callPeer?.id !== targetUid
+      || (directCall.status !== 'ringing' && directCall.status !== 'accepted')) return
+    const status = directCall.status === 'accepted' ? 'ended'
+      : directCall.callerUid === firebaseUid ? 'cancelled' : 'declined'
+    setDirectCall((current) => current?.id === directCall.id ? { ...current, status } : current)
+    try {
+      await updateFirebaseDirectCallStatus(directCall.callerUid, directCall.calleeUid, status, directCall.roomName)
+    } catch (error) {
+      console.error('Compte bloqué, mais impossible de terminer l’appel.', error)
+      throw new Error('Compte bloqué, mais l’appel n’a pas pu être terminé sur l’autre appareil.')
+    }
   }
 
   const submitUserReport = (targetUid: string, reason: UserReportReason, details: string) =>
@@ -3641,20 +4658,27 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setDirectMessages([])
     setDmDraft('')
     setDmError('')
-    setDirectCall(null)
+    if (!directCall || (directCall.status !== 'ringing' && directCall.status !== 'accepted')) {
+      setDirectCall(null)
+      setCallPeer(friend)
+    }
     setDirectCallError('')
     setFriendProfileOpenUid(showProfile ? friend.id : '')
     setView('dm')
     setMobileSidebarOpen(false)
   }
 
-  const startDirectCall = async () => {
-    if (!activeDmFriend || blockedUserIds.includes(activeDmFriend.id)
-      || !friends.some((friend) => friend.id === activeDmFriend.id) || isStartingDirectCall) return
+  const startDirectCall = async (target: Friend) => {
+    if (blockedUserIds.includes(target.id) || isStartingDirectCall
+      || directCall?.status === 'ringing' || directCall?.status === 'accepted') return
     setDirectCallError('')
     setIsStartingDirectCall(true)
+    if (callPeer?.id !== target.id) {
+      setDirectCall(null)
+      setCallPeer(target)
+    }
     try {
-      await createFirebaseDirectCall(firebaseUid, activeDmFriend.id, profile.name)
+      await createFirebaseDirectCall(firebaseUid, target.id, profile.name)
     } catch (error) {
       console.error('Impossible de lancer l’appel privé.', error)
       setDirectCallError(error instanceof Error ? error.message : 'Impossible de lancer cet appel.')
@@ -3668,26 +4692,33 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     status: Extract<FirebaseDirectCall['status'], 'accepted' | 'declined' | 'cancelled' | 'ended'>,
   ) => {
     setDirectCallError('')
-    if (status === 'accepted') {
-      const friendId = call.callerUid === firebaseUid ? call.calleeUid : call.callerUid
-      setTopVoiceCallCounts((current) => {
-        const next = { ...current, [friendId]: (current[friendId] ?? 0) + 1 }
-        try {
-          localStorage.setItem(`novacord:${firebaseUid}:top-voice-calls`, JSON.stringify(next))
-        } catch {}
-        return next
-      })
-    }
-    if (status === 'cancelled' || status === 'declined' || status === 'ended') {
-      setDirectCall((current) => current?.id === call.id ? { ...current, status } : null)
-    }
     try {
-      await updateFirebaseDirectCallStatus(call.callerUid, call.calleeUid, status)
+      await updateFirebaseDirectCallStatus(call.callerUid, call.calleeUid, status, call.roomName)
       setDirectCall((current) => current?.id === call.id ? { ...current, status } : current)
+      if (status === 'accepted') {
+        const friendId = call.callerUid === firebaseUid ? call.calleeUid : call.callerUid
+        setTopVoiceCallCounts((current) => {
+          const next = { ...current, [friendId]: (current[friendId] ?? 0) + 1 }
+          try {
+            localStorage.setItem(`novacord:${firebaseUid}:top-voice-calls`, JSON.stringify(next))
+          } catch {}
+          return next
+        })
+      }
     } catch (error) {
       console.error('Impossible de mettre à jour l’appel privé.', error)
-      setDirectCallError(error instanceof Error ? error.message : 'Impossible de mettre à jour cet appel.')
+      const message = error instanceof Error ? error.message : 'Impossible de mettre à jour cet appel.'
+      setDirectCallError(message)
+      if (view !== 'dm' || activeDmFriend?.id !== (call.callerUid === firebaseUid ? call.calleeUid : call.callerUid)) setSocialError(message)
     }
+  }
+
+  const acceptIncomingCall = (call: FirebaseDirectCall) => {
+    const caller = friends.find((friend) => friend.id === call.callerUid)
+      ?? { id: call.callerUid, name: call.callerName, handle: 'membre', color: '#806cff' }
+    setCallPeer(caller)
+    setDirectCall(call)
+    void updateDirectCall(call, 'accepted')
   }
 
   const openFriendProfile = (friend: Friend) => openDirectMessage(friend, true)
@@ -4022,6 +5053,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   return (
     <main
       className={`app text-zoom-${textZoom}${interfaceBackground ? ' interface-customized' : ''}${hasNitroFeature(nitroPlan, 'customCursor') ? ' perqui-custom-cursor' : ''}`}
+      data-update-busy={view === 'voice' || view === 'settings' || view === 'serverSettings'
+        || Boolean(dialog || isStaffPanelOpen || aiOpen || joinedVoice || isStartingDirectCall
+          || incomingCalls.length || directCall?.status === 'ringing' || directCall?.status === 'accepted'
+          || draft || dmDraft || selectedFile || isSendingServerMessage
+          || profileHasUnsavedChanges || profileSaveState === 'saving')}
       style={interfaceBackground ? {
         backgroundImage: `linear-gradient(rgba(8,9,17,${interfaceBackground.overlayOpacity / 100}),rgba(8,9,17,${interfaceBackground.overlayOpacity / 100})), url(${JSON.stringify(interfaceBackground.dataUrl)})`,
         backgroundSize: interfaceBackground.fitMode === 'fill' ? '100% 100%' : interfaceBackground.fitMode,
@@ -4029,41 +5065,30 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         backgroundRepeat: 'no-repeat',
       } as CSSProperties : undefined}
     >
-      <nav className="community-rail" aria-label="Communautés">
-        <button className={`brand-mark ${view === 'friends' || view === 'dm' ? 'active' : ''}`} aria-label="Accueil" title="Amis" onClick={() => { setView('friends'); setMobileSidebarOpen(false) }}>
-          <img className="brand-logo" src="/novacord-logo.webp?v=20261204" alt="NovaCord" />
-        </button>
-        <button className="mobile-menu-button" aria-label="Afficher les salons" onClick={() => setMobileSidebarOpen((open) => !open)}><Menu size={18} /></button>
-        <div className="rail-divider" />
-        {communities.map((community) => (
-          <button
-            key={community.id}
-            className={`community-orb ${activeCommunityId === community.id ? 'active' : ''}`}
-            style={{ '--orb': community.color } as React.CSSProperties}
-            title={community.name}
-            onClick={() => selectCommunity(community)}
-            onContextMenu={(event) => {
-              event.preventDefault()
-              setCommunityContextMenu({
-                communityId: community.id,
-                left: Math.min(event.clientX, window.innerWidth - 190),
-                top: Math.min(event.clientY, window.innerHeight - 90),
-              })
-            }}
-          >
-            {community.icon
-              ? <img src={community.icon} alt="" />
-              : community.name.slice(0, 2).toUpperCase()}
-          </button>
-        ))}
-        <button className="community-orb add" aria-label="Créer un serveur" title="Créer un serveur" onClick={openCommunityDialog}><Plus size={19} /></button>
-      </nav>
-      <nav className="mobile-bottom-nav" aria-label="Navigation NovaCord">
+      <CommunityRail
+        communities={communities}
+        activeCommunityId={view === 'friends' || view === 'dm' ? '' : activeCommunityId}
+        homeActive={view === 'friends' || view === 'dm'}
+        onHome={() => { setView('friends'); setMobileSidebarOpen(false) }}
+        onSelectCommunity={selectCommunity}
+        onCreateOrJoin={openCommunityDialog}
+        onDiscover={openCommunityDirectory}
+        onToggleSidebar={() => setMobileSidebarOpen((open) => !open)}
+        onCommunityContextMenu={(communityId, event) => {
+          event.preventDefault()
+          setCommunityContextMenu({
+            communityId,
+            left: Math.min(event.clientX, window.innerWidth - 190),
+            top: Math.min(event.clientY, window.innerHeight - 90),
+          })
+        }}
+      />
+      <nav className="mobile-bottom-nav" aria-label={t('communities')}>
         <button type="button" className={view === 'friends' ? 'active' : ''} onClick={() => { setView('friends'); setActiveCommunityId(''); setActiveChannelId(''); setMobileSidebarOpen(false) }}>
-          <Users size={20} /><span>Accueil</span>
+          <Users size={20} /><span>{t('home')}</span>
         </button>
         <button type="button" className={view === 'dm' ? 'active' : ''} onClick={() => { setView('dm'); setMobileSidebarOpen(false) }}>
-          <MessageCircle size={20} /><span>Messages</span>
+          <MessageCircle size={20} /><span>{t('messages')}</span>
         </button>
         <button type="button" className={activeCommunityId ? 'active' : ''} onClick={() => {
           if (activeCommunityId) {
@@ -4075,10 +5100,10 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           }
           setMobileSidebarOpen(true)
         }}>
-          <Hash size={20} /><span>Serveurs</span>
+          <Hash size={20} /><span>{t('servers')}</span>
         </button>
         <button type="button" className={view === 'settings' ? 'active' : ''} onClick={() => { setView('settings'); setMobileSidebarOpen(false) }}>
-          <Settings size={20} /><span>Profil</span>
+          <Settings size={20} /><span>{t('settings')}</span>
         </button>
       </nav>
 
@@ -4180,6 +5205,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           {view === 'friends' || view === 'dm' ? (
             <div className="home-sidebar">
               <button className={view === 'friends' ? 'home-sidebar-active' : ''} onClick={() => setView('friends')}><Users size={16} /> Amis</button>
+              <button className="home-sidebar-link" type="button" onClick={() => window.location.assign('/bots')}><Bot size={16} /> {t('myBots')}</button>
               <div className="friend-sidebar-heading">AMIS <button aria-label="Ajouter un ami" onClick={() => { setFriendName(''); setDialog('friend') }}><Plus size={14} /></button></div>
               {displayFriends.length === 0 ? <p className="friend-sidebar-empty">Votre liste d’amis est vide.</p> : displayFriends.map((friend) => (
                 <div className={`friend-sidebar-row ${activeDmFriend?.id === friend.id && view === 'dm' ? 'active' : ''}`} key={friend.id}>
@@ -4249,6 +5275,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           ) : activeCommunity ? (
             <>
               {canViewCommunityChannels ? <>
+                {channelSyncError && <p className="server-member-error" role="alert">{channelSyncError}</p>}
+                {communitySyncError && <p className="server-member-error" role="alert">{communitySyncError}</p>}
                 <div className="channel-group">
                   <div className="group-label"><ChevronDown size={13} /> SALONS
                     {canManageCommunityChannels && <button aria-label="Gérer les salons" title="Gérer les salons" onClick={() => setView('serverSettings')}><SlidersHorizontal size={14} /></button>}
@@ -4261,12 +5289,17 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     const channelsInCategory = textChannels
                       .filter((channel) => (channel.categoryId ?? '') === category.id)
                       .sort((a, b) => (a.position ?? 999) - (b.position ?? 999))
-                    if (channelsInCategory.length === 0) return null
+                    const isEmptyCategory = Boolean(category.id) && !activeCommunity.channels.some((channel) => channel.categoryId === category.id)
+                    const canSeeEmptyCategory = isEmptyCategory && (isActiveCommunityOwner
+                      || ((!category.private || Boolean(category.overwrites?.length))
+                        && canViewCommunityChannel({ id: '', name: '', type: 'text', categoryId: category.id })))
+                    if (channelsInCategory.length === 0 && !canSeeEmptyCategory) return null
                     return (
                       <div className="sidebar-category" key={category.id || 'uncategorized'}>
                         <div className="sidebar-category-heading">
                           <ChevronDown size={11} />
                           <span>{category.name}</span>
+                          {category.id && canManageCommunityCategories && <button type="button" aria-label={`Supprimer la catégorie ${category.name}`} title="Supprimer la catégorie" onClick={() => removeCategory(category.id)}><Trash2 size={12} /></button>}
                         </div>
                         {channelsInCategory.map((channel) => (
                           <button
@@ -4286,20 +5319,23 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 
                 <div className="channel-group voices">
                   <div className="group-label"><ChevronDown size={13} /> SALONS VOCAUX {canCreateCommunityChannels && <button aria-label="Créer un salon vocal" onClick={() => { setNewChannelType('voice'); setDialog('channel') }}><Plus size={14} /></button>}</div>
-                  {(activeCommunity.categories ?? []).sort((a, b) => (a.position ?? 999) - (b.position ?? 999)).map((category) => {
+                  {[
+                    ...(activeCommunity.categories ?? []),
+                    { id: '', name: 'AUTRES', position: 999 },
+                  ].sort((a, b) => (a.position ?? 999) - (b.position ?? 999)).map((category) => {
                     const channelsInCategory = voiceChannels
-                      .filter((channel) => channel.categoryId === category.id)
+                      .filter((channel) => (channel.categoryId ?? '') === category.id)
                       .sort((a, b) => (a.position ?? 999) - (b.position ?? 999))
                     if (channelsInCategory.length === 0) return null
                     return (
-                      <div className="sidebar-category" key={category.id}>
-                        <div className="sidebar-category-heading"><ChevronDown size={11} /><span>{category.name}</span></div>
+                      <div className="sidebar-category" key={category.id || 'uncategorized'}>
+                        <div className="sidebar-category-heading"><ChevronDown size={11} /><span>{category.name}</span>{category.id && canManageCommunityCategories && <button type="button" aria-label={`Supprimer la catégorie ${category.name}`} title="Supprimer la catégorie" onClick={() => removeCategory(category.id)}><Trash2 size={12} /></button>}</div>
                         {channelsInCategory.map((channel) => (
                           <div className="voice-room" key={channel.id}>
                             <button disabled={!canJoinCommunityVoice} className={activeChannelId === channel.id && view === 'voice' ? 'active' : ''} onClick={() => { setActiveChannelId(channel.id); setView('voice'); setMobileSidebarOpen(false) }}>
                               <Volume2 size={16} /> {channel.name}
                             </button>
-                            {joinedVoiceChannelId === channel.id && (
+                            {joinedVoice?.community.id === activeCommunity.id && joinedVoice.channel.id === channel.id && (
                               <div className="voice-user"><span>{profile.name.slice(0, 2).toUpperCase()}</span><Mic size={12} /></div>
                             )}
                           </div>
@@ -4312,10 +5348,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               </> : <p className="server-member-error">Ton rôle ne permet pas de consulter les salons.</p>}
 
               {canViewCommunityMembers && <div className={`channel-group server-member-sidebar ${view === 'voice' ? 'voice-member-sidebar' : ''}`}>
-                <div className="group-label"><Users size={13} /> MEMBRES <span>{serverMembers.length}</span></div>
+                <div className="group-label"><Users size={13} /> CONNECTÉS <span>{onlineServerMembers.length}</span></div>
                 {serverMembersError && <p className="server-member-error" role="alert">{serverMembersError}</p>}
+                {serverPresenceError && <p className="server-member-error" role="alert">{serverPresenceError}</p>}
+                {presenceHeartbeatError && <p className="server-member-error" role="alert">{presenceHeartbeatError}</p>}
+                {serverPresenceLoading && <p className="server-member-error" role="status">Chargement des membres connectés…</p>}
+                {!serverPresenceLoading && !serverPresenceError && onlineServerMembers.length === 0 && <p className="server-member-error" role="status">Aucun membre connecté.</p>}
                 <CommunityMemberGroups
-                  members={serverMembers}
+                  members={onlineServerMembers}
                   roles={activeCommunity.roles}
                   profiles={serverMemberProfiles}
                   badgeAssignments={badgeAssignments}
@@ -4353,13 +5393,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               avatarPositionX={profileAppearance.avatarPositionX}
               avatarPositionY={profileAppearance.avatarPositionY}
             />
-            <div className="user-meta"><strong style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, 12, 700, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{decorateNickname(profile.name, profileAppearance.nameDecoration)}</strong><small>{activePresence.label}</small></div>
+            <div className="user-meta"><strong style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, 12, 700, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{decorateNickname(profile.name || profile.handle || 'Utilisateur', profileAppearance.nameDecoration)}</strong><small>{activePresence.label}</small></div>
           </button>
           <button title="Micro" className={isMuted ? 'toggled' : ''} onClick={() => setIsMuted(!isMuted)}><Mic size={15} /></button>
           <button title="Casque" className={isDeafened ? 'toggled' : ''} onClick={() => setIsDeafened(!isDeafened)}><Headphones size={15} /></button>
-          <button title="Paramètres" onClick={() => { setShowProfile(false); setView('settings') }}><Settings size={15} /></button>
+          <button title={t('settings')} aria-label={t('settings')} onClick={() => { setShowProfile(false); setView('settings') }}><Settings size={15} /></button>
           <button title="Se déconnecter" aria-label="Se déconnecter" onClick={onLogout}><LogOut size={15} /></button>
         </div>
+      </aside>
         {showProfile && (
           <>
           <aside className="profile-popover" style={{ ...profileCardStyle(profileAppearance), color: profileAppearance.textColor }}>
@@ -4381,10 +5422,16 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 avatarPositionY={profileAppearance.avatarPositionY}
               />
               <div className="profile-popover-identity">
-                <h2 style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, 16, 700, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}>{decorateNickname(profile.name, profileAppearance.nameDecoration)}</h2>
-                <span className="profile-handle">@{profile.handle}</span>
+                <h2
+                  className="profile-popover-name"
+                  style={nicknameTextStyle(profileAppearance.nameStyle, profileAppearance.nameColor, 20, 700, profileAppearance.nameEffect, profileAppearance.nameGradientEnd)}
+                >
+                  {decorateNickname(profile.name || profile.handle || 'Utilisateur', profileAppearance.nameDecoration)}
+                </h2>
+                <span className="profile-handle">@{profile.handle || 'utilisateur'}</span>
               </div>
               <div className="profile-status-bubble">{presenceDescription}</div>
+              <GameActivityBadge name={NOVACORD_GAME_CATALOG.find((game) => game.id === ownGameId)?.name ?? ''} />
               {ownSpotifyActivity && (
                 <a className="profile-listing-card profile-listening-card" href={ownSpotifyActivity.url ?? undefined} target={ownSpotifyActivity.url ? '_blank' : undefined} rel="noopener noreferrer">
                   {ownSpotifyActivity.coverUrl
@@ -4456,32 +5503,65 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           )}
           </>
         )}
-      </aside>
-      {mobileSidebarOpen && <button className="mobile-sidebar-scrim" aria-label="Fermer les salons" onClick={() => setMobileSidebarOpen(false)} />}
+      {mobileSidebarOpen && <button className="mobile-sidebar-scrim" aria-label="Fermer les salons" onClick={() => { setMobileSidebarOpen(false); setShowProfile(false); setShowPresenceMenu(false) }} />}
 
       <section className="workspace">
         {socialError && <p className="social-error" role="alert">{socialError}</p>}
-        {incomingCall && (
-          <div className="direct-call-toast direct-call-ringing" role="alert" aria-live="assertive">
-            <div className="direct-call-ringing-icon"><PhoneCall size={18} /></div>
-            <div>
-              <strong>Appel entrant</strong>
-              <span>{incomingCall.callerName} vous appelle…</span>
-              <small>L’appel sonnera pendant 60 secondes.</small>
-            </div>
-            <div className="direct-call-ringing-actions">
-              <button type="button" onClick={() => {
-                const caller = friends.find((friend) => friend.id === incomingCall.callerUid)
-                if (caller) openDirectMessage(caller)
-              }}>Voir</button>
-              <button type="button" className="direct-call-end" onClick={() => {
-                void updateDirectCall(incomingCall, 'declined')
-              }}>Refuser</button>
-            </div>
-          </div>
+        {directCall?.status === 'accepted' && callPeer && (
+            <Suspense fallback={<div className="direct-call-screen-loading" role="status">Connexion à l’appel…</div>}>
+              <DirectCallView
+                key={`${directCall.id}:${directCall.roomName}`}
+                callId={directCall.id}
+                friendName={callPeer.name}
+                friendHandle={callPeer.handle}
+                friendProfile={friendProfiles[callPeer.id] ?? null}
+                ownProfile={ownCallProfile}
+                navigationKey={callNavigationKey}
+                callError={directCallError}
+                onLeave={() => void updateDirectCall(directCall, 'ended')}
+              />
+            </Suspense>
+        )}
+        {directCall?.status === 'ringing' && callPeer && (
+            <Suspense fallback={<div className="direct-call-screen-loading" role="status">Appel en cours…</div>}>
+              <DirectCallRingingView
+                key={`${directCall.id}:${directCall.roomName}`}
+                mode={directCall.calleeUid === firebaseUid ? 'incoming' : 'outgoing'}
+                friendName={callPeer.name}
+                friendHandle={callPeer.handle}
+                friendProfile={friendProfiles[callPeer.id] ?? null}
+                ownProfile={ownCallProfile}
+                navigationKey={callNavigationKey}
+                callError={directCallError}
+                onAccept={directCall.calleeUid === firebaseUid
+                  ? () => void updateDirectCall(directCall, 'accepted')
+                  : undefined}
+                onDecline={() => void updateDirectCall(
+                  directCall,
+                  directCall.calleeUid === firebaseUid ? 'declined' : 'cancelled',
+                )}
+              />
+            </Suspense>
+        )}
+        {incomingCall && directCall?.status !== 'accepted' && directCall?.status !== 'ringing' && (
+            <Suspense fallback={<div className="direct-call-screen-loading" role="status">Appel entrant…</div>}>
+              <DirectCallRingingView
+                key={`${incomingCall.id}:${incomingCall.roomName}`}
+                mode="incoming"
+                friendName={incomingCall.callerName}
+                friendHandle={friendProfiles[incomingCall.callerUid]?.handle ?? 'membre'}
+                friendProfile={friendProfiles[incomingCall.callerUid] ?? null}
+                ownProfile={ownCallProfile}
+                navigationKey={callNavigationKey}
+                callError={directCallError}
+                onAccept={() => acceptIncomingCall(incomingCall)}
+                onDecline={() => void updateDirectCall(incomingCall, 'declined')}
+              />
+            </Suspense>
         )}
         {view === 'friends' ? (
           <FriendsView
+            currentUserId={firebaseUid}
             friends={visibleFriends}
             ownActivity={ownSpotifyActivity}
             ownGameId={ownGameId}
@@ -4522,7 +5602,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             draft={dmDraft}
             error={dmError}
             isProfileOpen={friendProfileOpenUid === activeDmFriend.id}
-            directCall={directCall}
+            directCall={callPeer?.id === activeDmFriend.id ? directCall : null}
+            hasOtherCall={Boolean(callPeer?.id !== activeDmFriend.id && (directCall?.status === 'ringing' || directCall?.status === 'accepted'))}
             directCallError={directCallError}
             isStartingDirectCall={isStartingDirectCall}
             onOpenProfile={() => setFriendProfileOpenUid(activeDmFriend.id)}
@@ -4533,14 +5614,17 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onRemoveFriend={() => removeFriendFromProfile(activeDmFriend.id)}
             onToggleBlock={() => toggleBlockedUser(activeDmFriend.id)}
             onReport={(reason, details) => submitUserReport(activeDmFriend.id, reason, details)}
-            onStartCall={() => void startDirectCall()}
+            onStartCall={() => void startDirectCall(activeDmFriend)}
             onCallStatus={(status) => {
               if (directCall) void updateDirectCall(directCall, status)
             }}
           />
         ) : view === 'settings' ? (
           <SettingsView
+            oauthReturn={oauthReturn}
+            onClearOAuthReturn={() => setOauthReturn(null)}
             profile={profile}
+            spotifyActivity={ownSpotifyActivity}
             onProfileChange={updateProfile}
             onUpdateUsername={saveUsername}
             authUser={authUser}
@@ -4598,6 +5682,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             }}
             onRefreshNitroSubscription={() => void refreshNitroSubscription()}
             profileId={profileId}
+            gameUserId={firebaseUid}
             publicId={publicProfileId}
             isOwner={isOwner}
             canManageBadges={canManageBadges}
@@ -4606,13 +5691,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onDeleteAnyCommunity={deleteAnyCommunity}
             earnedBadges={earnedBadges}
             onAssignBadge={grantFirebaseBadge}
+            onRemoveBadge={removeFirebaseBadgeAssignment}
             onAssignNitro={grantFirebaseNitroPlan}
             boostedServerIds={boostedServerIds}
             communityBoostStatuses={communityBoostStatuses}
             communitySyncError={communitySyncError}
             onBoostedServerChange={(communityId, boosted) => void updateCommunityBoost(communityId, boosted)}
             blockedUserIds={blockedUserIds}
-            onBlockUser={(targetUid) => blockFirebaseUser(firebaseUid, targetUid)}
+            onBlockUser={blockUserAndEndCall}
             onUnblockUser={(targetUid) => unblockFirebaseUser(firebaseUid, targetUid)}
             presenceStatus={presenceStatus}
             onClose={() => setView(activeCommunityId ? 'home' : 'friends')}
@@ -4641,6 +5727,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               : current)}
             onOpenStaff={() => setIsStaffPanelOpen(true)}
             onUpdate={updateCommunity}
+            onRemoveCategory={removeCategory}
             onDelete={deleteActiveCommunity}
             onCreateChannel={(type) => { setNewChannelType(type); setDialog('channel') }}
           />
@@ -4648,22 +5735,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           <div className="settings-access-denied" role="alert">Tu n’as aucune permission donnant accès aux paramètres de ce serveur.</div>
         ) : view === 'voice' && activeCommunity && activeChannel?.type === 'voice' ? (
           canJoinCommunityVoice
-            ? <Suspense fallback={<div className="voice-loading">Chargement des fonctions vocales…</div>}>
-              <VoiceRoomView
-                key={activeChannel.id}
-                channel={activeChannel}
-                communityId={activeCommunity.id}
-                profileName={profile.name}
-                participantAvatars={voiceAvatars}
-                localAvatar={profileAppearance.avatar}
-                availableSounds={activeCommunity.soundboard}
-                customSounds={activeCommunity.customSounds}
-                muted={isMuted}
-                onJoin={() => setJoinedVoiceChannelId(activeChannel.id)}
-                onLeave={() => setJoinedVoiceChannelId('')}
-                onToggleMute={() => setIsMuted((current) => !current)}
-              />
-            </Suspense>
+            ? null
             : <div className="settings-access-denied" role="alert">Tu n’as pas la permission de rejoindre les salons vocaux de ce serveur.</div>
         ) : view === 'home' && activeCommunity && activeChannel?.type === 'text' ? (
           canViewCommunityChannels ? (
@@ -4882,13 +5954,17 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               {mobileMembersOpen && <button type="button" className="mobile-members-scrim" aria-label="Fermer la liste des membres" onClick={() => setMobileMembersOpen(false)} />}
               <aside className={`right-panel server-member-panel${mobileMembersOpen ? ' mobile-open' : ''}`}>
                 <div className="right-tabs">
-                  <button className="active">Membres {canViewCommunityMembers && <b>{serverMembers.length}</b>}</button>
+                  <button className="active">Connectés {canViewCommunityMembers && <b>{onlineServerMembers.length}</b>}</button>
                   <button type="button" className="mobile-members-close" aria-label="Fermer la liste des membres" onClick={() => setMobileMembersOpen(false)}><X size={16} /></button>
                 </div>
                 {serverMembersError && <p className="server-member-error" role="alert">{serverMembersError}</p>}
+                {canViewCommunityMembers && serverPresenceError && <p className="server-member-error" role="alert">{serverPresenceError}</p>}
+                {canViewCommunityMembers && presenceHeartbeatError && <p className="server-member-error" role="alert">{presenceHeartbeatError}</p>}
+                {canViewCommunityMembers && serverPresenceLoading && <p className="server-member-error" role="status">Chargement des membres connectés…</p>}
+                {canViewCommunityMembers && !serverPresenceLoading && !serverPresenceError && onlineServerMembers.length === 0 && <p className="server-member-error" role="status">Aucun membre connecté.</p>}
                 {canViewCommunityMembers
                   ? <CommunityMemberGroups
-                    members={serverMembers}
+                    members={onlineServerMembers}
                     roles={activeCommunity.roles}
                     profiles={serverMemberProfiles}
                     badgeAssignments={badgeAssignments}
@@ -4909,13 +5985,39 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         ) : (
           <EmptyWorkspace onCreate={openCommunityDialog} />
         )}
+        {voiceTarget && (
+          <Suspense fallback={<div className="voice-loading">Chargement des fonctions vocales…</div>}>
+            <VoiceRoomView
+              key={`${voiceTarget.community.id}:${voiceTarget.channel.id}`}
+              channel={voiceTarget.channel}
+              communityId={voiceTarget.community.id}
+              profileName={profile.name}
+              participantProfiles={voiceProfiles}
+              ownProfile={ownCallProfile}
+              visible={voiceVisible}
+              onExpand={() => {
+                setActiveCommunityId(voiceTarget.community.id)
+                setActiveChannelId(voiceTarget.channel.id)
+                setView('voice')
+              }}
+              availableSounds={voiceTarget.community.soundboard}
+              customSounds={voiceTarget.community.customSounds}
+              muted={isMuted}
+              onJoin={() => setJoinedVoice(voiceTarget)}
+              onLeave={() => setJoinedVoice(null)}
+              onToggleMute={() => setIsMuted((current) => !current)}
+            />
+          </Suspense>
+        )}
       </section>
       {selectedServerMember && activeCommunity && (view === 'home' || view === 'voice') && (
         <ServerMemberProfileDialog
+          key={selectedServerMember.uid}
           member={selectedServerMember}
           memberProfile={getServerMemberProfile(selectedServerMember.uid)}
           memberBadges={[...(badgeAssignments[selectedServerMember.uid] ?? [])]}
           spotifyActivity={serverMemberSpotifyActivities[selectedServerMember.uid] ?? null}
+          ownGameName={NOVACORD_GAME_CATALOG.find((game) => game.id === ownGameId)?.name ?? ''}
           communityName={activeCommunity.name}
           communityColor={activeCommunity.color}
           communityOwnerUid={activeCommunity.ownerUid}
@@ -4943,6 +6045,25 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               ? { ...current, members: current.members.filter((member) => member.uid !== memberUid) }
               : current)
           }}
+          onCallMember={() => {
+            const member = selectedServerMember
+            const target = friends.find((friend) => friend.id === member.uid) ?? {
+              id: member.uid, name: member.displayName, handle: member.username, color: activeCommunity.color,
+            }
+            openDirectMessage(target)
+            setSelectedServerMemberUid('')
+            void startDirectCall(target)
+          }}
+          canCallMember={!blockedUserIds.includes(selectedServerMember.uid) && !isStartingDirectCall && directCall?.status !== 'ringing' && directCall?.status !== 'accepted'}
+          isFriend={friends.some((friend) => friend.id === selectedServerMember.uid)}
+          isBlocked={blockedUserIds.includes(selectedServerMember.uid)}
+          hasIncomingFriendRequest={friendRequests.some((request) => request.fromUid === selectedServerMember.uid)}
+          hasOutgoingFriendRequest={sentFriendRequests.some((request) => request.toUid === selectedServerMember.uid)}
+          onFriendAction={async () => {
+            const incomingRequest = friendRequests.find((request) => request.fromUid === selectedServerMember.uid)
+            if (incomingRequest) await acceptFirebaseFriendRequest(firebaseUid, incomingRequest.id)
+            else await sendFirebaseFriendRequest(authUser, { id: selectedServerMember.uid })
+          }}
         />
       )}
       {storageError && <div className="storage-warning" role="alert">{storageError}</div>}
@@ -4955,18 +6076,24 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                 <>
                   <small>NOUVEAU SERVEUR</small>
                   <h2>Crée ton serveur</h2>
-                  <p>Partis d’un espace vierge pour créer une communauté à ton image.</p>
+                  <p>Crée une communauté à ton image ou rejoins un serveur existant.</p>
                   <button className="create-mine-option create-primary-option" onClick={() => { setCommunityTemplate('custom'); setCommunityStep('name') }}>
                     <span className="template-emoji">＋</span><span><b>Créer mon serveur</b><small>Commencer maintenant</small></span><ChevronRight size={16} />
                   </button>
+                  <button className="create-mine-option" onClick={() => { setInviteNotice(''); setCommunityStep('join') }}>
+                    <span className="template-emoji">↗</span><span><b>Rejoindre un serveur</b><small>Avec un lien ou un code d’invitation</small></span><ChevronRight size={16} />
+                  </button>
+                  <button className="create-mine-option" onClick={openCommunityDirectory}>
+                    <span className="template-emoji"><Search size={20} /></span><span><b>Découvrir les serveurs</b><small>Parcourir les serveurs publics</small></span><ChevronRight size={16} />
+                  </button>
                 </>
               ) : communityStep === 'name' ? (
-                <form onSubmit={(event) => { event.preventDefault(); void createCommunity() }}>
+                <form onSubmit={(event) => { event.preventDefault(); setCommunitySyncError(''); setCommunityStep('ai') }}>
                   <button type="button" className="dialog-back" onClick={() => setCommunityStep('choose')}>← Retour</button>
                   <small>CRÉER UN SERVEUR</small>
                   <h2>Personnalise ton serveur</h2>
                   <p>Tu pourras ajouter des salons et configurer les rôles juste après.</p>
-                  <label><span>Nom du serveur</span><input autoFocus maxLength={50} value={communityName} onChange={(event) => setCommunityName(event.target.value)} placeholder="Ex. Les créatifs" required /></label>
+                  <label><span>Nom du serveur</span><input autoFocus minLength={2} maxLength={50} value={communityName} onChange={(event) => setCommunityName(event.target.value)} placeholder="Ex. Les créatifs" required /></label>
                   <div className="community-create-icon">
                     <div className="community-create-icon-preview" style={{ backgroundColor: communityTemplate === 'gaming' ? '#33a88a' : '#806cff' }}>
                       {communityIconDraft
@@ -4989,8 +6116,52 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     {communityIconDraft && <button type="button" className="server-image-remove" onClick={() => setCommunityIconDraft('')}>Retirer</button>}
                   </div>
                   {communitySyncError && <p className="invite-notice" role="alert">{communitySyncError}</p>}
-                  <button className="dialog-submit" type="submit"><Plus size={15} /> Créer le serveur</button>
+                  <button className="dialog-submit" type="submit">Continuer</button>
                 </form>
+              ) : communityStep === 'ai' ? (
+                <form onSubmit={(event) => { event.preventDefault(); void generateCommunityBlueprint() }}>
+                  <button type="button" className="dialog-back" disabled={communityAiLoading || communityCreating} onClick={() => setCommunityStep('name')}>← Retour</button>
+                  <small>CRÉATION FACULTATIVE AVEC L’IA</small>
+                  <h2>Imagine ton serveur</h2>
+                  <p>Décris les salons, catégories et rôles souhaités. Ta description est envoyée à Cloudflare Workers AI : ne partage pas d’informations sensibles.</p>
+                  <label className="community-ai-prompt"><span>Description du serveur</span><textarea disabled={communityAiLoading || communityCreating} value={communityAiPrompt} minLength={10} maxLength={600} onChange={(event) => { setCommunityAiPrompt(event.target.value); setCommunityBlueprint(null) }} placeholder="Ex. Un serveur de jeux pour organiser des parties et discuter entre amis." /></label>
+                  {communitySyncError && <p className="invite-notice" role="alert">{communitySyncError}</p>}
+                  {communityBlueprint && (
+                    <div className="community-blueprint" aria-label="Aperçu du serveur proposé">
+                      <strong>Aperçu avant création</strong>
+                      <p>Catégories : {communityBlueprint.categories.map((category) => category.name).join(', ') || 'Aucune'}</p>
+                      <p>Salons : {communityBlueprint.channels.map((channel) => `${channel.name} (${channel.type === 'voice' ? 'vocal' : 'texte'}${channel.category >= 0 ? ` · ${communityBlueprint.categories[channel.category]?.name}` : ''})`).join(', ')}</p>
+                      <p>Rôles : {communityBlueprint.roles.map((role) => role.name).join(', ') || 'Aucun'}</p>
+                      <small>Les rôles proposés ne reçoivent aucune permission supplémentaire.</small>
+                    </div>
+                  )}
+                  <button className="dialog-submit" type="submit" disabled={communityAiLoading || communityCreating || communityAiPrompt.trim().length < 10}>{communityAiLoading ? 'Génération…' : communityBlueprint ? 'Générer une autre proposition' : 'Générer avec l’IA'}</button>
+                  {communityBlueprint && <button className="dialog-submit" type="button" disabled={communityAiLoading || communityCreating} onClick={() => void createCommunity(communityBlueprint)}>Créer avec cette proposition</button>}
+                  <button className="community-skip" type="button" disabled={communityAiLoading || communityCreating} onClick={() => void createCommunity()}>Passer et créer sans IA</button>
+                </form>
+              ) : communityStep === 'directory' ? (
+                <div className="community-directory">
+                  <button type="button" className="dialog-back" onClick={() => setCommunityStep('choose')}>← Retour</button>
+                  <small>ANNUAIRE</small><h2>Serveurs publics</h2>
+                  <p>Seuls les serveurs publiés par leur propriétaire apparaissent ici.</p>
+                  <form onSubmit={(event) => { event.preventDefault(); void loadPublicDirectory(directoryQuery, 0) }}>
+                    <label><span>Rechercher un serveur</span><input disabled={directoryLoading} value={directoryQuery} maxLength={50} onChange={(event) => setDirectoryQuery(event.target.value)} placeholder="Nom du serveur" /></label>
+                    <button className="dialog-submit" type="submit" disabled={directoryLoading}>Rechercher</button>
+                  </form>
+                  {directoryNotice && <p className="invite-notice" role="alert">{directoryNotice}</p>}
+                  <div className="community-directory-list">
+                    {directoryServers.map((server) => (
+                      <article key={server.id}>
+                        {server.icon ? <img src={server.icon} alt="" /> : <span style={{ backgroundColor: server.color }}>{server.name.slice(0, 2).toUpperCase()}</span>}
+                        <div><strong>{server.name}</strong><small>{server.memberCount} membre(s){server.description ? ` · ${server.description}` : ''}</small></div>
+                        <button type="button" disabled={directoryLoading || !communitiesLoaded} onClick={() => void joinPublicCommunity(server.id)}>Rejoindre</button>
+                      </article>
+                    ))}
+                    {!directoryLoading && !directoryServers.length && !directoryNotice && <p>Aucun serveur public trouvé.</p>}
+                  </div>
+                  {directoryHasMore && <button className="community-skip" type="button" disabled={directoryLoading || directoryQuery !== directoryLoadedQuery} onClick={() => void loadPublicDirectory(directoryLoadedQuery, directoryServers.length)}>Afficher plus</button>}
+                  {directoryLoading && <p role="status">Chargement…</p>}
+                </div>
               ) : (
                 <form onSubmit={(event) => { event.preventDefault(); void joinCommunity() }}>
                   <button type="button" className="dialog-back" onClick={() => setCommunityStep('choose')}>← Retour</button>
@@ -5111,7 +6282,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               {friendSearchNotice && <p className="friend-search-notice" role="status">{friendSearchNotice}</p>}
               {friendSearchResults.map((result) => {
                 const isFriend = friends.some((friend) => friend.id === result.id)
-                const alreadyRequested = friendRequestSentIds.includes(result.id)
+                const alreadyRequested = sentFriendRequests.some((request) => request.toUid === result.id)
                 return (
                   <div className="friend-search-result" key={result.id}>
                     <div
@@ -5130,6 +6301,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                       label={`Profil de ${result.name}`}
                     />
                     <span className="friend-search-copy"><strong>{result.name}</strong><small>@{result.handle} · {result.publicId}</small></span>
+                    <button type="button" disabled={blockedUserIds.includes(result.id) || isStartingDirectCall || directCall?.status === 'ringing' || directCall?.status === 'accepted'} onClick={() => {
+                      const target = friends.find((friend) => friend.id === result.id) ?? { ...result, color: '#806cff' }
+                      openDirectMessage(target)
+                      setDialog(null)
+                      void startDirectCall(target)
+                    }}><PhoneCall size={14} /> Appeler</button>
                     <button type="button" disabled={isFriend || alreadyRequested || friendActionPendingId === result.id} onClick={() => void requestFriendship(result)}>
                       {isFriend ? 'Déjà ami' : alreadyRequested ? 'Envoyée' : friendActionPendingId === result.id ? 'Envoi…' : 'Ajouter'}
                     </button>
@@ -5170,6 +6347,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
 }
 
 function FriendsView({
+  currentUserId,
   friends,
   ownActivity,
   ownGameId,
@@ -5194,6 +6372,7 @@ function FriendsView({
   nitroSubscriptionLoading,
   onOpenNitro,
 }: {
+  currentUserId: string
   friends: Friend[]
   ownActivity: ExternalProfileConnection['activity']
   ownGameId: string
@@ -5218,56 +6397,43 @@ function FriendsView({
   nitroSubscriptionLoading: boolean
   onOpenNitro: () => void
 }) {
-  type FriendWidgetId = 'friends' | 'myActivity' | 'requests' | 'activity' | 'topVoice' | 'topMessages'
-  type FriendWidget = { id: FriendWidgetId; size: 'normal' | 'wide' }
   const [dashboardEditing, setDashboardEditing] = useState(false)
   const [widgetCatalogOpen, setWidgetCatalogOpen] = useState(false)
   const [widgetLockedNotice, setWidgetLockedNotice] = useState(false)
-  const canCustomizeWidgets = !nitroSubscriptionLoading && Boolean(nitroPlan)
-  const [dashboardWidgets, setDashboardWidgets] = useState<FriendWidget[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem('novacord:friends-dashboard') ?? 'null') as FriendWidget[] | null
-      if (canCustomizeWidgets && Array.isArray(saved) && saved.length) {
-        const remainingWidgets = saved
-          .filter((widget) => (widget as unknown as { id: string }).id !== 'official')
-          .map((widget) => (widget as unknown as { id: string }).id === 'spotify'
-            ? { ...widget, id: 'myActivity' as FriendWidgetId }
-            : widget)
-        if (remainingWidgets.length) return remainingWidgets
-      }
-    } catch {}
-    return [
-      { id: 'friends', size: 'wide' },
-      { id: 'myActivity', size: 'normal' },
-      { id: 'activity', size: 'normal' },
-    ]
-  })
+  const [appearanceWidgetId, setAppearanceWidgetId] = useState<FriendWidgetId | null>(null)
+  const [dashboardError, setDashboardError] = useState('')
+  const [dashboardLoaded, setDashboardLoaded] = useState(false)
+  const [dashboardSavesPending, setDashboardSavesPending] = useState(0)
+  const [dashboardWidgets, setDashboardWidgets] = useState<FriendWidget[]>([
+    { id: 'friends', size: 'wide' },
+    { id: 'myActivity', size: 'normal' },
+    { id: 'activity', size: 'normal' },
+  ])
+  const saveQueue = useRef<Promise<void>>(Promise.resolve())
+  const canCustomizeAppearance = !nitroSubscriptionLoading && Boolean(nitroPlan)
   const [dashboardDragId, setDashboardDragId] = useState<FriendWidgetId | null>(null)
   const dashboardRef = useRef<HTMLElement | null>(null)
 
   const toggleDashboardEditing = () => {
-    if (!canCustomizeWidgets) {
-      setWidgetLockedNotice(true)
-      setDashboardEditing(false)
-      setWidgetCatalogOpen(false)
-      requestAnimationFrame(() => dashboardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
-      return
-    }
     setDashboardEditing((editing) => !editing)
     setWidgetCatalogOpen(false)
+    setAppearanceWidgetId(null)
     requestAnimationFrame(() => dashboardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
   }
 
   const saveDashboardWidgets = (widgets: FriendWidget[]) => {
-    if (!canCustomizeWidgets) {
-      setWidgetLockedNotice(true)
-      return
-    }
     setDashboardWidgets(widgets)
-    localStorage.setItem('novacord:friends-dashboard', JSON.stringify(widgets))
-    void saveFriendsDashboardPreferences(widgets).catch((error: unknown) => {
-      setWidgetLockedNotice(true)
-      console.error('Impossible d’enregistrer la disposition Nitro des widgets.', error)
+    setDashboardSavesPending((count) => count + 1)
+    saveQueue.current = saveQueue.current.then(async () => {
+      try {
+        await saveFriendsDashboardPreferences(widgets)
+        setDashboardError('')
+      } catch (error: unknown) {
+        console.error('Impossible d’enregistrer les widgets.', error)
+        setDashboardError('Impossible d’enregistrer les widgets. Réessaie en modifiant la disposition.')
+      } finally {
+        setDashboardSavesPending((count) => count - 1)
+      }
     })
   }
   const widgetLabels: Record<FriendWidgetId, string> = {
@@ -5277,23 +6443,33 @@ function FriendsView({
     activity: 'Activité du cercle',
     topVoice: 'Top 3 vocal',
     topMessages: 'Top 3 messages',
+    sessionTimer: 'Chronomètre de session',
+    dailyGoal: 'Objectif de connexion quotidien',
+    dailyQuote: 'Citation du jour',
+    friendRoulette: 'Roue aléatoire des amis',
+    quickShortcuts: 'Raccourcis rapides',
+    personalNotes: 'Bloc-notes personnel',
+    countdown: 'Compte à rebours personnalisé',
+    worldClock: 'Horloge mondiale',
+    dailyChallenge: 'Défi du jour',
+    gameRanking: 'Jeux du cercle',
   }
-  const availableWidgetIds: FriendWidgetId[] = ['friends', 'myActivity', 'requests', 'activity', 'topVoice', 'topMessages']
   const listeningFriends = friends.filter((friend) => spotifyActivities[friend.id])
   const ownGame = NOVACORD_GAME_CATALOG.find((game) => game.id === ownGameId) ?? null
   useEffect(() => {
-    if (!canCustomizeWidgets) return
     let active = true
     void fetchFriendsDashboardPreferences()
       .then((widgets) => {
-        if (!active || !widgets) return
-        setDashboardWidgets(widgets as FriendWidget[])
+        if (!active) return
+        if (widgets) setDashboardWidgets(widgets)
+        setDashboardLoaded(true)
       })
       .catch((error: unknown) => {
         console.error('Impossible de charger la disposition des widgets.', error)
+        if (active) setDashboardError('Impossible de charger les widgets. Actualise la page pour réessayer.')
       })
     return () => { active = false }
-  }, [canCustomizeWidgets])
+  }, [])
   const moveDashboardWidget = (sourceId: FriendWidgetId, targetId: FriendWidgetId) => {
     if (sourceId === targetId) return
     const next = [...dashboardWidgets]
@@ -5310,34 +6486,36 @@ function FriendsView({
         <div><Users size={18} /><strong>Amis</strong></div>
         <div className="friends-topbar-actions">
           {showStaffButton && <button className="staff-open-button" onClick={onOpenStaff}><Shield size={15} /> Panel Staff</button>}
-          <button className={dashboardEditing ? 'friends-dashboard-edit active' : 'friends-topbar-customize'} onClick={toggleDashboardEditing}>
+          <button className={dashboardEditing ? 'friends-dashboard-edit active' : 'friends-topbar-customize'} disabled={!dashboardLoaded} onClick={toggleDashboardEditing}>
             {dashboardEditing ? <Check size={15} /> : <SlidersHorizontal size={15} />}
             {dashboardEditing ? 'Terminer' : 'Personnaliser'}
-            {!canCustomizeWidgets && !nitroSubscriptionLoading && <span className="friends-nitro-lock">NITRO</span>}
           </button>
           <button className="friends-add-button" onClick={onAdd}><Plus size={15} /> Ajouter un ami</button>
         </div>
       </header>
       <div className="friends-main">
+        <PartnershipSpotlight isAdmin={showStaffButton} />
         <div className="friends-title-row">
           <div><small>VOTRE CERCLE</small><h1>Amis</h1></div>
           <div className="friends-title-actions">
             <button
               className={dashboardEditing ? 'friends-title-customize active' : 'friends-title-customize'}
+              disabled={!dashboardLoaded}
               onClick={toggleDashboardEditing}
             >
               {dashboardEditing ? <Check size={15} /> : <SlidersHorizontal size={15} />}
               {dashboardEditing ? 'Terminer' : 'Personnaliser'}
-              {!canCustomizeWidgets && !nitroSubscriptionLoading && <span className="friends-nitro-lock">NITRO</span>}
             </button>
             <label className="friends-search"><Search size={15} /><input value={filter} onChange={(event) => onFilterChange(event.target.value)} placeholder="Rechercher un ami" />{filter && <button aria-label="Effacer la recherche" onClick={() => onFilterChange('')}><X size={13} /></button>}</label>
           </div>
         </div>
-        <section ref={dashboardRef} className={`friends-dashboard ${dashboardEditing ? 'is-editing' : ''}`}>
+        <section ref={dashboardRef} className={`friends-dashboard ${dashboardEditing ? 'is-editing' : ''}`}
+          data-update-busy={dashboardEditing || dashboardSavesPending > 0 || (dashboardLoaded && Boolean(dashboardError))}>
+          {dashboardError && <div role="alert">{dashboardError}</div>}
           {widgetLockedNotice && (
             <div className="friends-widget-nitro-lock" role="alert">
               <span><Zap size={17} /></span>
-              <div><strong>Personnalisation réservée à NovaCord Nitro</strong><small>Ajoute, déplace ou redimensionne tes widgets avec n’importe quelle formule Nitro active.</small></div>
+              <div><strong>Apparence réservée à NovaCord Nitro</strong><small>Change la couleur et le style de tes widgets avec n’importe quelle formule Nitro active.</small></div>
               <button type="button" onClick={onOpenNitro}>Voir Nitro</button>
               <button type="button" aria-label="Fermer" onClick={() => setWidgetLockedNotice(false)}><X size={14} /></button>
             </div>
@@ -5352,10 +6530,8 @@ function FriendsView({
               )}
               <button
                 className={dashboardEditing ? 'friends-dashboard-edit active' : 'friends-dashboard-edit'}
-                onClick={() => {
-                  setDashboardEditing((editing) => !editing)
-                  setWidgetCatalogOpen(false)
-                }}
+                disabled={!dashboardLoaded}
+                onClick={toggleDashboardEditing}
               >
                 {dashboardEditing ? <Check size={14} /> : <SlidersHorizontal size={14} />}
                 {dashboardEditing ? 'Terminer' : 'Personnaliser'}
@@ -5363,7 +6539,7 @@ function FriendsView({
             </div>
             {widgetCatalogOpen && (
               <div className="friends-widget-catalog">
-                {availableWidgetIds.map((id) => {
+                {friendWidgetIds.map((id) => {
                   const alreadyAdded = dashboardWidgets.some((widget) => widget.id === id)
                   return (
                     <button
@@ -5386,7 +6562,13 @@ function FriendsView({
             {dashboardWidgets.map((widget) => (
               <article
                 key={widget.id}
-                className={`friends-widget friends-widget-${widget.id} friends-widget-${widget.size}`}
+                className={`friends-widget friends-widget-${widget.id} friends-widget-${widget.size}${canCustomizeAppearance && widget.appearance ? ` friends-widget-appearance-${widget.appearance}` : ''}`}
+                style={canCustomizeAppearance ? {
+                  ...(widget.color ? { backgroundColor: widget.color } : {}),
+                  ...(widget.appearance === 'soft' ? {
+                    backgroundImage: `linear-gradient(135deg, ${widget.color ?? '#252631'}, ${widget.gradientEndColor ?? '#806cff'})`,
+                  } : {}),
+                } : undefined}
                 draggable={dashboardEditing}
                 onDragStart={(event) => {
                   setDashboardDragId(widget.id)
@@ -5406,6 +6588,19 @@ function FriendsView({
                   <div className="friends-widget-controls">
                     <span title="Déplacer"><GripVertical size={14} /></span>
                     <button
+                      type="button"
+                      title="Couleur et apparence (Nitro)"
+                      aria-label={`Couleur et apparence : ${widgetLabels[widget.id]} (Nitro)`}
+                      disabled={nitroSubscriptionLoading}
+                      onClick={() => {
+                        if (!canCustomizeAppearance) {
+                          setWidgetLockedNotice(true)
+                          return
+                        }
+                        setAppearanceWidgetId((id) => id === widget.id ? null : widget.id)
+                      }}
+                    ><Palette size={13} /></button>
+                    <button
                       title={widget.size === 'wide' ? 'Réduire' : 'Élargir'}
                       onClick={() => saveDashboardWidgets(dashboardWidgets.map((item) =>
                         item.id === widget.id
@@ -5423,6 +6618,25 @@ function FriendsView({
                     </button>
                   </div>
                 )}
+                {dashboardEditing && appearanceWidgetId === widget.id && canCustomizeAppearance && (
+                  <div className="friends-widget-appearance-controls">
+                    <label>{widget.appearance === 'soft' ? 'Couleur de départ' : 'Couleur'} <input type="color" value={widget.color ?? '#252631'} onChange={(event) => {
+                      saveDashboardWidgets(dashboardWidgets.map((item) => item.id === widget.id ? { ...item, color: event.target.value } : item))
+                    }} /></label>
+                    {widget.appearance === 'soft' && <label>Couleur de fin <input type="color" value={widget.gradientEndColor ?? '#806cff'} onChange={(event) => {
+                      saveDashboardWidgets(dashboardWidgets.map((item) => item.id === widget.id ? { ...item, gradientEndColor: event.target.value } : item))
+                    }} /></label>}
+                    <label>Style <select value={widget.appearance ?? 'default'} onChange={(event) => {
+                      const appearance = event.target.value
+                      saveDashboardWidgets(dashboardWidgets.map((item) => item.id === widget.id
+                        ? { ...item, appearance: appearance === 'soft' || appearance === 'outlined' ? appearance : undefined }
+                        : item))
+                    }}><option value="default">Classique</option><option value="soft">Dégradé</option><option value="outlined">Contour</option></select></label>
+                    <button type="button" onClick={() => saveDashboardWidgets(dashboardWidgets.map((item) => item.id === widget.id
+                      ? { ...item, color: undefined, gradientEndColor: undefined, appearance: undefined }
+                      : item))}>Réinitialiser</button>
+                  </div>
+                )}
                 {widget.id === 'friends' && (
                   <>
                     <header><h2>Amis connectés</h2><span>{friends.length}</span></header>
@@ -5432,7 +6646,7 @@ function FriendsView({
                           key={friend.id}
                           onClick={() => onMessage(friend)}
                           title={`Ouvrir avec ${friend.name}`}
-                          className={spotifyActivities[friend.id] ? 'friends-widget-friend-card is-listening' : 'friends-widget-friend-card'}
+                          className={`friends-widget-friend-card${spotifyActivities[friend.id] ? ' is-listening' : ''}${friendProfiles[friend.id]?.gameName ? ' is-playing' : ''}`}
                         >
                           <span
                             className="friends-widget-friend-banner"
@@ -5457,25 +6671,29 @@ function FriendsView({
                           <span className="friends-widget-friend-copy">
                             <strong>{friend.name}</strong>
                             <small>@{friend.handle}</small>
-                            {friendProfiles[friend.id]?.gameName && (
-                              <b className="friends-widget-friend-playing">
-                                <span aria-hidden="true">●</span>
-                                Joue à {friendProfiles[friend.id]?.gameName}
-                              </b>
-                            )}
-                            {spotifyActivities[friend.id] && (
-                              <b className="friends-widget-friend-listening">
-                                {spotifyActivities[friend.id]?.coverUrl
-                                  ? <img src={spotifyActivities[friend.id]?.coverUrl ?? ''} alt="" />
-                                  : <span className="friends-widget-spotify-bars" aria-hidden="true"><i /><i /><i /></span>}
-                                <span>
-                                  <small>Écoute sur Spotify</small>
-                                  <strong>{spotifyActivities[friend.id]?.title}</strong>
-                                  <em>{spotifyActivities[friend.id]?.artist}</em>
-                                </span>
-                              </b>
-                            )}
                           </span>
+                          {(friendProfiles[friend.id]?.desktopActivityName || friendProfiles[friend.id]?.gameName) && (
+                            <b className="friends-widget-friend-playing">
+                              <span aria-hidden="true">●</span>
+                              {friendProfiles[friend.id]?.desktopActivityKind === 'app'
+                                ? `Utilise ${friendProfiles[friend.id]?.desktopActivityName}`
+                                : friendProfiles[friend.id]?.desktopActivityName
+                                  ? `Joue à ${friendProfiles[friend.id]?.desktopActivityName}`
+                                  : `Joue à ${friendProfiles[friend.id]?.gameName}`}
+                            </b>
+                          )}
+                          {spotifyActivities[friend.id] && (
+                            <b className="friends-widget-friend-listening">
+                              {spotifyActivities[friend.id]?.coverUrl
+                                ? <img src={spotifyActivities[friend.id]?.coverUrl ?? ''} alt="" />
+                                : <span className="friends-widget-spotify-bars" aria-hidden="true"><i /><i /><i /></span>}
+                              <span>
+                                <small>Écoute sur Spotify</small>
+                                <strong>{spotifyActivities[friend.id]?.title}</strong>
+                                <em>{spotifyActivities[friend.id]?.artist}</em>
+                              </span>
+                            </b>
+                          )}
                         </button>
                       ))}
                       {friends.length === 0 && <p>Aucun ami pour le moment.</p>}
@@ -5612,6 +6830,17 @@ function FriendsView({
                     </div>
                   </>
                 )}
+                {isExtraFriendWidgetId(widget.id) && (
+                  <FriendsDashboardExtraWidget
+                    key={`${widget.id}-${currentUserId}`}
+                    id={widget.id}
+                    userId={currentUserId}
+                    friends={friends}
+                    friendProfiles={friendProfiles}
+                    onMessage={onMessage}
+                    onAddFriend={onAdd}
+                  />
+                )}
               </article>
             ))}
           </div>
@@ -5674,6 +6903,7 @@ function DirectMessageView({
   error,
   isProfileOpen,
   directCall,
+  hasOtherCall,
   directCallError,
   isStartingDirectCall,
   onOpenProfile,
@@ -5702,6 +6932,7 @@ function DirectMessageView({
   error: string
   isProfileOpen: boolean
   directCall: FirebaseDirectCall | null
+  hasOtherCall: boolean
   directCallError: string
   isStartingDirectCall: boolean
   onOpenProfile: () => void
@@ -5861,18 +7092,15 @@ function DirectMessageView({
   }
 
   return (
-    <div className="dm-page">
+    <div className="dm-page" data-update-busy={Boolean(isSending || selectedFile || editingMessageId || showReportForm || profileActionPending || showEmojiPicker || showGifPicker)}>
       <header className="topbar">
         {friendAppearance?.banner || friendAppearance?.bannerColor ? (
-          <div
-            className="dm-topbar-banner"
-            style={profileBannerStyle(
-              friendAppearance?.banner ?? '',
-              friendAppearance?.bannerColor ?? '#34314e',
-              friendAppearance?.bannerScale ?? 1,
-              friendAppearance?.bannerPositionX ?? 50,
-              friendAppearance?.bannerPositionY ?? 50,
-            )}
+          <DirectMessageBanner
+            image={friendAppearance?.banner ?? ''}
+            color={friendAppearance?.bannerColor ?? '#34314e'}
+            scale={friendAppearance?.bannerScale ?? 1}
+            positionX={friendAppearance?.bannerPositionX ?? 50}
+            positionY={friendAppearance?.bannerPositionY ?? 50}
           />
         ) : null}
         <div className="channel-heading">
@@ -5888,22 +7116,12 @@ function DirectMessageView({
             className="dm-call-button"
             title={activeCall ? 'Un appel est déjà en cours' : `Appeler ${friendName}`}
             aria-label={`Appeler ${friendName}`}
-            disabled={!hasFriendship || isBlocked || Boolean(activeCall) || isStartingDirectCall}
+            disabled={isBlocked || Boolean(activeCall) || hasOtherCall || isStartingDirectCall}
             onClick={onStartCall}
           ><PhoneCall size={17} /></button>}
         </div>
       </header>
       <div className="dm-conversation">
-        {activeCall?.status === 'accepted' && (
-          <Suspense fallback={<div className="direct-call">Connexion à l’appel vocal…</div>}>
-            <DirectCallView
-              key={activeCall.id}
-              callId={activeCall.id}
-              friendName={friendName}
-              onLeave={() => onCallStatus('ended')}
-            />
-          </Suspense>
-        )}
         {activeCall?.status === 'ringing' && (
           <section className="direct-call-prompt" aria-live="polite">
             <span>{callIsIncoming ? `${activeCall.callerName} t’appelle.` : `Appel en cours vers ${friendName}…`}</span>
@@ -6220,7 +7438,7 @@ function DirectMessageView({
           {fileError && <p className="dm-error" role="alert">{fileError}</p>}
           {composerError && <p className="dm-error" role="alert">{composerError}</p>}
           {isBlocked && <p className="dm-error" role="status">Tu as bloqué ce compte. Débloque-le depuis son profil pour reprendre la conversation.</p>}
-          {!isBlocked && !hasFriendship && <p className="dm-error" role="status">Cette personne n’est plus dans tes amis. Envoie-lui une nouvelle demande pour reprendre la conversation.</p>}
+          {!isBlocked && !hasFriendship && <p className="dm-error" role="status">Ajoute cette personne à tes amis pour échanger des messages. Les appels restent disponibles.</p>}
           {error && <p className="dm-error" role="alert">{error}</p>}
         </div>}
       </div>
@@ -6264,6 +7482,11 @@ function DirectMessageView({
             <div className="dm-profile-details">
               <h2 style={nicknameTextStyle(friendAppearance?.nameStyle ?? 'normal', friendAppearance?.nameColor, friendAppearance?.nameSize, friendAppearance?.nameWeight, friendAppearance?.nameEffect, friendAppearance?.nameGradientEnd)}>{friendName}</h2>
               <span>@{friendHandle}</span>
+              <GameActivityBadge
+                name={profile?.gameName ?? ''}
+                desktopName={profile?.desktopActivityName}
+                desktopKind={profile?.desktopActivityKind}
+              />
               {spotifyActivity && (
                 <a className="dm-profile-listening" href={spotifyActivity.url ?? undefined} target={spotifyActivity.url ? '_blank' : undefined} rel="noopener noreferrer">
                   {spotifyActivity.coverUrl
@@ -7093,6 +8316,49 @@ const serverSettingsGroups: { label: string; sections: { id: ServerSettingsSecti
 
 const builtInCommunitySounds = COMMUNITY_SOUND_CATALOG
 
+function CommunityDirectorySettings({ communityId }: { communityId: string }) {
+  const [published, setPublished] = useState<boolean | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    void updateCommunityDirectorySettings(communityId)
+      .then((value) => { if (active) setPublished(value) })
+      .catch((caught: unknown) => {
+        console.error('Impossible de charger la visibilité du serveur.', caught)
+        if (active) setError(caught instanceof Error ? caught.message : 'Impossible de charger la visibilité.')
+      })
+    return () => { active = false }
+  }, [communityId])
+
+  const toggle = async () => {
+    if (published === null || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      setPublished(await updateCommunityDirectorySettings(communityId, !published))
+    } catch (caught) {
+      console.error('Impossible de modifier la visibilité du serveur.', caught)
+      setError(caught instanceof Error ? caught.message : 'Impossible de modifier la visibilité.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="community-directory-settings">
+      <strong>Annuaire des serveurs publics</strong>
+      <p>La publication affiche le nom, l’icône, la description et le nombre de membres. Les visiteurs peuvent rejoindre sans invitation.</p>
+      <button type="button" disabled={published === null || busy} onClick={() => void toggle()}>
+        {published === null ? 'Chargement…' : published ? 'Retirer de l’annuaire' : 'Publier dans l’annuaire'}
+      </button>
+      {published !== null && <small>{published ? 'Ce serveur est public.' : 'Ce serveur n’est pas publié.'}</small>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  )
+}
+
 function ServerSettingsView({
   community,
   currentUid,
@@ -7108,6 +8374,7 @@ function ServerSettingsView({
   onMembersChange,
   onOpenStaff,
   onUpdate,
+  onRemoveCategory,
   onDelete,
   onCreateChannel,
 }: {
@@ -7125,6 +8392,7 @@ function ServerSettingsView({
   onMembersChange: (update: (members: CommunityMember[]) => CommunityMember[]) => void
   onOpenStaff: () => void
   onUpdate: (community: Community) => void
+  onRemoveCategory: (categoryId: string) => void
   onDelete: () => void
   onCreateChannel: (type: 'text' | 'voice') => void
 }) {
@@ -7560,7 +8828,10 @@ function ServerSettingsView({
           setHostingNetworkRestricted(dashboard.hosting.networkRestricted)
         }
       } catch (error) {
-        if (active) console.error('Impossible de rafraîchir NovaCord Bot Hosting.', error)
+        if (active) {
+          setNativeBotHosting(null)
+          console.error('Impossible de rafraîchir NovaCord Bot Hosting.', error)
+        }
       }
     }
     void refreshHosting()
@@ -7690,16 +8961,6 @@ function ServerSettingsView({
       ],
     })
     setCategoryNameDraft('')
-  }
-
-  const removeCategory = (categoryId: string) => {
-    if (!canManageCategories) return
-    const category = categories.find((item) => item.id === categoryId)
-    if (!category || !window.confirm(`Supprimer la catégorie « ${category.name} » ? Les salons seront conservés hors catégorie.`)) return
-    update({
-      categories: categories.filter((item) => item.id !== categoryId),
-      channels: community.channels.map((channel) => channel.categoryId === categoryId ? { ...channel, categoryId: undefined } : channel),
-    })
   }
 
   const duplicateChannel = (channelId: string) => {
@@ -8153,6 +9414,7 @@ function ServerSettingsView({
             <section className="server-settings-card">
               <div className="server-settings-card-heading"><div><h2>Général</h2><p>Informations partagées et salons de ce serveur.</p></div><b>{community.channels.length} salons{canViewMembers ? ` · ${members.length} membres` : ''}</b></div>
               <label className="server-name-field"><span>Nom du serveur</span><input disabled={!canManageServerSettings} value={community.name} maxLength={50} onChange={(event) => update({ name: event.target.value })} /></label>
+              {isOwner && <CommunityDirectorySettings key={community.id} communityId={community.id} />}
               <div className="server-channel-actions">
                 <button disabled={!canCreateChannels} onClick={() => onCreateChannel('text')}><Hash size={15} /> Ajouter un salon textuel</button>
                 <button disabled={!canCreateChannels} onClick={() => onCreateChannel('voice')}><Volume2 size={15} /> Ajouter un salon vocal</button>
@@ -8174,7 +9436,7 @@ function ServerSettingsView({
                   <p>{nativeBotDescription.trim() || 'Configure un bot indépendant directement sur NovaCord.'}</p>
                 </div>
                 <span className={`native-bot-status ${nativeBotEnabled ? 'online' : 'offline'}`}>
-                  <i /> {nativeBotEnabled ? 'Actif' : 'Désactivé'}
+                  <i /> {nativeBotEnabled ? 'Configuration active' : 'Configuration désactivée'}
                 </span>
               </header>
 
@@ -8184,16 +9446,9 @@ function ServerSettingsView({
               </section>
               <nav className="hosting-tabs" aria-label="Onglets de l’hébergement">
                 {([
-                  ['console', 'Console'],
-                  ['files', 'Fichiers'],
-                  ['databases', 'Bases de données'],
-                  ['schedules', 'Planifications'],
-                  ['users', 'Utilisateurs'],
-                  ['backups', 'Sauvegardes'],
-                  ['network', 'Réseau'],
-                  ['startup', 'Démarrage'],
-                  ['settings', 'Paramètres'],
-                  ['activity', 'Activité'],
+                  ['console', 'État & journaux'],
+                  ['files', 'Fichiers R2'],
+                  ['settings', 'Variables'],
                 ] as const).map(([tab, label]) => (
                   <button type="button" key={tab} className={hostingTab === tab ? 'active' : ''} onClick={() => setHostingTab(tab)}>{label}</button>
                 ))}
@@ -8584,11 +9839,12 @@ function ServerSettingsView({
                 <div>
                   <small>NOVACORD BOT HOSTING</small>
                   <h2>Hébergement du bot</h2>
-                  <p>Infrastructure de contrôle disponible. Exécution permanente en attente d’un runner persistent.</p>
+                  <p>Le processus n’est exécuté que si un orchestrateur externe est configuré et répond.</p>
                 </div>
-                <span className={`hosting-status ${nativeBotHosting?.status ?? 'stopped'}`}>
+                <span className={`hosting-status ${nativeBotHosting?.status ?? 'unknown'}`}>
                   <i />
-                  {nativeBotHosting?.status === 'running' ? 'En ligne'
+                  {!nativeBotHosting || nativeBotHosting.status === 'unknown' ? 'État non vérifié'
+                    : nativeBotHosting?.status === 'running' ? 'En ligne'
                     : nativeBotHosting?.status === 'paused' ? 'En pause'
                       : nativeBotHosting?.status === 'error' ? 'Erreur'
                         : nativeBotHosting?.status === 'starting' || nativeBotHosting?.status === 'restarting' || nativeBotHosting?.status === 'redeploying'
@@ -8603,7 +9859,11 @@ function ServerSettingsView({
                 <section className="hosting-control-card">
                   <div className="hosting-card-heading">
                     <div><small>PROCESSUS</small><h3>Contrôle</h3></div>
-                    <span>{nativeBotHosting?.health === 'healthy' ? 'Santé correcte' : 'Pas de processus permanent'}</span>
+                    <span>{nativeBotHosting?.health === 'healthy'
+                      ? 'Santé correcte'
+                      : !nativeBotHosting || nativeBotHosting.status === 'unknown'
+                        ? 'État non vérifié'
+                        : 'Santé non confirmée'}</span>
                   </div>
                   <div className="hosting-bot-summary">
                     <div className="hosting-bot-avatar" style={{ background: nativeBotAccent }}>
@@ -8611,7 +9871,11 @@ function ServerSettingsView({
                     </div>
                     <div>
                       <strong>{nativeBotName.trim() || 'Mon bot NovaCord'}</strong>
-                      <small>{nativeBotHosting?.processId ? `Processus ${nativeBotHosting.processId.slice(0, 12)}` : 'Aucun processus actif'}</small>
+                      <small>{nativeBotHosting?.processId
+                        ? `Processus ${nativeBotHosting.processId.slice(0, 12)}`
+                        : !nativeBotHosting || nativeBotHosting.status === 'unknown'
+                          ? 'État du processus inconnu'
+                          : 'Identifiant de processus non communiqué'}</small>
                     </div>
                   </div>
                   <div className="hosting-actions">
@@ -8656,10 +9920,10 @@ function ServerSettingsView({
                     <p className="hosting-last-error" role="alert">Dernière erreur : {nativeBotHosting.lastError}</p>
                   )}
                   <dl className="hosting-facts">
-                    <div><dt>Dernier démarrage</dt><dd>{nativeBotHosting?.startedAt ? new Date(nativeBotHosting.startedAt).toLocaleString('fr-FR') : 'Jamais'}</dd></div>
-                    <div><dt>Dernier arrêt</dt><dd>{nativeBotHosting?.stoppedAt ? new Date(nativeBotHosting.stoppedAt).toLocaleString('fr-FR') : 'Jamais'}</dd></div>
-                    <div><dt>Temps actif</dt><dd>{nativeBotHosting ? `${Math.floor(nativeBotHosting.uptimeSeconds / 3600)} h ${Math.floor((nativeBotHosting.uptimeSeconds % 3600) / 60)} m` : '0 h 0 m'}</dd></div>
-                    <div><dt>Redémarrages</dt><dd>{nativeBotHosting?.restartCount ?? 0}</dd></div>
+                    <div><dt>Dernier démarrage</dt><dd>{!nativeBotHosting || nativeBotHosting.status === 'unknown' ? 'Non vérifié' : nativeBotHosting.startedAt ? new Date(nativeBotHosting.startedAt).toLocaleString('fr-FR') : 'Aucun démarrage signalé'}</dd></div>
+                    <div><dt>Dernier arrêt</dt><dd>{!nativeBotHosting || nativeBotHosting.status === 'unknown' ? 'Non vérifié' : nativeBotHosting.stoppedAt ? new Date(nativeBotHosting.stoppedAt).toLocaleString('fr-FR') : 'Aucun arrêt signalé'}</dd></div>
+                    <div><dt>Temps actif</dt><dd>{!nativeBotHosting || nativeBotHosting.status === 'unknown' ? 'Non vérifié' : `${Math.floor(nativeBotHosting.uptimeSeconds / 3600)} h ${Math.floor((nativeBotHosting.uptimeSeconds % 3600) / 60)} m`}</dd></div>
+                    <div><dt>Redémarrages</dt><dd>{!nativeBotHosting || nativeBotHosting.status === 'unknown' ? 'Non mesuré' : nativeBotHosting.restartCount}</dd></div>
                   </dl>
                 </section>
 
@@ -8672,7 +9936,7 @@ function ServerSettingsView({
                     <article><Cpu size={15} /><span>CPU</span><strong>Non mesuré</strong><small>limite {(nativeBotHosting?.cpuLimitPct ?? 25)}%</small></article>
                     <article><Gauge size={15} /><span>RAM</span><strong>Non mesurée</strong><small>limite {(nativeBotHosting?.memoryLimitMb ?? 128)} Mo</small></article>
                     <article><HardDrive size={15} /><span>Disque</span><strong>Non mesuré</strong><small>limite {(nativeBotHosting?.diskLimitMb ?? 256)} Mo</small></article>
-                    <article><Activity size={15} /><span>Événements</span><strong>{nativeBotHosting?.eventsProcessed ?? 0}</strong><small>{nativeBotHosting?.messagesSent ?? 0} messages</small></article>
+                    <article><Activity size={15} /><span>Événements</span><strong>Non mesuré</strong><small>métriques non fournies par le fournisseur</small></article>
                   </div>
                   <div className="hosting-resource-controls">
                     <label>CPU maximum <output>{hostingCpuLimit}%</output><input type="range" min="1" max="100" value={hostingCpuLimit} onChange={(event) => setHostingCpuLimit(Number(event.target.value))} /></label>
@@ -8696,7 +9960,7 @@ function ServerSettingsView({
 
               <section className="hosting-console">
                 <div className="hosting-card-heading">
-                  <div><small>CONSOLE EN DIRECT</small><h3>Journaux d’hébergement</h3></div>
+                  <div><small>ÉVÉNEMENTS DE CONTRÔLE</small><h3>Journaux d’hébergement</h3></div>
                   <div className="hosting-console-actions">
                     <label><Search size={13} /><input value={hostingLogFilter} onChange={(event) => setHostingLogFilter(event.target.value)} placeholder="Rechercher…" /></label>
                     <button type="button" onClick={async () => {
@@ -8750,9 +10014,10 @@ function ServerSettingsView({
               {hostingTab === 'files' && (
                 <section className="hosting-panel-card">
                   <div className="hosting-card-heading">
-                    <div><small>FICHIER SYSTÈME</small><h3>Explorateur de fichiers</h3></div>
+                    <div><small>STOCKAGE R2</small><h3>Fichiers persistants</h3></div>
                     <button type="button" onClick={() => void runAction(async () => setHostingFiles(await fetchFirebaseNativeBotHostFiles(community.id)))}><RotateCcw size={13} /> Actualiser</button>
                   </div>
+                  <p className="hosting-panel-empty">Ce stockage est conservé dans R2 et synchronisé avec Pterodactyl lorsqu’un adaptateur d’hébergement est configuré.</p>
                   <div className="hosting-files-layout">
                     <aside className="hosting-file-tree">
                       {hostingFiles.map((file) => (
@@ -8772,11 +10037,12 @@ function ServerSettingsView({
                     <div className="hosting-file-editor">
                       <header>
                         <strong>{hostingSelectedFile || 'Sélectionne un fichier'}</strong>
+                        {hostingFiles.find((file) => file.path === hostingSelectedFile)?.source === 'package' && <small>Archive ZIP : contenu non extrait dans l’éditeur</small>}
                         {hostingSelectedFile && hostingFiles.find((file) => file.path === hostingSelectedFile)?.source !== 'package' && (
                           <button type="button" onClick={() => void runAction(async () => writeFirebaseNativeBotHostFile(community.id, hostingSelectedFile, hostingFileContent))}><Save size={13} /> Enregistrer</button>
                         )}
                       </header>
-                      <textarea value={hostingFileContent} onChange={(event) => setHostingFileContent(event.target.value)} placeholder="Contenu du fichier sélectionné…" spellCheck={false} />
+                      <textarea value={hostingFileContent} onChange={(event) => setHostingFileContent(event.target.value)} readOnly={hostingFiles.find((file) => file.path === hostingSelectedFile)?.source !== 'host'} placeholder="Contenu du fichier sélectionné…" spellCheck={false} />
                     </div>
                   </div>
                 </section>
@@ -8861,6 +10127,7 @@ function ServerSettingsView({
               {hostingTab === 'settings' && (
                 <section className="hosting-panel-card">
                   <div className="hosting-card-heading"><div><small>PARAMÈTRES</small><h3>Variables d’environnement</h3></div></div>
+                  <p className="hosting-panel-empty">Les valeurs sont chiffrées dans NovaCord. Elles ne sont transmises au processus que si l’adaptateur d’hébergement est opérationnel.</p>
                   <div className="hosting-inline-variables">
                     <input value={hostingVariableKey} onChange={(event) => setHostingVariableKey(event.target.value)} placeholder="NOM_VARIABLE" />
                     <input value={hostingVariableValue} type={hostingVariableSecret ? 'password' : 'text'} onChange={(event) => setHostingVariableValue(event.target.value)} placeholder="Valeur" />
@@ -8940,7 +10207,7 @@ function ServerSettingsView({
                         <div className="channel-category-heading">
                           <span>{category.name}</span>
                           {category.id && canManageCategories && (
-                            <button aria-label="Supprimer la catégorie" onClick={() => removeCategory(category.id)}><Trash2 size={12} /></button>
+                            <button aria-label={`Supprimer la catégorie ${category.name}`} title="Supprimer la catégorie" onClick={() => onRemoveCategory(category.id)}><Trash2 size={12} /></button>
                           )}
                         </div>
                         <div
@@ -10189,8 +11456,34 @@ function createProfileDraftSnapshot(profile: Profile, appearance: ProfileAppeara
   }
 }
 
+export function ExternalConnectionRow({ provider, label, connection, loading, onToggle }: {
+  provider: ExternalProfileConnection['provider']
+  label: string
+  connection: ExternalProfileConnection | undefined
+  loading: boolean
+  onToggle: () => void
+}) {
+  const spotifyInDevelopment = provider === 'spotify'
+  const status = connection
+    ? `${connection.displayName || connection.username || 'Connecté'}${spotifyInDevelopment ? ' · En cours de développement' : ''}`
+    : spotifyInDevelopment ? 'En cours de développement' : 'Non connecté'
+  return (
+    <div className={connection ? 'connected' : ''}>
+      <Link2 size={14} />
+      <strong>{label}</strong>
+      <span>{status}</span>
+      <button type="button" disabled={loading || (spotifyInDevelopment && !connection)} onClick={onToggle}>
+        {connection ? 'Déconnecter' : spotifyInDevelopment ? 'Indisponible' : 'Connecter'}
+      </button>
+    </div>
+  )
+}
+
 function SettingsView({
+  oauthReturn,
+  onClearOAuthReturn,
   profile,
+  spotifyActivity,
   onProfileChange,
   onUpdateUsername,
   authUser,
@@ -10226,6 +11519,7 @@ function SettingsView({
   onDeleteInterfaceBackground,
   onPreviewInterfaceBackground,
   profileId,
+  gameUserId,
   publicId,
   isOwner,
   canManageBadges,
@@ -10234,6 +11528,7 @@ function SettingsView({
   onDeleteAnyCommunity,
   earnedBadges,
   onAssignBadge,
+  onRemoveBadge,
   onAssignNitro,
   boostedServerIds,
   communityBoostStatuses,
@@ -10245,7 +11540,10 @@ function SettingsView({
   presenceStatus,
   onClose,
 }: {
+  oauthReturn: ExternalOAuthResult | null
+  onClearOAuthReturn: () => void
   profile: Profile
+  spotifyActivity: ExternalProfileConnection['activity']
   onProfileChange: (profile: Profile) => void
   onUpdateUsername: (username: string) => Promise<string>
   authUser: LocalAccount
@@ -10281,6 +11579,7 @@ function SettingsView({
   onDeleteInterfaceBackground: () => Promise<void>
   onPreviewInterfaceBackground: (background: FirebaseInterfaceBackground) => void
   profileId: string
+  gameUserId: string
   publicId: string
   isOwner: boolean
   canManageBadges: boolean
@@ -10289,6 +11588,7 @@ function SettingsView({
   onDeleteAnyCommunity: (communityId: string) => Promise<void>
   earnedBadges: Set<BadgeId>
   onAssignBadge: (targetPublicId: string, badgeId: BadgeId) => Promise<void>
+  onRemoveBadge: (targetPublicId: string, badgeId: BadgeId) => Promise<boolean>
   onAssignNitro: (targetPublicId: string, plan: NitroPlan, durationMonths: number | null) => Promise<void>
   boostedServerIds: string[]
   communityBoostStatuses: Record<string, CommunityBoostStatus>
@@ -10300,6 +11600,7 @@ function SettingsView({
   presenceStatus: PresenceStatus
   onClose: () => void
 }) {
+  const { t } = useNovaCordLanguage()
   const [profileSaveToast, setProfileSaveToast] = useState('')
   const [interfaceBackgroundPreview, setInterfaceBackgroundPreview] = useState(interfaceBackground)
   const [interfaceBackgroundError, setInterfaceBackgroundError] = useState('')
@@ -10337,11 +11638,10 @@ function SettingsView({
   const [usernameSaving, setUsernameSaving] = useState(false)
   const [usernameNotice, setUsernameNotice] = useState('')
   const [usernameError, setUsernameError] = useState('')
-  const [showProfileEditor, setShowProfileEditor] = useState(false)
+  const [showProfileEditor, setShowProfileEditor] = useState(Boolean(oauthReturn))
   const [profileNavCollapsed, setProfileNavCollapsed] = useState(false)
   const [activeProfileSection, setActiveProfileSection] = useState('profile-section-main')
-  const [activeAccountSection, setActiveAccountSection] = useState('account-info')
-  const [settingsCategory, setSettingsCategory] = useState<'account' | 'display' | 'privacy' | 'messaging' | 'notifications'>('account')
+  const [settingsCategory, setSettingsCategory] = useState<'home' | 'account' | 'display' | 'privacy' | 'messaging' | 'notifications' | 'games' | 'language'>('home')
   const [adminTargetId, setAdminTargetId] = useState(() => isOwner ? publicId : '')
   const [adminBadgeId, setAdminBadgeId] = useState<BadgeId>('admin')
   const [adminNitroPlan, setAdminNitroPlan] = useState<NitroPlan>('perqui')
@@ -10359,7 +11659,6 @@ function SettingsView({
   const [hideFromSearchSaving, setHideFromSearchSaving] = useState(false)
   const [hideFromSearchError, setHideFromSearchError] = useState('')
   const [serverTagMenuOpen, setServerTagMenuOpen] = useState(false)
-  const spotifyActivity = externalConnections.find((connection) => connection.provider === 'spotify')?.activity ?? null
 
   useEffect(() => {
     if (!canManageBadges) return
@@ -10428,37 +11727,19 @@ function SettingsView({
       }
     }
     void refreshExternalConnections()
-    const activityTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshExternalConnections()
-    }, 30_000)
-
-    const oauthParams = new URLSearchParams(window.location.search)
-    const oauthProvider = oauthParams.get('external_connection')
-    const oauthStatus = oauthParams.get('status')
-    if (oauthProvider && oauthStatus) {
-      if (oauthStatus === 'connected') {
-        void refreshExternalConnections()
-        setExternalConnectionError('')
-      } else {
-        const oauthReason = oauthParams.get('reason')
-        if (oauthProvider === 'spotify' && oauthReason === 'spotify-premium-required') {
-          setExternalConnectionError('Spotify exige un abonnement Premium actif sur le compte propriétaire de l’application Spotify. Active-le, puis attends éventuellement quelques heures avant de réessayer.')
-        } else {
-          setExternalConnectionError(`La connexion ${oauthProvider} a échoué. Vérifie les identifiants OAuth configurés.`)
-        }
-      }
-      const url = new URL(window.location.href)
-      url.searchParams.delete('external_connection')
-      url.searchParams.delete('status')
-      url.searchParams.delete('reason')
-      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
-    }
 
     return () => {
       active = false
-      window.clearInterval(activityTimer)
     }
   }, [])
+
+  useEffect(() => {
+    if (!oauthReturn) return
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById('profile-section-connections')?.scrollIntoView({ block: 'start' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [oauthReturn])
 
   useEffect(() => {
     if (!appearance.bannerImage) return
@@ -10621,12 +11902,12 @@ function SettingsView({
     bannerDragPreview?.x ?? appearance.bannerPositionX,
     bannerDragPreview?.y ?? appearance.bannerPositionY,
   )
-  const beginBannerDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const beginBannerDrag = (event: ReactPointerEvent<HTMLDivElement>, fit: 'width' | 'cover' = 'width') => {
     const imageInfo = bannerImageInfo?.source === appearance.bannerImage ? bannerImageInfo : null
     if (!imageInfo || event.button !== 0) return
     const { width, height } = event.currentTarget.getBoundingClientRect()
     if (width <= 0 || height <= 0) return
-    const backgroundWidth = width * appearance.bannerScale
+    const overflow = bannerDragOverflow(width, height, imageInfo.width, imageInfo.height, appearance.bannerScale, fit)
     bannerDragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -10635,8 +11916,8 @@ function SettingsView({
       positionY: appearance.bannerPositionY,
       currentX: appearance.bannerPositionX,
       currentY: appearance.bannerPositionY,
-      overflowX: Math.max(0, backgroundWidth - width),
-      overflowY: Math.max(0, backgroundWidth * imageInfo.height / imageInfo.width - height),
+      overflowX: overflow.x,
+      overflowY: overflow.y,
     }
     event.currentTarget.setPointerCapture(event.pointerId)
     setIsBannerDragging(true)
@@ -10695,6 +11976,23 @@ function SettingsView({
     }
   }
 
+  const removeBadge = async (badgeToRemove: BadgeId = adminBadgeId) => {
+    const targetId = adminTargetId.trim()
+    if (!/^\d{18}$/.test(targetId)) {
+      setAdminNotice('Saisis un identifiant public NovaCord à 18 chiffres.')
+      return
+    }
+    setAdminNotice('')
+    try {
+      const removed = await onRemoveBadge(targetId, badgeToRemove)
+      setAdminNotice(removed
+        ? `Badge « ${badgeCatalog.find((badge) => badge.id === badgeToRemove)?.name ?? badgeToRemove} » retiré de ${targetId}.`
+        : `Ce compte ne possède pas le badge « ${badgeCatalog.find((badge) => badge.id === badgeToRemove)?.name ?? badgeToRemove} ».`)
+    } catch (error) {
+      setAdminNotice(error instanceof Error ? error.message : 'Impossible de retirer ce badge.')
+    }
+  }
+
   const assignNitro = async () => {
     const targetId = adminTargetId.trim()
     if (!/^\d{18}$/.test(targetId)) {
@@ -10748,14 +12046,66 @@ function SettingsView({
   }
 
   const scrollToAccountSection = (sectionId: string) => {
-    setActiveAccountSection(sectionId)
     document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
+
+  const settingsTabs: { id: typeof settingsCategory; label: string; icon: ReactNode }[] = [
+    { id: 'home', label: t('settingsOverview'), icon: <LayoutDashboard size={15} /> },
+    { id: 'account', label: t('myAccount'), icon: <Users size={15} /> },
+    { id: 'display', label: t('customization'), icon: <Palette size={15} /> },
+    { id: 'language', label: t('language'), icon: <Languages size={15} /> },
+    { id: 'privacy', label: t('privacySettings'), icon: <Shield size={15} /> },
+    { id: 'messaging', label: t('messagingSettings'), icon: <MessageCircle size={15} /> },
+    { id: 'notifications', label: t('notificationSettings'), icon: <Bell size={15} /> },
+    { id: 'games', label: t('gameActivity'), icon: <Gamepad2 size={15} /> },
+  ]
+  const settingsOverviewGroups: {
+    title: string
+    items: { title: string; description: string; icon: ReactNode; onClick: () => void }[]
+  }[] = [
+    {
+      title: t('accountGroup'),
+      items: [
+        { title: 'Informations personnelles', description: 'Identifiant, nom affiché et adresse e-mail.', icon: <UserRound size={19} />, onClick: () => setSettingsCategory('account') },
+        { title: 'Sécurité du compte', description: 'Consulte le statut et les informations de sécurité.', icon: <Shield size={19} />, onClick: () => setSettingsCategory('account') },
+      ],
+    },
+    {
+      title: t('customizationGroup'),
+      items: [
+        { title: 'Apparence et accessibilité', description: 'Zoom du texte et arrière-plan de NovaCord.', icon: <Palette size={19} />, onClick: () => setSettingsCategory('display') },
+        { title: 'Langue', description: 'Choisis ta langue préférée.', icon: <Languages size={19} />, onClick: () => setSettingsCategory('language') },
+        { title: 'Profil et badges', description: 'Personnalise ton profil et ses éléments visuels.', icon: <BadgeCheck size={19} />, onClick: () => setShowProfileEditor(true) },
+      ],
+    },
+    {
+      title: t('privacyGroup'),
+      items: [
+        { title: 'Données personnelles', description: 'Gère tes préférences de confidentialité.', icon: <Shield size={19} />, onClick: () => setSettingsCategory('privacy') },
+        { title: 'Messagerie et utilisateurs bloqués', description: 'Contrôle les demandes et les personnes pouvant te contacter.', icon: <MessageCircle size={19} />, onClick: () => setSettingsCategory('messaging') },
+      ],
+    },
+    {
+      title: t('notificationsGroup'),
+      items: [
+        { title: 'Notifications et alertes', description: 'Sons, notifications de bureau et badge de messages.', icon: <Bell size={19} />, onClick: () => setSettingsCategory('notifications') },
+      ],
+    },
+    {
+      title: t('otherGroup'),
+      items: [
+        { title: 'Activité de jeu', description: 'Choisis le jeu affiché sur ton profil.', icon: <Gamepad2 size={19} />, onClick: () => setSettingsCategory('games') },
+        { title: 'Centre familial', description: 'Les fonctions de supervision ne sont pas encore disponibles.', icon: <Users size={19} />, onClick: () => { setSettingsCategory('account'); window.requestAnimationFrame(() => scrollToAccountSection('account-family')) } },
+      ],
+    },
+  ]
+  const selectedSettingsLabel = settingsTabs.find((tab) => tab.id === settingsCategory)?.label ?? t('settings')
 
   const profileEditorSections = [
     { id: 'profile-section-main', label: 'Profil principal', icon: <UserRound size={15} /> },
     { id: 'profile-section-avatar', label: 'Avatar et décoration', icon: <ImageIcon size={15} /> },
     { id: 'profile-section-banner', label: 'Bannière', icon: <Upload size={15} /> },
+    { id: 'profile-section-voice', label: 'Apparence en vocal', icon: <Mic size={15} /> },
     { id: 'profile-section-name', label: 'Apparence du pseudo', icon: <Palette size={15} /> },
     { id: 'profile-section-card', label: 'Carte de profil', icon: <SlidersHorizontal size={15} /> },
     { id: 'profile-section-bio', label: 'Biographie', icon: <MessageCircle size={15} /> },
@@ -10799,6 +12149,7 @@ function SettingsView({
   }, [onSaveProfile])
 
   const connectExternalProvider = async (provider: ExternalProfileConnection['provider']) => {
+    onClearOAuthReturn()
     setExternalConnectionError('')
     try {
       const authorizeUrl = await startFirebaseExternalOAuth(provider)
@@ -10855,49 +12206,55 @@ function SettingsView({
 
   if (!showProfileEditor) {
     return (
-      <div className="account-settings-layout">
-        <aside className="account-settings-nav">
-          <div className="account-settings-user">
-            <ProfileAvatar
-              image={appearance.avatar}
-              overlay={appearance.avatarOverlay}
-              frame={appearance.avatarFrame}
-              effect={appearance.avatarEffect}
-              effectColor={appearance.effectColor}
-              avatarScale={appearance.avatarScale}
-              avatarPositionX={appearance.avatarPositionX}
-              avatarPositionY={appearance.avatarPositionY}
-              fallback={profile.name.slice(0, 2).toUpperCase()}
-              className="account-settings-avatar"
-              backgroundColor="#6259a9"
-              label={`Photo de profil de ${profile.name}`}
-            />
-            <div><strong>{profile.name || 'Votre profil'}</strong><button onClick={() => setShowProfileEditor(true)}>Modifier les profils <UserRound size={12} /></button></div>
-          </div>
-          <label className="account-settings-search"><Search size={15} /><input aria-label="Rechercher dans les paramètres" placeholder="Rechercher" /></label>
-          <nav aria-label="Paramètres du compte">
-            <p>Préférences</p>
-            <button className={settingsCategory === 'account' ? 'selected' : ''} onClick={() => setSettingsCategory('account')}><Users size={15} />Compte</button>
-            {settingsCategory === 'account' && <>
-              <button className={`account-settings-subitem ${activeAccountSection === 'account-info' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-info')}>Infos du compte</button>
-              <button className={`account-settings-subitem ${activeAccountSection === 'account-security' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-security')}>Mot de passe et sécurité</button>
-              <button className={`account-settings-subitem ${activeAccountSection === 'account-status' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-status')}>Statut du compte</button>
-              <button className={`account-settings-subitem ${activeAccountSection === 'account-family' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-family')}>Centre familial</button>
-            </>}
-            <button className={settingsCategory === 'display' ? 'selected' : ''} onClick={() => setSettingsCategory('display')}><ZoomIn size={15} />Affichage</button>
-            <button className={settingsCategory === 'privacy' ? 'selected' : ''} onClick={() => setSettingsCategory('privacy')}><Shield size={15} />Données et confidentialité</button>
-            <button className={settingsCategory === 'messaging' ? 'selected' : ''} onClick={() => setSettingsCategory('messaging')}><MessageCircle size={15} />Permissions de messagerie</button>
-            <button className={settingsCategory === 'notifications' ? 'selected' : ''} onClick={() => setSettingsCategory('notifications')}><Bell size={15} />Notifications</button>
-            <hr />
-            <p>Profil</p>
-            <button className={`account-settings-subitem ${activeAccountSection === 'account-badges' ? 'active' : ''}`} onClick={() => scrollToAccountSection('account-badges')}>Badges</button>
-            <button onClick={() => setShowProfileEditor(true)}><UserRound size={15} />Personnaliser mon profil</button>
-          </nav>
-        </aside>
+      <div className="account-settings-layout account-settings-modern">
         <main className="account-settings-main">
-          <header className="account-settings-topbar"><span>{settingsCategory === 'account' ? 'Compte' : settingsCategory === 'display' ? 'Affichage' : settingsCategory === 'privacy' ? 'Données et confidentialité' : settingsCategory === 'messaging' ? 'Permissions de messagerie' : 'Notifications'}</span><button aria-label="Fermer les paramètres" onClick={onClose}><X size={17} /></button></header>
+          <header className="settings-command-bar">
+            <button type="button" className="settings-brand" onClick={() => setSettingsCategory('home')} aria-label="Accueil des paramètres">
+              <span className="settings-brand-mark">N</span>
+              <span><small>NOVACORD / ESPACE PERSONNEL</small><strong>{selectedSettingsLabel}</strong></span>
+            </button>
+            <div className="settings-command-user">
+              <span>{profile.name || 'Ton compte'}</span>
+              <button type="button" aria-label="Fermer les paramètres" onClick={onClose}><X size={18} /></button>
+            </div>
+          </header>
+          <nav className="settings-top-navigation" aria-label="Rubriques des paramètres">
+            {settingsTabs.map((tab) => (
+              <button
+                type="button"
+                key={tab.id}
+                className={settingsCategory === tab.id ? 'active' : ''}
+                aria-current={settingsCategory === tab.id ? 'page' : undefined}
+                onClick={() => setSettingsCategory(tab.id)}
+              >
+                {tab.icon}<span>{tab.label}</span>
+              </button>
+            ))}
+          </nav>
           <div className="account-settings-scroll">
-            {settingsCategory === 'display' ? (
+            {settingsCategory === 'home' ? (
+              <section className="settings-overview">
+                <div className="settings-overview-heading">
+                  <span className="settings-eyebrow">{t('settingsEyebrow')}</span>
+                  <h1>{t('settingsTitle')}</h1>
+                  <p>{t('settingsDescription')}</p>
+                </div>
+                {settingsOverviewGroups.map((group) => (
+                  <section className="settings-overview-group" key={group.title}>
+                    <h2>{group.title}</h2>
+                    <div className="settings-overview-grid">
+                      {group.items.map((item) => (
+                        <button type="button" className="settings-overview-card" key={item.title} onClick={item.onClick}>
+                          <span className="settings-overview-icon">{item.icon}</span>
+                          <span className="settings-overview-copy"><strong>{item.title}</strong><small>{item.description}</small></span>
+                          <ChevronRight className="settings-overview-arrow" size={17} />
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </section>
+            ) : settingsCategory === 'display' ? (
               <section className="account-settings-content">
                 <section className="account-settings-section">
                   <h1>Affichage</h1>
@@ -11081,22 +12438,64 @@ function SettingsView({
                 </section>
               </section>
             ) : settingsCategory === 'account' ? (
-            <section className="account-settings-content">
-              <section className="account-settings-section" id="account-info">
-                <h1>Infos du compte</h1>
-                <div className="account-settings-group">
-                  <div className="account-settings-row"><strong>Nom d’utilisateur</strong><span>{profile.handle || 'Non défini'}</span><button onClick={() => setShowProfileEditor(true)}>Modifier</button></div>
-                  <div className="account-settings-row"><strong>Nom affiché</strong><span>{profile.name || 'Non défini'}</span><button onClick={() => setShowProfileEditor(true)}>Modifier</button></div>
-                  <div className="account-settings-row"><strong>E-mail</strong><span>{authUser.email} · vérifié</span></div>
-                  <div className="account-settings-row"><strong>Numéro de téléphone</strong><span>Aucun numéro associé</span><button disabled>Ajouter</button></div>
+            <section className="account-settings-content account-settings-account">
+              <section className="account-settings-section account-identity-section" id="account-info">
+                <div className="account-identity-heading">
+                  <ProfileAvatar
+                    image={appearance.avatar}
+                    overlay={appearance.avatarOverlay}
+                    frame={appearance.avatarFrame}
+                    effect={appearance.avatarEffect}
+                    effectColor={appearance.effectColor}
+                    avatarScale={appearance.avatarScale}
+                    avatarPositionX={appearance.avatarPositionX}
+                    avatarPositionY={appearance.avatarPositionY}
+                    fallback={profile.name.slice(0, 2).toUpperCase()}
+                    className="account-identity-avatar"
+                    backgroundColor="#6259a9"
+                    label={`Photo de profil de ${profile.name}`}
+                  />
+                  <div className="account-identity-copy">
+                    <span className="settings-eyebrow">{t('accountGroup')}</span>
+                    <h1>{t('identityTitle')}</h1>
+                    <p>{t('identityDescription')}</p>
+                  </div>
+                  <button type="button" className="account-identity-edit" onClick={() => setShowProfileEditor(true)}>
+                    {t('customizeProfileAction')} <ChevronRight size={15} />
+                  </button>
+                </div>
+                <div className="account-identity-grid">
+                  <article className="account-identity-card">
+                    <small>NOM D’UTILISATEUR</small>
+                    <strong>{profile.handle || 'Non défini'}</strong>
+                    <button type="button" onClick={() => setShowProfileEditor(true)}>Modifier dans le profil</button>
+                  </article>
+                  <article className="account-identity-card">
+                    <small>NOM AFFICHÉ</small>
+                    <strong>{profile.name || 'Non défini'}</strong>
+                    <button type="button" onClick={() => setShowProfileEditor(true)}>Modifier dans le profil</button>
+                  </article>
+                  <article className="account-identity-card account-identity-email">
+                    <small>ADRESSE E-MAIL</small>
+                    <strong>{authUser.email}</strong>
+                    <span className="account-verified-status"><Check size={13} /> Adresse vérifiée</span>
+                  </article>
+                  <article className="account-identity-card">
+                    <small>NUMÉRO DE TÉLÉPHONE</small>
+                    <strong>Aucun numéro associé</strong>
+                    <span className="account-feature-unavailable">Ajout non disponible</span>
+                  </article>
                 </div>
               </section>
-              <section className="account-settings-section" id="account-security">
-                <h2>Mot de passe et sécurité</h2>
-                <div className="account-settings-group">
-                  <div className="account-settings-row"><strong>Mot de passe</strong><span>Empreinte protégée localement, sans serveur</span><button disabled>Modifier</button></div>
-                  <div className="account-settings-row"><strong>Authentification multi-facteurs</strong><span>Non configurée</span><button disabled>Configurer</button></div>
-                  <div className="account-settings-row"><strong>Appareils connectés</strong><span>Ce profil est enregistré dans ce navigateur</span></div>
+              <section className="account-settings-section account-security-section" id="account-security">
+                <div className="account-section-heading">
+                  <div><span className="settings-eyebrow">{t('securityEyebrow')}</span><h2>{t('securityHeading')}</h2></div>
+                  <p>{t('securityDescription')}</p>
+                </div>
+                <div className="account-security-grid">
+                  <article><span className="account-security-symbol"><Shield size={17} /></span><div><strong>Mot de passe</strong><small>Protégé localement · jamais affiché</small></div><b>Actif</b></article>
+                  <article><span className="account-security-symbol"><BadgeCheck size={17} /></span><div><strong>Authentification à deux facteurs</strong><small>Cette option n’est pas encore disponible.</small></div><b className="account-feature-unavailable">Bientôt</b></article>
+                  <article><span className="account-security-symbol"><Monitor size={17} /></span><div><strong>Appareils connectés</strong><small>Session enregistrée dans ce navigateur.</small></div><b>1 appareil</b></article>
                 </div>
               </section>
               <AccountStatusSection userId={profileId} />
@@ -11204,7 +12603,7 @@ function SettingsView({
                     <h3>Panneau Owner</h3>
                     <p className="account-settings-note">
                       Ton ID public : <code>{publicId}</code>
-                      {' — Tu peux attribuer tous les badges, y compris Owner.'}
+                      {' — Tu peux attribuer ou retirer les badges, y compris Owner. Les abonnements Nitro se gèrent avec les actions dédiées.'}
                     </p>
                     <div className="official-community-invite">
                       <strong>Serveur officiel · NovaCord Officiel</strong>
@@ -11216,7 +12615,7 @@ function SettingsView({
                       <small>Seuls les comptes portant le badge Owner peuvent rejoindre; le rôle Owner leur est attribué à l’arrivée.</small>
                     </div>
                     <label>ID public NovaCord<input value={adminTargetId} onChange={(event) => setAdminTargetId(event.target.value)} placeholder="Identifiant public à 18 chiffres" inputMode="numeric" maxLength={18} /></label>
-                    <label>Badge à attribuer
+                    <label>Badge à gérer
                       <select value={adminBadgeId} onChange={(event) => {
                         if (isBadgeId(event.target.value)) setAdminBadgeId(event.target.value)
                       }}>
@@ -11224,6 +12623,7 @@ function SettingsView({
                       </select>
                     </label>
                     <button className="badge-admin-submit" onClick={() => void assignBadge()}>Attribuer le badge</button>
+                    <button className="badge-admin-submit" onClick={() => void removeBadge()}>Retirer le badge</button>
                     <label>Offre Nitro à attribuer
                       <select value={adminNitroPlan} onChange={(event) => setAdminNitroPlan(event.target.value as NitroPlan)}>
                         <option value="perqui">Nova Low</option>
@@ -11287,9 +12687,9 @@ function SettingsView({
                 {canManageStaffBadges && (
                   <section className="badge-admin-panel manager-staff-admin-panel">
                     <h3>Panneau Manager Staff</h3>
-                    <p className="account-settings-note">Tu peux attribuer les badges Admin, Modérateur et Support. Les badges Owner et Manager Staff restent réservés au panneau Owner.</p>
+                    <p className="account-settings-note">Tu peux attribuer ou retirer les badges Admin, Modérateur et Support. Les badges Owner et Manager Staff restent réservés au panneau Owner.</p>
                     <label>ID public NovaCord<input value={adminTargetId} onChange={(event) => setAdminTargetId(event.target.value)} placeholder="Identifiant public à 18 chiffres" inputMode="numeric" maxLength={18} /></label>
-                    <label>Badge à attribuer
+                    <label>Badge à gérer
                       <select value={staffBadgeId} onChange={(event) => {
                         if (isBadgeId(event.target.value) && ['admin', 'moderator', 'support'].includes(event.target.value)) setStaffBadgeId(event.target.value)
                       }}>
@@ -11297,6 +12697,7 @@ function SettingsView({
                       </select>
                     </label>
                     <button className="badge-admin-submit" onClick={() => void assignBadge(staffBadgeId)}>Attribuer le badge</button>
+                    <button className="badge-admin-submit" onClick={() => void removeBadge(staffBadgeId)}>Retirer le badge</button>
                     {adminNotice && <p className="admin-notice" role="status">{adminNotice}</p>}
                   </section>
                 )}
@@ -11340,6 +12741,7 @@ function SettingsView({
               <AccountSettingsExtras
                 page={settingsCategory}
                 userId={profileId}
+                gameUserId={gameUserId}
                 friends={friends}
                 blockedUserIds={blockedUserIds}
                 onBlockUser={onBlockUser}
@@ -11355,7 +12757,7 @@ function SettingsView({
   return (
     <div className={`profile-settings${profileNavCollapsed ? ' profile-settings-nav-collapsed' : ''}`} aria-busy={!profileSyncReady}>
       {!profileNavCollapsed && <aside className="profile-settings-nav" id="profile-settings-nav">
-        <button className="profile-settings-back" onClick={closeProfileEditor}>‹ Retour aux paramètres du compte</button>
+        <button className="profile-settings-back" onClick={closeProfileEditor}>‹ Retour aux paramètres</button>
         <div className="profile-settings-title">
           <button type="button" className="profile-settings-title-main" onClick={() => scrollToProfileSection('profile-section-main')}>
             <span>Profil principal</span>
@@ -11634,6 +13036,21 @@ function SettingsView({
             </select>
           </label>
         </section>
+        <section id="profile-section-voice">
+          <h3>Apparence en vocal</h3>
+          <p className="profile-section-description">Choisis comment les autres verront ton profil dans les vocaux de serveur et les appels privés. La caméra et le partage d’écran restent visibles.</p>
+          <fieldset className="voice-appearance-options">
+            <legend>Présentation de mon profil en vocal</legend>
+            <label className={appearance.voiceDisplayMode === 'classic' ? 'selected' : ''}>
+              <input type="radio" name="voice-display-mode" value="classic" checked={appearance.voiceDisplayMode === 'classic'} onChange={() => onAppearanceChange((current) => ({ ...current, voiceDisplayMode: 'classic' }))} />
+              <span><strong>Classique</strong><small>Grande bannière et photo de profil</small></span>
+            </label>
+            <label className={appearance.voiceDisplayMode === 'avatar' ? 'selected' : ''}>
+              <input type="radio" name="voice-display-mode" value="avatar" checked={appearance.voiceDisplayMode === 'avatar'} onChange={() => onAppearanceChange((current) => ({ ...current, voiceDisplayMode: 'avatar' }))} />
+              <span><strong>Photo de profil</strong><small>Carré sans bannière</small></span>
+            </label>
+          </fieldset>
+        </section>
         <section id="profile-section-banner">
           <h3>Thème et bannière</h3>
           <div className="theme-tiles">
@@ -11651,6 +13068,34 @@ function SettingsView({
               }} />
             </label>
           </div>
+          {appearance.bannerImage && (
+            <div className="dm-banner-editor">
+              <span>Aperçu de ta bannière dans les MP</span>
+              <div
+                className={`dm-banner-preview profile-banner-draggable${isBannerDragging ? ' is-dragging' : ''}`}
+                title="Glisse pour ajuster la bannière des MP"
+                onPointerDown={(event) => beginBannerDrag(event, 'cover')}
+                onPointerMove={moveBanner}
+                onPointerUp={endBannerDrag}
+                onPointerCancel={endBannerDrag}
+                onLostPointerCapture={endBannerDrag}
+              >
+                <DirectMessageBanner
+                  image={appearance.bannerImage}
+                  color={appearance.bannerColor}
+                  scale={appearance.bannerScale}
+                  positionX={bannerDragPreview?.x ?? appearance.bannerPositionX}
+                  positionY={bannerDragPreview?.y ?? appearance.bannerPositionY}
+                />
+                <div className="dm-banner-preview-heading" aria-hidden="true">
+                  <MessageCircle size={18} />
+                  <strong>{profile.name || 'Votre pseudo'}</strong>
+                  <small>@{profile.handle || 'membre'}</small>
+                </div>
+              </div>
+              <small>Glisse l’image ou utilise les curseurs. Le cadrage s’applique aussi à ta bannière de profil et peut varier selon la largeur de l’écran.</small>
+            </div>
+          )}
           {appearance.bannerImage && (
             <div className="profile-slider-grid">
               <label>Zoom de la bannière <output>{appearance.bannerScale.toFixed(2)}×</output>
@@ -11831,6 +13276,7 @@ function SettingsView({
         </section>
         <section id="profile-section-connections">
           <h3>Connexions externes</h3>
+          {oauthReturn && <p className={oauthReturn.status === 'failed' ? 'upload-error' : 'banner-gif-note'} role={oauthReturn.status === 'failed' ? 'alert' : 'status'}>{externalOAuthResultMessage(oauthReturn)}</p>}
           <div className="profile-connection-list">
             {([
               ['spotify', 'Spotify'],
@@ -11839,22 +13285,19 @@ function SettingsView({
               ['twitch', 'Twitch'],
             ] as const).map(([provider, label]) => {
               const connection = externalConnections.find((item) => item.provider === provider)
-              return (
-                <div className={connection ? 'connected' : ''} key={provider}>
-                  <Link2 size={14} />
-                  <strong>{label}</strong>
-                  <span>{connection ? connection.displayName || connection.username || 'Connecté' : 'Non connecté'}</span>
-                  <button
-                    type="button"
-                    disabled={externalConnectionsLoading}
-                    onClick={() => void (connection ? disconnectExternalProvider(provider) : connectExternalProvider(provider))}
-                  >
-                    {connection ? 'Déconnecter' : 'Connecter'}
-                  </button>
-                </div>
-              )
+              return <ExternalConnectionRow
+                key={provider}
+                provider={provider}
+                label={label}
+                connection={connection}
+                loading={externalConnectionsLoading}
+                onToggle={() => void (connection ? disconnectExternalProvider(provider) : connectExternalProvider(provider))}
+              />
             })}
           </div>
+          {externalConnections.find((connection) => connection.provider === 'spotify')?.activityError && (
+            <p className="upload-error" role="alert">{externalConnections.find((connection) => connection.provider === 'spotify')?.activityError}</p>
+          )}
           {externalConnectionError && <p className="upload-error" role="alert">{externalConnectionError}</p>}
           {externalConnectionsLoading && <small className="banner-gif-note">Chargement des connexions externes…</small>}
         </section>
@@ -11873,7 +13316,7 @@ function SettingsView({
             className={`full-profile-banner${appearance.bannerImage ? ` profile-banner-draggable${isBannerDragging ? ' is-dragging' : ''}` : ''}`}
             style={bannerStyle}
             title={appearance.bannerImage ? 'Glisse pour ajuster le cadrage de la bannière' : undefined}
-            onPointerDown={beginBannerDrag}
+            onPointerDown={(event) => beginBannerDrag(event)}
             onPointerMove={moveBanner}
             onPointerUp={endBannerDrag}
             onPointerCancel={endBannerDrag}

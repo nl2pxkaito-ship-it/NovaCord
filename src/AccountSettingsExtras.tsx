@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { fetchFirebaseAccountStatus, formatFirebaseAccountStatusError, type FirebaseAccountStatus } from './firebaseAuth'
-import { updateFirebaseGameActivity } from './socialMessaging'
+import { fetchFirebaseAccountStatus, formatFirebaseAccountStatusError, getFirebaseIdToken, requestFirebaseBackend, type FirebaseAccountStatus } from './firebaseAuth'
+import { subscribeFirebasePublicProfile, updateFirebaseGameActivity } from './socialMessaging'
+import { NOVACORD_LANGUAGES, isNovaCordLanguage, saveNovaCordLanguage, type NovaCordLanguage } from './languagePreferences'
+import { useNovaCordLanguage } from './i18n'
 
-type SettingsPage = 'privacy' | 'messaging' | 'notifications'
+type SettingsPage = 'privacy' | 'messaging' | 'notifications' | 'games' | 'language'
 type Visibility = 'friends-and-servers' | 'small-servers' | 'friends-only'
 type MediaFilter = 'blur' | 'show' | 'block'
 type SpamFilter = 'all' | 'non-friends' | 'none'
@@ -119,15 +121,6 @@ function preferenceStorageKey(userId: string): string {
   return `novacord:${userId}:account-preferences`
 }
 
-export function readNovaCordSelectedGame(userId: string): string {
-  try {
-    const preferences = readPreferences(preferenceStorageKey(userId))
-    return preferences.selectedGame
-  } catch {
-    return ''
-  }
-}
-
 function SettingsSwitch({
   title,
   description,
@@ -175,6 +168,7 @@ function SettingsRadio<T extends string>({
 export function AccountSettingsExtras({
   page,
   userId,
+  gameUserId,
   friends,
   blockedUserIds,
   onBlockUser,
@@ -182,6 +176,7 @@ export function AccountSettingsExtras({
 }: {
   page: SettingsPage
   userId: string
+  gameUserId: string
   friends: { id: string; name: string; handle: string }[]
   blockedUserIds: string[]
   onBlockUser: (targetUid: string) => Promise<void>
@@ -196,16 +191,6 @@ export function AccountSettingsExtras({
     setPreferences(updatedPreferences)
     try {
       localStorage.setItem(storageKey, JSON.stringify(updatedPreferences))
-      if (key === 'selectedGame') {
-        const game = NOVACORD_GAME_CATALOG.find((item) => item.id === value)
-        void updateFirebaseGameActivity(typeof value === 'string' ? value : '', game?.name ?? '').catch((error) => {
-          console.error('Impossible d’enregistrer l’activité de jeu.', error)
-          setStorageNotice('Impossible de publier le jeu sur ton profil.')
-        })
-        window.dispatchEvent(new CustomEvent('novacord:game-selection-changed', {
-          detail: { gameId: value },
-        }))
-      }
       setStorageNotice('')
     } catch (error) {
       console.error('Impossible d’enregistrer les préférences du compte.', error)
@@ -231,8 +216,219 @@ export function AccountSettingsExtras({
       {page === 'notifications' && (
         <NotificationSettings preferences={preferences} updatePreference={updatePreference} />
       )}
+      {page === 'games' && <GameActivitySettings userId={gameUserId} />}
+      {page === 'language' && <LanguageSettings key={userId} userId={userId} />}
       {storageNotice && <p className="settings-storage-notice" role="alert">{storageNotice}</p>}
     </div>
+  )
+}
+
+function LanguageSettings({ userId }: { userId: string }) {
+  const { language, setLanguage, t } = useNovaCordLanguage()
+  const [storageError, setStorageError] = useState('')
+
+  const selectLanguage = (nextLanguage: NovaCordLanguage) => {
+    try {
+      saveNovaCordLanguage(userId, nextLanguage)
+      setLanguage(nextLanguage)
+      setStorageError('')
+    } catch (error) {
+      console.error('Impossible d’enregistrer la préférence de langue.', error)
+      setStorageError(t('languageError'))
+    }
+  }
+
+  return (
+    <section className="account-settings-section">
+      <h1>{t('language')}</h1>
+      <p className="settings-page-description">{t('languagePreferenceDescription')}</p>
+      <label className="settings-select-row" htmlFor="novacord-language">
+        {t('language')}
+        <select
+          id="novacord-language"
+          value={language}
+          onChange={(event) => {
+            if (isNovaCordLanguage(event.target.value)) selectLanguage(event.target.value)
+          }}
+        >
+          {NOVACORD_LANGUAGES.map((option) => (
+            <option key={option.code} value={option.code}>{option.label} ({option.code})</option>
+          ))}
+        </select>
+      </label>
+      {storageError && <p className="settings-storage-notice" role="alert">{storageError}</p>}
+    </section>
+  )
+}
+
+export function GameSelection({ selectedGame, disabled, onSelect }: {
+  selectedGame: string
+  disabled: boolean
+  onSelect: (gameId: string) => void
+}) {
+  const { t } = useNovaCordLanguage()
+
+  return (
+    <>
+      <div className="game-selection-grid" role="group" aria-label={t('gameActivity')}>
+        {NOVACORD_GAME_CATALOG.map((game) => (
+          <button
+            type="button"
+            key={game.id}
+            aria-pressed={selectedGame === game.id}
+            disabled={disabled}
+            className={selectedGame === game.id ? 'selected' : ''}
+            onClick={() => onSelect(game.id)}
+          >
+            <span style={{ background: `${game.accent}22`, color: game.accent }}>{game.icon}</span>
+            <strong>{game.name}</strong>
+            {selectedGame === game.id && <b>Joue actuellement</b>}
+          </button>
+        ))}
+      </div>
+      <button type="button" className="game-selection-clear" disabled={disabled || !selectedGame} onClick={() => onSelect('')}>
+        Ne plus afficher de jeu
+      </button>
+    </>
+  )
+}
+
+function GameActivitySettings({ userId }: { userId: string }) {
+  const { t } = useNovaCordLanguage()
+  const novaCordOwnerUid = '60Px00unZucT52b2DDAONEsqNj32'
+  const canDownloadDesktopApp = userId === novaCordOwnerUid
+  const [selectedGame, setSelectedGame] = useState('')
+  const [desktopEnabled, setDesktopEnabled] = useState(false)
+  const [desktopActivityName, setDesktopActivityName] = useState('')
+  const [desktopActivityKind, setDesktopActivityKind] = useState<'game' | 'app' | ''>('')
+  const [desktopUsageSeconds, setDesktopUsageSeconds] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [unavailable, setUnavailable] = useState(false)
+
+  useEffect(() => subscribeFirebasePublicProfile(userId, (profile) => {
+    setSelectedGame(profile.gameId ?? '')
+    setDesktopEnabled(profile.desktopActivityEnabled === true)
+    setDesktopActivityName(profile.desktopActivityName ?? '')
+    setDesktopActivityKind(profile.desktopActivityKind ?? '')
+    setDesktopUsageSeconds(typeof profile.desktopUsageSeconds === 'number' ? profile.desktopUsageSeconds : 0)
+    setLoading(false)
+  }, (subscriptionError) => {
+    console.error('Impossible de synchroniser l’activité de jeu.', subscriptionError)
+    setError('Impossible de charger le jeu affiché sur ton profil.')
+    setUnavailable(true)
+    setLoading(false)
+  }), [userId])
+
+  const selectGame = async (gameId: string) => {
+    const game = NOVACORD_GAME_CATALOG.find((item) => item.id === gameId)
+    if (gameId && !game) {
+      setError('Ce jeu ne figure pas dans le catalogue.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      await updateFirebaseGameActivity(gameId, game?.name ?? '')
+    } catch (saveError) {
+      console.error('Impossible de publier l’activité de jeu.', saveError)
+      setError('Impossible de modifier le jeu affiché. Réessaie.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const setDesktopActivitySharing = async (enabled: boolean) => {
+    setSaving(true)
+    setError('')
+    try {
+      await requestFirebaseBackend('/api/backend/desktop-activity', { action: 'set-enabled', enabled })
+      setDesktopEnabled(enabled)
+    } catch (saveError) {
+      console.error('Impossible de modifier le partage d’activité desktop.', saveError)
+      setError(saveError instanceof Error ? saveError.message : 'Impossible de modifier le partage d’activité.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const downloadDesktopApp = async () => {
+    if (!canDownloadDesktopApp) return
+    setSaving(true)
+    setError('')
+    try {
+      const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '')
+        || 'https://novacord-api.nexdeskai-support.workers.dev'
+      const token = await getFirebaseIdToken()
+      const response = await fetch(`${apiBaseUrl}/download/NovaCord-Desktop-Setup.exe`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body && typeof body.error === 'string' ? body.error : 'Téléchargement refusé.')
+      }
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'NovaCord-Desktop-Setup.exe'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (downloadError) {
+      console.error('Impossible de télécharger NovaCord Desktop.', downloadError)
+      setError(downloadError instanceof Error ? downloadError.message : 'Impossible de télécharger NovaCord Desktop.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="account-settings-section">
+      <h1>{t('gameActivity')}</h1>
+      <p className="settings-page-description">Choisis manuellement le jeu que les autres peuvent voir sur ton profil et dans les widgets de tes amis. Un seul jeu est affiché à la fois.</p>
+      <p className="settings-page-description">La sélection manuelle reste disponible. Avec l’agent desktop autorisé, NovaCord peut remplacer automatiquement cette sélection selon l’application ou le jeu actif.</p>
+      {canDownloadDesktopApp && (
+        <div className="settings-pref-row">
+          <span>
+            <strong>Application desktop NovaCord</strong>
+            <small>Installe l’application, connecte ton compte NovaCord et active ensuite le partage.</small>
+          </span>
+          <button
+            type="button"
+            className="settings-download-link"
+            disabled={saving}
+            onClick={() => void downloadDesktopApp()}
+          >
+            Télécharger
+          </button>
+        </div>
+      )}
+      <div className="settings-pref-row">
+        <span>
+          <strong>Détection depuis l’agent desktop</strong>
+          <small>Autorise seulement cet ordinateur à publier l’application ou le jeu actif.</small>
+        </span>
+        <input
+          type="checkbox"
+          checked={desktopEnabled}
+          disabled={loading || saving}
+          onChange={(event) => void setDesktopActivitySharing(event.target.checked)}
+        />
+      </div>
+      {desktopEnabled && desktopActivityName && (
+        <p className="settings-page-description">
+          Activité détectée : <strong>{desktopActivityKind === 'game' ? 'Joue à ' : 'Utilise '}{desktopActivityName}</strong>
+          {desktopUsageSeconds > 0 ? ` — ${Math.max(1, Math.round(desktopUsageSeconds / 60))} min aujourd’hui` : ''}
+        </p>
+      )}
+      {loading && <p role="status">Chargement du jeu affiché…</p>}
+      {saving && <p role="status">Enregistrement du jeu…</p>}
+      {error && <p className="settings-storage-notice" role="alert">{error}</p>}
+      <GameSelection selectedGame={selectedGame} disabled={loading || saving || unavailable} onSelect={(gameId) => void selectGame(gameId)} />
+    </section>
   )
 }
 
@@ -243,11 +439,12 @@ function PrivacySettings({
   preferences: AccountPreferences
   updatePreference: <K extends keyof AccountPreferences>(key: K, value: AccountPreferences[K]) => void
 }) {
+  const { t } = useNovaCordLanguage()
   const [showDataDialog, setShowDataDialog] = useState(false)
 
   return (
     <>
-      <h1>Données et confidentialité</h1>
+      <h1>{t('privacySettings')}</h1>
       <p className="settings-local-notice">Ces choix sont enregistrés dans ce navigateur. Ils ne modifient pas encore la visibilité du profil côté serveur.</p>
       <section className="account-settings-section">
         <h2>Confidentialité du profil</h2>
@@ -270,7 +467,7 @@ function PrivacySettings({
         />
         <SettingsSwitch
           title="Partager mon activité"
-          description="Permet d’afficher les jeux et applications que tu utilises."
+          description="Ce réglage n’est pas encore appliqué. Pour masquer un jeu, utilise Activité de jeu."
           checked={preferences.activitySharing}
           onChange={(value) => updatePreference('activitySharing', value)}
         />
@@ -280,7 +477,7 @@ function PrivacySettings({
         <p className="settings-page-description">Contrôle si ton activité est visible par tes contacts.</p>
         <SettingsSwitch
           title="Afficher mon activité actuelle"
-          description="Les autres membres pourront voir l’activité que tu partages."
+          description="Ce réglage n’est pas encore appliqué. Pour masquer un jeu, utilise Activité de jeu."
           checked={preferences.activitySharing}
           onChange={(value) => updatePreference('activitySharing', value)}
         />
@@ -359,6 +556,7 @@ function MessagingSettings({
   onBlockUser: (targetUid: string) => Promise<void>
   onUnblockUser: (targetUid: string) => Promise<void>
 }) {
+  const { t } = useNovaCordLanguage()
   const [section, setSection] = useState<'content' | 'spam' | 'direct' | 'requests' | 'games' | 'blocked'>('content')
   const [friendToBlock, setFriendToBlock] = useState('')
   const [blockActionError, setBlockActionError] = useState('')
@@ -399,8 +597,8 @@ function MessagingSettings({
 
   return (
     <div className="messaging-settings">
-      <h1>Permissions de messagerie</h1>
-      <nav className="messaging-settings-tabs" aria-label="Réglages de messagerie">
+      <h1>{t('messagingSettings')}</h1>
+      <nav className="messaging-settings-tabs" aria-label={t('messagingSettings')}>
         {sections.map((item) => (
           <button key={item.id} className={section === item.id ? 'active' : ''} onClick={() => setSection(item.id)}>{item.label}</button>
         ))}
@@ -462,24 +660,6 @@ function MessagingSettings({
         )}
         {section === 'games' && (
           <>
-            <h2>Jeux connectés</h2>
-            <p className="settings-page-description">Sélectionne le jeu auquel tu joues actuellement pour l’afficher sur ton profil.</p>
-            <div className="game-selection-grid" role="radiogroup" aria-label="Jeu actuellement joué">
-              {NOVACORD_GAME_CATALOG.map((game) => (
-                <button
-                  type="button"
-                  key={game.id}
-                  role="radio"
-                  aria-checked={preferences.selectedGame === game.id}
-                  className={preferences.selectedGame === game.id ? 'selected' : ''}
-                  onClick={() => updatePreference('selectedGame', preferences.selectedGame === game.id ? '' : game.id)}
-                >
-                  <span style={{ background: `${game.accent}22`, color: game.accent }}>{game.icon}</span>
-                  <strong>{game.name}</strong>
-                  {preferences.selectedGame === game.id && <b>Joue actuellement</b>}
-                </button>
-              ))}
-            </div>
             <h2>Messagerie dans les jeux connectés</h2>
             <p className="settings-page-description">Gère les messages et invitations liés à tes jeux connectés.</p>
             <SettingsSwitch title="Autoriser les amis des jeux à m’envoyer des messages privés et des invitations" checked={preferences.gameMessages} onChange={(value) => updatePreference('gameMessages', value)} />
@@ -557,9 +737,11 @@ function NotificationSettings({
   preferences: AccountPreferences
   updatePreference: <K extends keyof AccountPreferences>(key: K, value: AccountPreferences[K]) => void
 }) {
+  const { t } = useNovaCordLanguage()
+
   return (
     <>
-      <h1>Notifications</h1>
+      <h1>{t('notificationSettings')}</h1>
       <section className="account-settings-section">
         <h2>Préférences de notification</h2>
         <SettingsSwitch title="Notifications sur le bureau" checked={preferences.desktopNotifications} onChange={(value) => updatePreference('desktopNotifications', value)} />

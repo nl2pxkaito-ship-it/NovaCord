@@ -1,14 +1,21 @@
 import Stripe from 'stripe'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { hasFreeNitroEntitlement } from './ownerNitro'
-import { handleFirebaseBackend, handleScheduledFirebaseBackend } from './firebaseBackend'
+import {
+  handleFirebaseBackend,
+  handleScheduledFirebaseBackend,
+  handleScheduledNativeBotHostingTasks,
+  HttpError as FirebaseBackendHttpError,
+} from './firebaseBackend'
 
 type NitroPlan = 'perqui' | 'deluxe' | 'kaitoune'
 
 interface Env {
   DB: D1Database
+  AI?: Ai
   ATTACHMENTS: R2Bucket
   FIREBASE_PROJECT_ID: string
+  FIREBASE_API_KEY?: string
   APP_ORIGIN: string
   STRIPE_SECRET_KEY: string
   STRIPE_WEBHOOK_SECRET: string
@@ -302,32 +309,44 @@ export default {
       }
     }
 
+    if (
+      url.pathname === '/api/bot-runtime/poll'
+      || url.pathname === '/api/bot-runtime/reply'
+      || url.pathname === '/api/bot-runtime/ack'
+    ) {
+      const runtimeResponse = await handleFirebaseBackend(request, env)
+      return runtimeResponse ?? new Response('Not found', { status: 404 })
+    }
+
     const headers = corsHeaders(request, env)
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers })
 
-    if (request.method === 'GET' && url.pathname === '/api/backend/profile-avatar') {
-      const firebaseResponse = await handleFirebaseBackend(request, env)
-      if (firebaseResponse) {
-        const publicHeaders = new Headers(firebaseResponse.headers)
-        publicHeaders.set('Access-Control-Allow-Origin', '*')
-        publicHeaders.set('Cross-Origin-Resource-Policy', 'cross-origin')
-        return new Response(firebaseResponse.body, {
-          status: firebaseResponse.status,
-          headers: publicHeaders,
-        })
-      }
-    }
-
-    if (request.method === 'GET' && /^\/api\/oauth\/(spotify|github|youtube|twitch)\/callback$/.test(url.pathname)) {
-      const firebaseResponse = await handleFirebaseBackend(request, env)
-      if (firebaseResponse) return firebaseResponse
-    }
-
-    if (!headers.has('Access-Control-Allow-Origin')) {
-      return jsonResponse(request, env, { error: 'Origine non autorisée.' }, 403)
-    }
-
     try {
+      if (request.method === 'GET' && (
+        url.pathname === '/api/backend/profile-avatar'
+        || url.pathname === '/api/backend/profile-banner'
+      )) {
+        const firebaseResponse = await handleFirebaseBackend(request, env)
+        if (firebaseResponse) {
+          const publicHeaders = new Headers(firebaseResponse.headers)
+          publicHeaders.set('Access-Control-Allow-Origin', '*')
+          publicHeaders.set('Cross-Origin-Resource-Policy', 'cross-origin')
+          return new Response(firebaseResponse.body, {
+            status: firebaseResponse.status,
+            headers: publicHeaders,
+          })
+        }
+      }
+
+      if (request.method === 'GET' && /^\/api\/oauth\/(spotify|github|youtube|twitch)\/callback$/.test(url.pathname)) {
+        const firebaseResponse = await handleFirebaseBackend(request, env)
+        if (firebaseResponse) return firebaseResponse
+      }
+
+      if (!headers.has('Access-Control-Allow-Origin')) {
+        return jsonResponse(request, env, { error: 'Origine non autorisée.' }, 403)
+      }
+
       const firebaseResponse = await handleFirebaseBackend(request, env)
       if (firebaseResponse) {
         const mergedHeaders = new Headers(headers)
@@ -342,17 +361,20 @@ export default {
       if (url.pathname === '/api/nitro/portal') return await createPortal(request, env)
       return jsonResponse(request, env, { error: 'Route introuvable.' }, 404)
     } catch (error) {
-      const status = error instanceof HttpError ? error.status : 500
-      if (!(error instanceof HttpError)) console.error('Nitro API request failed.', error)
+      const expectedError = error instanceof HttpError || error instanceof FirebaseBackendHttpError
+      const status = expectedError ? error.status : 500
+      if (!expectedError) console.error('Nitro API request failed.', error)
       return jsonResponse(
         request,
         env,
-        { error: error instanceof HttpError ? error.message : 'Le service Nitro est momentanément indisponible.' },
+        { error: expectedError ? error.message : 'Le service Nitro est momentanément indisponible.' },
         status,
       )
     }
   },
-  async scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext): Promise<void> {
-    context.waitUntil(handleScheduledFirebaseBackend(env))
+  async scheduled(controller: ScheduledController, env: Env, context: ExecutionContext): Promise<void> {
+    context.waitUntil(controller.cron === '* * * * *'
+      ? handleScheduledNativeBotHostingTasks(env)
+      : handleScheduledFirebaseBackend(env))
   },
 } satisfies ExportedHandler<Env>

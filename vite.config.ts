@@ -1,7 +1,19 @@
 import react from '@vitejs/plugin-react'
+import { randomUUID } from 'node:crypto'
 import { defineConfig } from 'vite'
 
-// https://vite.dev/config/
+const buildId = randomUUID()
+
 export default defineConfig({
-  plugins: [react()],
+  define: { __APP_BUILD_ID__: JSON.stringify(buildId) },
+  plugins: [
+    react(),
+    {
+      name: 'novacord-build-version',
+      apply: 'build',
+      generateBundle() {
+        this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ version: buildId }) })
+      },
+    },
+  ],
 })

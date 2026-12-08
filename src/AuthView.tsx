@@ -2,6 +2,8 @@ import { useState, type FormEvent } from 'react'
 import { Eye, EyeOff, LogIn, Sparkles, UserPlus } from 'lucide-react'
 import { registerFirebaseAccount, signInFirebaseAccount } from './firebaseAuth'
 import type { LocalAccount } from './localAuth'
+import { useNovaCordLanguage } from './i18n'
+import LanguagePicker from './LanguagePicker'
 
 type AuthViewProps = {
   onAuthenticated: (account: LocalAccount) => void
@@ -10,6 +12,7 @@ type AuthViewProps = {
 }
 
 export default function AuthView({ onAuthenticated, onVerificationRequired, initialError = '' }: AuthViewProps) {
+  const { t } = useNovaCordLanguage()
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in')
   const [email, setEmail] = useState('')
   const [username, setUsername] = useState('')
@@ -50,22 +53,21 @@ export default function AuthView({ onAuthenticated, onVerificationRequired, init
         <div className="auth-floating-particle auth-floating-particle-two" />
         <div className="auth-floating-particle auth-floating-particle-three" />
       </div>
+      <LanguagePicker />
       <section className="auth-card" aria-labelledby="auth-title">
         <div className="auth-brand" aria-hidden="true"><span>N</span></div>
-        <p className="auth-eyebrow"><Sparkles size={11} /> NovaCord · COMPTE SÉCURISÉ</p>
-        <h1 id="auth-title">{mode === 'sign-up' ? 'Créer un compte' : 'Bienvenue'}</h1>
+        <p className="auth-eyebrow"><Sparkles size={11} /> NovaCord · {t('brand')}</p>
+        <h1 id="auth-title">{t(mode === 'sign-up' ? 'createAccount' : 'welcome')}</h1>
         <p className="auth-description">
-          {mode === 'sign-up'
-            ? 'Inscris-toi avec ton adresse e-mail et choisis ton identité.'
-            : 'Connecte-toi pour retrouver ton profil dans ce navigateur.'}
+          {t(mode === 'sign-up' ? 'signupDescription' : 'loginDescription')}
         </p>
-        <div className="auth-mode-switch" role="tablist" aria-label="Mode d’authentification">
-          <button type="button" role="tab" aria-selected={mode === 'sign-in'} onClick={() => switchMode('sign-in')}>Connexion</button>
-          <button type="button" role="tab" aria-selected={mode === 'sign-up'} onClick={() => switchMode('sign-up')}>Inscription</button>
+        <div className="auth-mode-switch" role="tablist" aria-label={t('brand')}>
+          <button type="button" role="tab" aria-selected={mode === 'sign-in'} onClick={() => switchMode('sign-in')}>{t('signInTab')}</button>
+          <button type="button" role="tab" aria-selected={mode === 'sign-up'} onClick={() => switchMode('sign-up')}>{t('signUpTab')}</button>
         </div>
         <form className="auth-form" onSubmit={submit}>
           <label>
-            Adresse e-mail
+            {t('email')}
             <input
               type="email"
               name="email"
@@ -78,7 +80,7 @@ export default function AuthView({ onAuthenticated, onVerificationRequired, init
           {mode === 'sign-up' && (
             <>
               <label>
-                Nom d’utilisateur unique
+                {t('username')}
                 <input
                   type="text"
                   name="username"
@@ -90,10 +92,10 @@ export default function AuthView({ onAuthenticated, onVerificationRequired, init
                   onChange={(event) => setUsername(event.target.value)}
                   required
                 />
-                <small>3 à 24 lettres, chiffres, points ou tirets bas.</small>
+                <small>{t('usernameHint')}</small>
               </label>
               <label>
-                Pseudo affiché
+                {t('displayName')}
                 <input
                   type="text"
                   name="nickname"
@@ -108,7 +110,7 @@ export default function AuthView({ onAuthenticated, onVerificationRequired, init
             </>
           )}
           <label>
-            Mot de passe
+            {t('password')}
             <div className="auth-password-field">
               <input
                 type={showPassword ? 'text' : 'password'}
@@ -122,27 +124,24 @@ export default function AuthView({ onAuthenticated, onVerificationRequired, init
               <button
                 type="button"
                 onClick={() => setShowPassword((visible) => !visible)}
-                aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
-                title={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                aria-label={t(showPassword ? 'hidePassword' : 'showPassword')}
+                title={t(showPassword ? 'hidePassword' : 'showPassword')}
               >
                 {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </div>
-            {mode === 'sign-up' && <small>Au moins 8 caractères.</small>}
+            {mode === 'sign-up' && <small>{t('passwordHint')}</small>}
           </label>
           {error && <p className="auth-error" role="alert">{error}</p>}
           <button className="auth-submit" type="submit" disabled={isSubmitting}>
             {mode === 'sign-up' ? <UserPlus size={16} /> : <LogIn size={16} />}
-            {isSubmitting ? 'Patiente…' : mode === 'sign-up' ? 'Créer mon compte' : 'Se connecter'}
+            {isSubmitting ? t('wait') : t(mode === 'sign-up' ? 'submitSignup' : 'submitLogin')}
           </button>
         </form>
-        <p className="auth-local-notice">
-          La connexion est gérée par Firebase. La vérification de l’adresse e-mail est nécessaire avant d’accéder au compte. La dernière adresse IP de connexion est conservée 30 jours et visible uniquement par le staff autorisé. Le profil et les préférences de l’application restent enregistrés dans ce navigateur.
-        </p>
+        <p className="auth-local-notice">{t('securityNotice')}</p>
         <footer className="auth-legal-footer" aria-label="Liens légaux">
-          <a href="/privacy">Confidentialité</a>
-          <a href="/terms">Conditions d’utilisation</a>
-          <a href="/legal">Mentions légales</a>
+          <a href="/privacy">{t('privacy')}</a>
+          <a href="/terms">{t('terms')}</a>
         </footer>
       </section>
     </main>

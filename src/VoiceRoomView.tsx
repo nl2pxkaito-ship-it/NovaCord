@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
-import { Camera, Copy, Mic, MicOff, MonitorUp, PhoneOff, Plus, Volume2, X } from 'lucide-react'
+import { Camera, Copy, Mic, MicOff, Minimize2, MonitorUp, PhoneOff, Plus, Volume2, X } from 'lucide-react'
 import type { Room, Track } from 'livekit-client'
 import { fetchLiveKitVoiceCredentials, formatLiveKitCameraError, formatLiveKitVoiceError, getFirebaseIdToken } from './firebaseAuth'
 import { COMMUNITY_SOUND_CATALOG } from '../shared/communityBoosts'
+import { CallIdentity } from './CallIdentity'
+import { callBannerStyle, type CallProfile } from './bannerCrop'
+import { subscribeFirebasePublicProfile, type FirebasePublicProfile, type VoiceDisplayMode } from './socialMessaging'
+import { liveKitIdentityForUid } from './voiceIdentity'
+import { useNovaCordLanguage } from './i18n'
 
 type VoiceChannel = { id: string; name: string }
 type ParticipantCard = {
   id: string
   name: string
-  avatarKey: string
+  profileKey: string
+  uid: string
   isLocal: boolean
   speaking: boolean
   microphoneEnabled: boolean
@@ -17,12 +23,14 @@ type ParticipantCard = {
 }
 type MediaTile = {
   id: string
+  participantId: string
   name: string
   isLocal: boolean
   source: Track.Source
   track: Track
 }
 type SoundClip = { id: string; file: File }
+type VoiceCallProfile = CallProfile & { voiceDisplayMode?: VoiceDisplayMode }
 const voiceApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '')
 
 const soundEffects = [
@@ -65,13 +73,12 @@ export function createVoiceRoomCode(communityId: string, channelId: string): str
   return `voice_${hash(source, 2166136261)}_${hash(source, 2246822507)}`
 }
 
-function snapshotParticipants(room: Room, participantAvatars: Record<string, string>, localAvatar: string): ParticipantCard[] {
+function snapshotParticipants(room: Room): ParticipantCard[] {
   return [room.localParticipant, ...room.remoteParticipants.values()].map((participant) => ({
     id: participant.identity,
     name: participant.name || 'Membre NovaCord',
-    avatarKey: participant.isLocal
-      ? localAvatar
-      : (participantAvatars[participant.metadata ?? ''] || ''),
+    profileKey: participant.metadata ?? '',
+    uid: participant.attributes.firebaseUid ?? '',
     isLocal: participant.isLocal,
     speaking: participant.isSpeaking,
     microphoneEnabled: participant.isMicrophoneEnabled,
@@ -83,13 +90,14 @@ function snapshotParticipants(room: Room, participantAvatars: Record<string, str
 function snapshotMedia(room: Room): MediaTile[] {
   const participants = [room.localParticipant, ...room.remoteParticipants.values()]
   return participants.flatMap((participant) => [...participant.trackPublications.values()].flatMap((publication) => {
-    if (!publication.track) return []
+    if (!publication.track || (publication.kind === 'video' && publication.isMuted)) return []
     const visualTrack = publication.kind === 'video'
       && (publication.source === 'camera' || publication.source === 'screen_share')
     const remoteAudioTrack = !participant.isLocal && publication.kind === 'audio'
     if (!visualTrack && !remoteAudioTrack) return []
     return [{
       id: `${participant.identity}:${publication.trackSid}`,
+      participantId: participant.identity,
       name: participant.name || 'Membre NovaCord',
       isLocal: participant.isLocal,
       source: publication.source,
@@ -103,6 +111,7 @@ function clearRoomRef(roomRef: { current: Room | null }, room: Room): void {
 }
 
 function VoiceMediaTile({ tile }: { tile: MediaTile }) {
+  const { t } = useNovaCordLanguage()
   const mediaRef = useRef<HTMLVideoElement & HTMLAudioElement>(null)
 
   useEffect(() => {
@@ -117,10 +126,51 @@ function VoiceMediaTile({ tile }: { tile: MediaTile }) {
   }
 
   return (
-    <article className="voice-video-tile">
+    <article className={tile.source === 'screen_share' ? 'direct-call-screen-share' : 'direct-call-camera'}>
       <video ref={mediaRef} autoPlay playsInline muted={tile.isLocal} />
-      <span>{tile.source === 'screen_share' ? 'Écran partagé' : tile.name}{tile.isLocal ? ' · toi' : ''}</span>
+      {tile.source === 'screen_share' && <span>{t('shareScreen')}</span>}
     </article>
+  )
+}
+
+export function VoiceParticipants({ participants, mediaTiles, profiles, fallbackProfiles, ownProfile }: {
+  participants: ParticipantCard[]
+  mediaTiles: MediaTile[]
+  profiles: Record<string, FirebasePublicProfile>
+  fallbackProfiles: Record<string, VoiceCallProfile>
+  ownProfile: VoiceCallProfile
+}) {
+  const { t } = useNovaCordLanguage()
+  const resolvedParticipants = [...participants.filter((participant) => !participant.isLocal), ...participants.filter((participant) => participant.isLocal)]
+    .map((participant) => ({
+      participant,
+      profile: participant.isLocal ? ownProfile : profiles[participant.profileKey] ?? fallbackProfiles[participant.profileKey],
+    }))
+  return (
+    <>
+      <section className={`voice-call-participants${resolvedParticipants.some(({ profile }) => profile?.voiceDisplayMode === 'avatar') ? ' has-avatar-only' : ''}`} aria-label={t('voiceParticipants')}>
+        {resolvedParticipants.map(({ participant, profile }) => {
+          const videos = mediaTiles.filter((tile) => tile.track.kind === 'video' && tile.participantId === participant.id)
+          const avatarOnly = profile?.voiceDisplayMode === 'avatar'
+          return (
+            <article
+              key={participant.id}
+              className={`direct-call-participant voice-call-participant${avatarOnly ? ' is-avatar-only' : ''}${videos.length ? ' has-video' : ''}${participant.speaking ? ' speaking' : ''}${videos.some((tile) => tile.source === 'screen_share') ? ' has-screen-share' : ''}`}
+              style={callBannerStyle(avatarOnly ? null : profile ?? null)}
+              aria-label={profile?.name || participant.name}
+            >
+              {videos.map((tile) => <VoiceMediaTile key={tile.id} tile={tile} />)}
+              <div className="voice-participant-status">
+                {participant.microphoneEnabled ? t('microphoneEnabled') : t('microphoneMuted')}
+                {participant.cameraEnabled ? ` · ${t('cameraEnabled')}` : ''}
+                {participant.screenShareEnabled ? ` · ${t('shareScreen')}` : ''}
+              </div>
+              <CallIdentity name={profile?.name || participant.name} handle={profile?.handle || 'membre'} avatar={profile?.avatar} local={participant.isLocal} />
+            </article>
+          )
+        })}
+      </section>
+    </>
   )
 }
 
@@ -128,8 +178,10 @@ export function VoiceRoomView({
   channel,
   communityId,
   profileName,
-  participantAvatars,
-  localAvatar,
+  participantProfiles,
+  ownProfile,
+  visible,
+  onExpand,
   availableSounds,
   customSounds,
   muted,
@@ -140,8 +192,10 @@ export function VoiceRoomView({
   channel: VoiceChannel
   communityId: string
   profileName: string
-  participantAvatars: Record<string, string>
-  localAvatar: string
+  participantProfiles: Record<string, VoiceCallProfile>
+  ownProfile: VoiceCallProfile
+  visible: boolean
+  onExpand: () => void
   availableSounds?: string[]
   customSounds?: { id: string; name: string; attachmentId: string }[]
   muted: boolean
@@ -149,6 +203,7 @@ export function VoiceRoomView({
   onLeave: () => void
   onToggleMute: () => void
 }) {
+  const { t } = useNovaCordLanguage()
   const visibleSoundEffects = availableSounds === undefined
     ? soundEffects.slice(0, 4)
     : soundEffects.filter((sound) => availableSounds.includes(sound.id))
@@ -161,6 +216,9 @@ export function VoiceRoomView({
   const [soundClips, setSoundClips] = useState<SoundClip[]>([])
   const [participants, setParticipants] = useState<ParticipantCard[]>([])
   const [mediaTiles, setMediaTiles] = useState<MediaTile[]>([])
+  const [profiles, setProfiles] = useState<Record<string, FirebasePublicProfile>>({})
+  const [profileError, setProfileError] = useState('')
+  const [minimized, setMinimized] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [connectedRoom, setConnectedRoom] = useState<Room | null>(null)
@@ -171,16 +229,42 @@ export function VoiceRoomView({
   const soundFileInputRef = useRef<HTMLInputElement>(null)
   const liveKitModuleRef = useRef<typeof import('livekit-client') | null>(null)
   const callbacksRef = useRef({ onJoin, onLeave, onToggleMute })
-  const participantAvatarsRef = useRef(participantAvatars)
-  const localAvatarRef = useRef(localAvatar)
 
   useEffect(() => {
     callbacksRef.current = { onJoin, onLeave, onToggleMute }
   }, [onJoin, onLeave, onToggleMute])
+  const profileKeys = JSON.stringify(participants.filter((participant) => !participant.isLocal && participant.uid).map(({ uid, profileKey }) => [uid, profileKey]))
   useEffect(() => {
-    participantAvatarsRef.current = participantAvatars
-    localAvatarRef.current = localAvatar
-  }, [participantAvatars, localAvatar])
+    let active = true
+    const unsubscribes: Array<() => void> = []
+    const keys: string[][] = JSON.parse(profileKeys)
+    for (const [uid, profileKey] of keys) {
+      void Promise.resolve().then(() => {
+        if (!uid || uid.length > 128 || uid.includes('/')) throw new Error('Identifiant de profil vocal invalide.')
+        return liveKitIdentityForUid(uid)
+      }).then((expectedKey) => {
+        if (!active) return
+        if (expectedKey !== profileKey) {
+          console.error('Identité de profil vocal incohérente.')
+          setProfileError('Impossible de charger certains profils du salon vocal.')
+          return
+        }
+        unsubscribes.push(subscribeFirebasePublicProfile(uid, (profile) => {
+          if (active) setProfiles((current) => ({ ...current, [profileKey]: profile }))
+        }, (profileLoadError) => {
+          console.error('Impossible de charger un profil du salon vocal.', profileLoadError)
+          if (active) setProfileError('Impossible de charger certains profils du salon vocal.')
+        }))
+      }).catch((profileLoadError: unknown) => {
+        console.error('Impossible de vérifier une identité du salon vocal.', profileLoadError)
+        if (active) setProfileError('Impossible de charger certains profils du salon vocal.')
+      })
+    }
+    return () => {
+      active = false
+      unsubscribes.forEach((unsubscribe) => unsubscribe())
+    }
+  }, [profileKeys])
 
   useEffect(() => {
     mountedRef.current = true
@@ -189,7 +273,6 @@ export function VoiceRoomView({
   useEffect(() => {
     const room = connectedRoom
     if (!room) return
-    const leave = callbacksRef.current.onLeave
     const disconnectedState = liveKitModuleRef.current?.ConnectionState.Disconnected
     const stopSounds = () => stopSoundRef.current.forEach((stop) => stop())
     return () => {
@@ -200,19 +283,29 @@ export function VoiceRoomView({
           console.error('Impossible de fermer le salon LiveKit.', disconnectError)
         })
       }
-      leave()
     }
   }, [connectedRoom])
 
-  useEffect(() => () => { mountedRef.current = false }, [])
+  useEffect(() => () => {
+    mountedRef.current = false
+    callbacksRef.current.onLeave()
+  }, [])
 
   const refreshRoom = (room: Room) => {
     if (roomRef.current !== room) return
-    setParticipants(snapshotParticipants(room, participantAvatarsRef.current, localAvatarRef.current))
+    setParticipants(snapshotParticipants(room))
     setMediaTiles(snapshotMedia(room))
     setCameraEnabled(room.localParticipant.isCameraEnabled)
     setScreenShareEnabled(room.localParticipant.isScreenShareEnabled)
   }
+
+  useEffect(() => {
+    const room = roomRef.current
+    if (!room || !isConnected || room.localParticipant.isMicrophoneEnabled !== muted) return
+    void room.localParticipant.setMicrophoneEnabled(!muted).catch((microphoneError: unknown) => {
+      setError(`Impossible de modifier le micro : ${formatLiveKitVoiceError(microphoneError)}`)
+    })
+  }, [isConnected, muted])
 
   const connectToVoice = async () => {
     const code = roomCode.trim()
@@ -224,6 +317,7 @@ export function VoiceRoomView({
 
     setError('')
     setNotice('')
+    setProfileError('')
     setIsConnecting(true)
     let room: Room | null = null
     try {
@@ -256,6 +350,8 @@ export function VoiceRoomView({
       activeRoom.on(liveKit.RoomEvent.TrackMuted, refresh)
       activeRoom.on(liveKit.RoomEvent.TrackUnmuted, refresh)
       activeRoom.on(liveKit.RoomEvent.ActiveSpeakersChanged, refresh)
+      activeRoom.on(liveKit.RoomEvent.ParticipantAttributesChanged, refresh)
+      activeRoom.on(liveKit.RoomEvent.ParticipantMetadataChanged, refresh)
       activeRoom.on(liveKit.RoomEvent.Disconnected, onDisconnected)
 
       const { serverUrl, token } = await fetchLiveKitVoiceCredentials(code, profileName, communityId, channel.id)
@@ -274,15 +370,6 @@ export function VoiceRoomView({
       setConnectedRoom(activeRoom)
       callbacksRef.current.onJoin()
       refreshRoom(activeRoom)
-      if (!muted) {
-        try {
-          await activeRoom.localParticipant.setMicrophoneEnabled(true)
-        } catch (microphoneError) {
-          setNotice(microphoneError instanceof Error
-            ? `Connecté, mais le micro n’a pas pu démarrer : ${microphoneError.message}`
-            : 'Connecté, mais le micro n’a pas pu démarrer.')
-        }
-      }
     } catch (connectionError) {
       if (room && roomRef.current === room) roomRef.current = null
       if (room) {
@@ -302,8 +389,6 @@ export function VoiceRoomView({
   }
 
   const leaveVoice = async () => {
-    const room = roomRef.current
-    if (!room) return
     roomRef.current = null
     setConnectedRoom(null)
     setIsConnected(false)
@@ -311,6 +396,7 @@ export function VoiceRoomView({
     setScreenShareEnabled(false)
     setParticipants([])
     setMediaTiles([])
+    callbacksRef.current.onLeave()
   }
 
   const toggleMicrophone = async () => {
@@ -354,7 +440,7 @@ export function VoiceRoomView({
   const copyRoomCode = async () => {
     try {
       await navigator.clipboard.writeText(roomCode)
-      setNotice('Code copié. Envoie-le aux personnes que tu veux inviter.')
+      setNotice(t('codeCopied'))
     } catch (clipboardError) {
       console.error('Impossible de copier le code du salon vocal.', clipboardError)
       setError('Le presse-papiers est inaccessible. Sélectionne et copie le code manuellement.')
@@ -500,74 +586,61 @@ export function VoiceRoomView({
   }
 
   return (
-    <div className="voice-page">
-      <header className="topbar">
-        <div className="channel-heading"><Volume2 size={18} /><strong>{channel.name}</strong><span className="heading-divider" /><small>Salon vocal</small></div>
-      </header>
-      <main className="voice-call">
-        <div className="voice-call-heading">
-          <div>
-            <small>SALON VOCAL</small>
-            <h1>{channel.name}</h1>
-            <p>{isConnected ? `${participants.length} participant${participants.length === 1 ? '' : 's'} connecté${participants.length === 1 ? '' : 's'}` : 'Partage le code pour inviter les autres membres.'}</p>
-          </div>
-          <label className="voice-room-code">
-            Code du salon
-            <span><input aria-label="Code du salon vocal" value={roomCode} readOnly /><button title="Copier le code du salon" onClick={() => void copyRoomCode()}><Copy size={15} /></button></span>
-          </label>
+    <div className={`voice-page${!visible || (isConnected && minimized) ? ' is-minimized' : ''}`} data-update-busy>
+      {mediaTiles.filter((tile) => tile.track.kind === 'audio').map((tile) => <VoiceMediaTile key={tile.id} tile={tile} />)}
+      {(!visible || (isConnected && minimized)) && (
+        <div className="direct-call-compact">
+          <button type="button" className="direct-call-compact-open" onClick={() => { setMinimized(false); onExpand() }}>
+            <Volume2 size={17} /><span><strong>{channel.name}</strong><small>{isConnected ? t('voiceRoom') : t('disconnectedCall')}</small></span>
+          </button>
+          <button type="button" className="direct-call-compact-mic" disabled={!isConnected} onClick={() => void toggleMicrophone()} aria-label={muted ? t('enableMicrophone') : t('disableMicrophone')}>{muted ? <MicOff size={18} /> : <Mic size={18} />}</button>
+          <button type="button" className="direct-call-compact-end" onClick={() => void leaveVoice()} aria-label={t('leaveVoiceRoom')}><PhoneOff size={18} /></button>
+          {(error || profileError || notice) && <p className="direct-call-error" role="alert">{error || profileError || notice}</p>}
         </div>
-
-        {error && <p className="voice-message voice-error" role="alert">{error}</p>}
-        {notice && <p className="voice-message" role="status">{notice}</p>}
-
-        {mediaTiles.length > 0 ? (
-          <section className="voice-video-grid" aria-label="Flux vidéo du salon">
-            {mediaTiles.map((tile) => <VoiceMediaTile key={tile.id} tile={tile} />)}
-          </section>
-        ) : !isConnected ? (
+      )}
+      <main className="voice-call-layout">
+        {isConnected ? (
+          <VoiceParticipants participants={participants} mediaTiles={mediaTiles} profiles={profiles} fallbackProfiles={participantProfiles} ownProfile={ownProfile} />
+        ) : (
           <section className="voice-empty-state">
             <div className="voice-stage-icon"><Volume2 size={28} /></div>
-            <strong>Prêt à rejoindre ?</strong>
-            <span>Les personnes qui utilisent le même code rejoindront ce salon LiveKit.</span>
-          </section>
-        ) : null}
-
-        {participants.length > 0 && (
-          <section className="voice-participant-list" aria-label="Participants connectés">
-            {participants.map((participant) => (
-              <article className={`voice-participant-card ${participant.speaking ? 'speaking' : ''}`} key={participant.id}>
-                <div className="voice-participant-avatar">
-                  {(/^https?:\/\//.test(participant.avatarKey) || /^data:image\//.test(participant.avatarKey))
-                    ? <img src={participant.avatarKey} alt="" />
-                    : participantAvatars[participant.avatarKey]
-                    ? <img src={participantAvatars[participant.avatarKey]} alt="" />
-                    : participant.name.slice(0, 2).toUpperCase()}
-                </div>
-                <strong>{participant.name}{participant.isLocal ? ' (toi)' : ''}</strong>
-                <span>{participant.microphoneEnabled ? 'Micro ouvert' : 'Micro coupé'}{participant.cameraEnabled ? ' · Caméra' : ''}{participant.screenShareEnabled ? ' · Écran' : ''}</span>
-              </article>
-            ))}
+            <strong>{t('readyToJoin')}</strong>
+            <span>{t('joinVoiceDescription')}</span>
           </section>
         )}
-
-        {!isConnected ? (
-          <div className="voice-control-bar">
-            <button className="join-voice" onClick={() => void connectToVoice()} disabled={isConnecting || !isRoomCode(roomCode)}>
-              <Volume2 size={17} /> {isConnecting ? 'Connexion…' : 'Rejoindre le vocal'}
-            </button>
+        <aside className="direct-call-panel voice-call-panel" aria-label={t('voiceRoom')}>
+          <header className="direct-call-panel-header">
+            <span>{t('voiceRoom')}</span>
+            <strong>{isConnected ? t('connectedCall') : isConnecting ? t('connectingCall') : t('disconnectedCall')}</strong>
+            {isConnected && <button type="button" className="direct-call-minimize" onClick={() => setMinimized(true)} aria-label={t('minimizeCall')} title={t('minimizeCall')}><Minimize2 size={17} /></button>}
+          </header>
+          <div className="direct-call-panel-copy">
+            <h1>{channel.name}</h1>
+            <p>{isConnected ? `${participants.length} · ${t('voiceParticipants')}` : t('joinVoiceDescription')}</p>
           </div>
-        ) : (
-          <>
-            <div className="voice-control-bar">
-              <button className={muted ? 'voice-control-active' : ''} title={muted ? 'Activer le micro' : 'Couper le micro'} onClick={() => void toggleMicrophone()}>{muted ? <MicOff size={17} /> : <Mic size={17} />}<span>{muted ? 'Micro coupé' : 'Micro'}</span></button>
-              <button className={cameraEnabled ? 'voice-control-active' : ''} title={cameraEnabled ? 'Arrêter la caméra' : 'Activer la caméra'} onClick={() => void toggleCamera()}><Camera size={17} /><span>{cameraEnabled ? 'Caméra active' : 'Caméra'}</span></button>
-              <button className={screenShareEnabled ? 'voice-control-active' : ''} title={screenShareEnabled ? 'Arrêter le partage' : 'Partager l’écran'} onClick={() => void toggleScreenShare()}><MonitorUp size={17} /><span>{screenShareEnabled ? 'Arrêter le partage' : 'Partager l’écran'}</span></button>
-              <button className={soundboardOpen ? 'voice-control-active' : ''} title="Ouvrir le soundboard" onClick={() => setSoundboardOpen((open) => !open)}><Volume2 size={17} /><span>Soundboard</span></button>
-              <button className="voice-leave-button" title="Quitter le salon" onClick={() => void leaveVoice()}><PhoneOff size={17} /><span>Quitter</span></button>
+          <label className="voice-room-code">
+            {t('voiceRoomCode')}
+            <span><input aria-label={t('voiceRoomCode')} value={roomCode} readOnly /><button type="button" title={t('copyRoomCode')} onClick={() => void copyRoomCode()}><Copy size={15} /></button></span>
+          </label>
+          {!isConnected ? (
+            <button type="button" className="voice-join-button" onClick={() => void connectToVoice()} disabled={isConnecting || !isRoomCode(roomCode)}>
+              <Volume2 size={17} /> {isConnecting ? t('connectingCall') : t('joinVoiceButton')}
+            </button>
+          ) : (
+            <div className="direct-call-control-grid">
+              <button type="button" className={`direct-call-control${muted ? ' is-muted' : ''}`} aria-label={muted ? t('enableMicrophone') : t('disableMicrophone')} aria-pressed={!muted} onClick={() => void toggleMicrophone()}>{muted ? <MicOff size={21} /> : <Mic size={21} />}<span>{muted ? t('microphoneMuted') : t('microphoneEnabled')}</span></button>
+              <button type="button" className={`direct-call-control${!cameraEnabled ? ' is-muted' : ''}`} aria-label={cameraEnabled ? t('disableCamera') : t('enableCamera')} aria-pressed={cameraEnabled} onClick={() => void toggleCamera()}><Camera size={21} /><span>{cameraEnabled ? t('cameraEnabled') : t('cameraDisabled')}</span></button>
+              <button type="button" className={`direct-call-control${!screenShareEnabled ? ' is-muted' : ''}`} aria-label={screenShareEnabled ? t('stopSharing') : t('shareScreen')} aria-pressed={screenShareEnabled} onClick={() => void toggleScreenShare()}><MonitorUp size={21} /><span>{screenShareEnabled ? t('stopSharing') : t('shareScreen')}</span></button>
+              <button type="button" className={`direct-call-control${!soundboardOpen ? ' is-muted' : ''}`} aria-label={t('openVoiceSoundboard')} aria-expanded={soundboardOpen} onClick={() => setSoundboardOpen((open) => !open)}><Volume2 size={21} /><span>{t('voiceSoundboard')}</span></button>
+              <button type="button" className="direct-call-end" onClick={() => void leaveVoice()} aria-label={t('leaveVoiceRoom')}><PhoneOff size={19} /> {t('leaveVoiceRoom')}</button>
             </div>
-            {soundboardOpen && (
+          )}
+          {error && <p className="voice-message voice-error" role="alert">{error}</p>}
+          {profileError && <p className="voice-message voice-error" role="alert">{profileError}</p>}
+          {notice && <p className="voice-message" role="status">{notice}</p>}
+          {isConnected && soundboardOpen && (
               <section className="voice-soundboard">
-                <header><strong>Soundboard</strong><button title="Fermer le soundboard" onClick={() => setSoundboardOpen(false)}><X size={15} /></button></header>
+                <header><strong>{t('voiceSoundboard')}</strong><button title={t('closeVoiceSoundboard')} onClick={() => setSoundboardOpen(false)}><X size={15} /></button></header>
                 <div className="voice-sound-grid">
                   {visibleSoundEffects.map((sound) => (
                     <button key={sound.id} onClick={() => void playSoundEffect(sound)}>{sound.label}</button>
@@ -578,14 +651,13 @@ export function VoiceRoomView({
                   {soundClips.map((clip) => (
                     <button key={clip.id} onClick={() => void playSoundClip(clip)}>{clip.file.name}</button>
                   ))}
-                  <button className="voice-add-sound" onClick={() => soundFileInputRef.current?.click()}><Plus size={14} /> Ajouter un son</button>
+                  <button className="voice-add-sound" onClick={() => soundFileInputRef.current?.click()}><Plus size={14} /> {t('addSound')}</button>
                   <input ref={soundFileInputRef} type="file" accept="audio/*" hidden onChange={addSoundClip} />
                 </div>
-                <small>Les sons sont diffusés aux personnes présentes. Les fichiers personnalisés restent dans ce navigateur.</small>
+                <small>{t('voiceSoundboardDescription')}</small>
               </section>
-            )}
-          </>
-        )}
+          )}
+        </aside>
       </main>
     </div>
   )

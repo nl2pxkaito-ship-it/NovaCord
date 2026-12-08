@@ -21,7 +21,9 @@ import {
   type Firestore,
 } from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
+import { parseFriendsDashboard, type FriendWidget } from '../shared/friendsDashboard'
 import { isCommunityPermission, type CommunityPermission } from '../shared/communityPermissions'
+import { isCommunityBlueprint, type CommunityBlueprint } from '../shared/communityBlueprint'
 import {
   isCommunity,
   isCommunityAuditLog,
@@ -61,6 +63,7 @@ export type FirebaseAccountStatus = {
 export type LiveKitVoiceCredentials = { serverUrl: string; token: string }
 export type FirebaseStaffAccountDetails = { email: string; lastIp: string | null; ipUpdatedAt: string | null }
 export type FirebaseCommunityPermissionContext = { roleIds: string[]; permissions: CommunityPermission[] }
+export type FirebasePresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible'
 
 export type FirebaseAuthSnapshot =
   | { status: 'signed-out' }
@@ -193,6 +196,161 @@ export async function fetchFirebaseCommunities(): Promise<Community[]> {
   return result.communities
 }
 
+export async function fetchFirebaseCommunityChannelStructure(communityId: string): Promise<Pick<Community, 'channels' | 'categories'>> {
+  const result = await requestCommunityAction('channel-structure', { communityId })
+  const candidate = { id: communityId, name: 'Validation', color: '#000000', roles: [], channels: result.channels, categories: result.categories }
+  if (!isCommunity(candidate)) throw new Error('La liste des salons reçue est invalide.')
+  return { channels: candidate.channels, categories: candidate.categories }
+}
+
+export type PublicCommunitySummary = {
+  id: string
+  name: string
+  color: string
+  description: string
+  icon: string
+  memberCount: number
+}
+
+export type PartnershipRecord = {
+  id: string
+  name: string
+  description: string
+  websiteUrl: string
+  discordInviteUrl: string | null
+  logoUrl: string
+  bannerUrl: string
+  presentationUrl: string
+  enabled: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export type FeaturedPartnership = PartnershipRecord & {
+  startedAt: string
+  expiresAt: string
+}
+
+export type PartnershipInput = Pick<PartnershipRecord,
+  'id' | 'name' | 'description' | 'websiteUrl' | 'discordInviteUrl' | 'enabled'>
+
+export type PartnershipAsset = 'logo' | 'banner' | 'presentation'
+
+function isPartnershipRecord(value: unknown): value is PartnershipRecord {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && typeof value.name === 'string'
+    && typeof value.description === 'string'
+    && typeof value.websiteUrl === 'string'
+    && (typeof value.discordInviteUrl === 'string' || value.discordInviteUrl === null)
+    && typeof value.logoUrl === 'string'
+    && typeof value.bannerUrl === 'string'
+    && typeof value.presentationUrl === 'string'
+    && typeof value.enabled === 'boolean'
+    && typeof value.createdAt === 'string'
+    && typeof value.updatedAt === 'string'
+}
+
+function isFeaturedPartnership(value: unknown): value is FeaturedPartnership {
+  return isRecord(value)
+    && typeof value.startedAt === 'string'
+    && typeof value.expiresAt === 'string'
+    && Number.isFinite(Date.parse(value.expiresAt))
+    && isPartnershipRecord(value)
+}
+
+export async function fetchFeaturedPartnership(): Promise<FeaturedPartnership | null> {
+  const result = await requestFirebaseBackend('/api/backend/partnerships', { action: 'featured' })
+  if (!isRecord(result) || !(result.partnership === null || isFeaturedPartnership(result.partnership))) {
+    throw new Error('Le partenariat à la une reçu est invalide.')
+  }
+  return result.partnership
+}
+
+export async function fetchFirebasePartnerships(): Promise<PartnershipRecord[]> {
+  const result = await requestFirebaseBackend('/api/backend/partnerships', { action: 'list' })
+  if (!isRecord(result) || !Array.isArray(result.partnerships) || !result.partnerships.every(isPartnershipRecord)) {
+    throw new Error('La liste des partenariats reçue est invalide.')
+  }
+  return result.partnerships
+}
+
+export async function saveFirebasePartnership(partnership: PartnershipInput): Promise<PartnershipRecord> {
+  const result = await requestFirebaseBackend('/api/backend/partnerships', { action: 'save', partnership })
+  if (!isRecord(result) || !isPartnershipRecord(result.partnership)) {
+    throw new Error('Le partenariat enregistré reçu est invalide.')
+  }
+  return result.partnership
+}
+
+export async function deleteFirebasePartnership(id: string): Promise<void> {
+  const result = await requestFirebaseBackend('/api/backend/partnerships', { action: 'delete', id })
+  if (!isRecord(result) || result.deleted !== true) throw new Error('La suppression du partenariat n’a pas été confirmée.')
+}
+
+export async function uploadFirebasePartnershipAsset(
+  partnershipId: string,
+  asset: PartnershipAsset,
+  file: File,
+): Promise<string> {
+  if (!apiBaseUrl) throw new Error('Le backend NovaCord n’est pas configuré.')
+  if (!/^image\/(?:png|jpeg|webp|gif)$/.test(file.type)) throw new Error('Formats acceptés : PNG, JPG, WEBP ou GIF.')
+  if (file.size < 1 || file.size > 8 * 1024 * 1024) throw new Error('Chaque image doit faire au maximum 8 Mo.')
+  const form = new FormData()
+  form.set('partnershipId', partnershipId)
+  form.set('asset', asset)
+  form.set('file', file)
+  const token = await getFirebaseIdToken()
+  const response = await fetch(`${apiBaseUrl}/api/backend/partnership-assets`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  })
+  const result: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = isRecord(result) && typeof result.error === 'string'
+      ? result.error
+      : 'Impossible d’importer cette image de partenariat.'
+    throw new Error(message)
+  }
+  if (!isRecord(result) || typeof result.url !== 'string' || !result.url.startsWith('https://')) {
+    throw new Error('L’image importée n’a pas été confirmée.')
+  }
+  return result.url
+}
+
+function isPublicCommunitySummary(item: unknown): item is PublicCommunitySummary {
+  return isRecord(item)
+    && typeof item.id === 'string' && typeof item.name === 'string'
+    && typeof item.color === 'string' && typeof item.description === 'string'
+    && typeof item.icon === 'string' && typeof item.memberCount === 'number'
+}
+
+export async function fetchPublicCommunityDirectory(query: string, offset: number): Promise<{ communities: PublicCommunitySummary[]; hasMore: boolean }> {
+  const result = await requestCommunityAction('public-directory', { query, offset })
+  if (!Array.isArray(result.communities) || typeof result.hasMore !== 'boolean'
+    || !result.communities.every(isPublicCommunitySummary)) {
+    throw new Error('L’annuaire des serveurs reçu est invalide.')
+  }
+  return { communities: result.communities, hasMore: result.hasMore }
+}
+
+export async function updateCommunityDirectorySettings(communityId: string, published?: boolean): Promise<boolean> {
+  const result = await requestCommunityAction('directory-settings', { communityId, ...(published === undefined ? {} : { published }) })
+  if (typeof result.published !== 'boolean') throw new Error('La visibilité du serveur reçue est invalide.')
+  return result.published
+}
+
+export async function joinPublicFirebaseCommunity(communityId: string, profile: { displayName: string; username: string }): Promise<Community> {
+  return parseCommunityResult(await requestCommunityAction('join-public', { communityId, ...profile }))
+}
+
+export async function generateFirebaseCommunityBlueprint(prompt: string): Promise<CommunityBlueprint> {
+  const result = await requestCommunityAction('generate-community-blueprint', { prompt })
+  if (!isCommunityBlueprint(result.blueprint)) throw new Error('Le plan de serveur reçu est invalide.')
+  return result.blueprint
+}
+
 export async function createFirebaseCommunity(
   community: Community,
   profile: { displayName: string; username: string },
@@ -278,6 +436,14 @@ export async function assignFirebaseBadge(targetPublicId: string, badgeId: strin
   }
 }
 
+export async function removeFirebaseBadge(targetPublicId: string, badgeId: string): Promise<boolean> {
+  const result = await requestFirebaseBackend('/api/backend/remove-badge', { targetPublicId, badgeId })
+  if (!isRecord(result) || typeof result.removed !== 'boolean') {
+    throw new Error('Le serveur n’a pas confirmé le retrait du badge.')
+  }
+  return result.removed
+}
+
 export async function grantFirebaseNitro(
   targetPublicId: string,
   plan: 'perqui' | 'deluxe' | 'kaitoune',
@@ -312,6 +478,22 @@ export async function fetchFirebaseCommunityMembers(communityId: string): Promis
     throw new Error('La liste des membres reçue est invalide.')
   }
   return result.members
+}
+
+export async function sendFirebasePresenceHeartbeat(status: FirebasePresenceStatus): Promise<void> {
+  const result = await requestCommunityAction('presence-heartbeat', { status })
+  if (result.updated !== true) throw new Error('Le serveur n’a pas confirmé la mise à jour de la présence.')
+}
+
+export async function fetchFirebaseOnlineCommunityMembers(communityId: string): Promise<string[]> {
+  const result = await requestCommunityAction('list-online-members', { communityId })
+  if (
+    !Array.isArray(result.onlineUids)
+    || !result.onlineUids.every((uid) => typeof uid === 'string' && uid.length > 0 && uid.length <= 128)
+  ) {
+    throw new Error('La liste des membres connectés reçue est invalide.')
+  }
+  return [...new Set(result.onlineUids)]
 }
 
 export async function fetchFirebaseCommunityPermissionContext(
@@ -612,10 +794,37 @@ export type NativeBotPackage = {
   fileCount: number
   entrypoint: string
   files: NativeBotPackageFile[]
+}
+
+export type UserOwnedBot = {
+  id: string
+  platform: 'discord' | 'novacord'
+  communityId: string
+  name: string
+  description: string
+  avatarUrl: string
+  prefix: string
+  applicationId: string
+  guildId: string
+  language: 'javascript' | 'python'
+  templateId: string
+  hostingProvider: 'manual' | 'pterodactyl' | 'docker' | 'vps' | 'novacord' | 'railway' | 'render' | 'fly' | 'local' | 'other'
+  providerConfig: Record<string, unknown>
+  codeSource: string
+  projectVersion: number
+  enabled: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export type UserOwnedBotSecret = {
+  key: string
+  updatedAt: string
   importedAt: string
 }
 
 export type NativeBotHostingStatus =
+  | 'unknown'
   | 'stopped'
   | 'starting'
   | 'running'
@@ -650,6 +859,7 @@ export type NativeBotHosting = {
   updatedAt: string
   botCount: number
   bot: NativeBot
+  consoleLines?: string[]
 }
 
 export type NativeBotHostLog = {
@@ -682,6 +892,165 @@ export type NativeBotDashboard = {
   commands: NativeBotCommand[]
   automations: NativeBotAutomation[]
   history: NativeBotHistory[]
+}
+
+export async function listFirebaseUserBots(): Promise<UserOwnedBot[]> {
+  const result = await requestCommunityAction('list-user-bots')
+  return Array.isArray(result.bots) ? result.bots as UserOwnedBot[] : []
+}
+
+export async function createFirebaseUserBot(input: {
+  platform?: 'discord' | 'novacord'
+  communityId?: string
+  hostingProvider?: UserOwnedBot['hostingProvider']
+  name: string
+  description: string
+  avatarUrl: string
+  prefix: string
+  applicationId: string
+  guildId: string
+  language: 'javascript' | 'python'
+  templateId: string
+}): Promise<{ bot: UserOwnedBot; projectFiles: Array<{ path: string; content: string; contentType: string }> }> {
+  const result = await requestCommunityAction('create-user-bot', input)
+  if (!isRecord(result.bot) || !Array.isArray(result.projectFiles)) {
+    throw new Error('Le bot personnel n’a pas été créé.')
+  }
+  return {
+    bot: result.bot as unknown as UserOwnedBot,
+    projectFiles: result.projectFiles as Array<{ path: string; content: string; contentType: string }>,
+  }
+}
+
+export async function getFirebaseUserBot(botId: string): Promise<{
+  bot: UserOwnedBot
+  files: Array<{ path: string; isDirectory: boolean; contentType: string; size: number; updatedAt: string }>
+}> {
+  const result = await requestCommunityAction('get-user-bot', { botId })
+  if (!isRecord(result.bot) || !Array.isArray(result.files)) throw new Error('Le bot personnel est introuvable.')
+  return {
+    bot: result.bot as unknown as UserOwnedBot,
+    files: result.files as Array<{ path: string; isDirectory: boolean; contentType: string; size: number; updatedAt: string }>,
+  }
+}
+
+export async function saveFirebaseUserBot(bot: UserOwnedBot): Promise<number> {
+  const result = await requestCommunityAction('save-user-bot', {
+    botId: bot.id,
+    name: bot.name,
+    description: bot.description,
+    avatarUrl: bot.avatarUrl,
+    prefix: bot.prefix,
+    applicationId: bot.applicationId,
+    guildId: bot.guildId,
+    language: bot.language,
+    templateId: bot.templateId,
+    hostingProvider: bot.hostingProvider,
+    providerConfig: bot.providerConfig,
+    codeSource: bot.codeSource,
+    enabled: bot.enabled,
+  })
+  if (result.saved !== true) throw new Error('Le bot personnel n’a pas été enregistré.')
+  return typeof result.projectVersion === 'number' ? result.projectVersion : bot.projectVersion
+}
+
+export async function deleteFirebaseUserBot(botId: string): Promise<void> {
+  const result = await requestCommunityAction('delete-user-bot', { botId })
+  if (result.deleted !== true) throw new Error('Le bot personnel n’a pas été supprimé.')
+}
+
+export async function diagnoseFirebaseUserBot(botId: string): Promise<{
+  ok: boolean
+  issues: Array<{ severity: 'error' | 'warning'; code: string; message: string; solution: string }>
+}> {
+  const result = await requestCommunityAction('diagnose-user-bot', { botId })
+  return {
+    ok: result.ok === true,
+    issues: Array.isArray(result.issues) ? result.issues as Array<{ severity: 'error' | 'warning'; code: string; message: string; solution: string }> : [],
+  }
+}
+
+export async function fetchFirebaseUserBotOAuthUrl(botId: string, targetGuildId?: string): Promise<string> {
+  const result = await requestCommunityAction('oauth-user-bot', {
+    botId,
+    ...(targetGuildId ? { targetGuildId } : {}),
+  })
+  if (typeof result.url !== 'string') throw new Error('Le lien Discord n’a pas pu être généré.')
+  return result.url
+}
+
+export async function verifyFirebaseUserBotToken(botId: string, token: string): Promise<{
+  applicationId: string
+  username: string
+  avatarUrl: string
+}> {
+  const result = await requestCommunityAction('verify-user-bot-token', { botId, token })
+  if (result.verified !== true || typeof result.applicationId !== 'string') {
+    throw new Error('Discord n’a pas confirmé le token du bot.')
+  }
+  return {
+    applicationId: result.applicationId,
+    username: typeof result.username === 'string' ? result.username : '',
+    avatarUrl: typeof result.avatarUrl === 'string' ? result.avatarUrl : '',
+  }
+}
+
+export async function listFirebaseUserBotSecrets(botId: string): Promise<UserOwnedBotSecret[]> {
+  const result = await requestCommunityAction('list-user-bot-secrets', { botId })
+  return Array.isArray(result.secrets) ? result.secrets as UserOwnedBotSecret[] : []
+}
+
+export async function setFirebaseUserBotSecret(botId: string, key: string, value: string): Promise<void> {
+  const result = await requestCommunityAction('set-user-bot-secret', { botId, key, value })
+  if (result.saved !== true) throw new Error('La variable secrète n’a pas été enregistrée.')
+}
+
+export async function deleteFirebaseUserBotSecret(botId: string, key: string): Promise<void> {
+  const result = await requestCommunityAction('delete-user-bot-secret', { botId, key })
+  if (result.deleted !== true) throw new Error('La variable secrète n’a pas été supprimée.')
+}
+
+export async function provisionFirebaseUserBotRuntimeToken(botId: string, rotate = false): Promise<string> {
+  const result = await requestCommunityAction('provision-user-bot-runtime-token', { botId, rotate })
+  if (typeof result.token !== 'string' || result.token.length < 32) {
+    throw new Error('NovaCord n’a pas confirmé le jeton d’accès. Réessaie.')
+  }
+  return result.token
+}
+
+export async function recordFirebaseUserBotDeployment(botId: string, provider: string, status: string, details: Record<string, unknown>): Promise<void> {
+  const result = await requestCommunityAction('record-user-bot-deployment', { botId, provider, status, details })
+  if (typeof result.deploymentId !== 'string') throw new Error('Le déploiement n’a pas été enregistré.')
+}
+
+export type UserOwnedBotHostingSnapshot = {
+  status: 'stopped' | 'starting' | 'running' | 'paused' | 'restarting' | 'stopping' | 'error' | 'unknown'
+  health: 'unknown' | 'healthy' | 'degraded' | 'unhealthy'
+  processId?: string
+  deploymentId?: string
+  uptimeSeconds?: number
+  cpuUsagePct?: number
+  memoryUsageMb?: number
+  diskUsageMb?: number
+  lastError?: string
+  consoleLines?: string[]
+}
+
+export async function hostFirebaseUserBotAction(
+  botId: string,
+  hostAction: 'start' | 'stop' | 'restart' | 'status',
+): Promise<UserOwnedBotHostingSnapshot> {
+  const result = await requestCommunityAction('host-user-bot', { botId, hostAction })
+  if (!isRecord(result.hosting) || typeof result.hosting.status !== 'string') {
+    throw new Error('L’hébergeur n’a pas confirmé le statut du bot.')
+  }
+  const statuses = new Set<UserOwnedBotHostingSnapshot['status']>([
+    'stopped', 'starting', 'running', 'paused', 'restarting', 'stopping', 'error', 'unknown',
+  ])
+  if (!statuses.has(result.hosting.status as UserOwnedBotHostingSnapshot['status'])) {
+    throw new Error('L’hébergeur a retourné un statut invalide.')
+  }
+  return result.hosting as UserOwnedBotHostingSnapshot
 }
 
 export async function fetchFirebaseNativeBot(communityId: string): Promise<NativeBotDashboard> {
@@ -1097,6 +1466,7 @@ export type ExternalConnectionProvider = 'spotify' | 'github' | 'youtube' | 'twi
 export type ExternalProfileConnection = {
   provider: ExternalConnectionProvider
   providerUserId: string
+  activityError?: string | null
   username: string | null
   displayName: string | null
   avatarUrl: string | null
@@ -1123,6 +1493,7 @@ export async function listFirebaseExternalConnections(): Promise<ExternalProfile
     && typeof connection.providerUserId === 'string'
   ).map((connection) => ({
     ...connection,
+    activityError: typeof connection.activityError === 'string' ? connection.activityError : null,
     activity: isRecord(connection.activity)
       && connection.activity.provider === 'spotify'
       && typeof connection.activity.title === 'string'
@@ -1521,15 +1892,16 @@ export async function downloadFirebaseMessageAttachment(id: string): Promise<Blo
   return response.blob()
 }
 
-export async function fetchFriendsDashboardPreferences(): Promise<Array<{ id: string; size: 'normal' | 'wide' }> | null> {
+export async function fetchFriendsDashboardPreferences(): Promise<FriendWidget[] | null> {
   const result = await requestFirebaseBackend('/api/backend/friends-dashboard/get', undefined)
   if (!isRecord(result)) throw new Error('La disposition des widgets est invalide.')
   if (result.widgets === null) return null
-  if (!Array.isArray(result.widgets)) throw new Error('La disposition des widgets est invalide.')
-  return result.widgets as Array<{ id: string; size: 'normal' | 'wide' }>
+  const widgets = parseFriendsDashboard(result.widgets)
+  if (!widgets) throw new Error('La disposition des widgets est invalide.')
+  return widgets
 }
 
-export async function saveFriendsDashboardPreferences(widgets: Array<{ id: string; size: 'normal' | 'wide' }>): Promise<void> {
+export async function saveFriendsDashboardPreferences(widgets: FriendWidget[]): Promise<void> {
   const result = await requestFirebaseBackend('/api/backend/friends-dashboard/save', { widgets })
   if (!isRecord(result) || result.saved !== true) throw new Error('La disposition des widgets n’a pas été enregistrée.')
 }

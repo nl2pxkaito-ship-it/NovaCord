@@ -1,0 +1,14 @@
+{
+  "name": "novacord-desktop-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "login": "node src/index.js login",
+    "start": "node src/index.js start",
+    "logout": "node src/index.js logout"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -3,7 +3,7 @@ import {
   onSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore'
-import { assignFirebaseBadge, getFirebaseFirestore, grantFirebaseNitro, revokeAllFirebaseNitro, revokeFirebaseNitro } from './firebaseAuth'
+import { assignFirebaseBadge, getFirebaseFirestore, grantFirebaseNitro, removeFirebaseBadge, revokeAllFirebaseNitro, revokeFirebaseNitro } from './firebaseAuth'
 
 export type BadgeId =
   | 'tenure'
@@ -81,6 +81,15 @@ export async function grantFirebaseBadge(targetPublicId: string, badgeId: BadgeI
   }
   if (!badgeIds.has(badgeId)) throw new Error('Ce badge n’existe pas.')
   await assignFirebaseBadge(publicId, badgeId)
+}
+
+export async function removeFirebaseBadgeAssignment(targetPublicId: string, badgeId: BadgeId): Promise<boolean> {
+  const publicId = targetPublicId.trim()
+  if (!/^\d{18}$/.test(publicId)) {
+    throw new Error('Saisis un identifiant public NovaCord à 18 chiffres.')
+  }
+  if (!badgeIds.has(badgeId)) throw new Error('Ce badge n’existe pas.')
+  return removeFirebaseBadge(publicId, badgeId)
 }
 
 export async function grantFirebaseNitroPlan(

@@ -5,9 +5,11 @@ const firestoreMocks = vi.hoisted(() => ({
   authUid: 'uid',
   collection: vi.fn((...parts: unknown[]) => ({ parts })),
   doc: vi.fn((...parts: unknown[]) => ({ parts })),
+  addDoc: vi.fn(),
+  getDoc: vi.fn(),
   getDocs: vi.fn(),
   limit: vi.fn(),
-  onSnapshot: vi.fn(),
+  onSnapshot: vi.fn((_query: unknown, _onNext: (snapshot: { docs: { id: string; data: () => Record<string, unknown> }[] }) => void, _onError?: (error: Error) => void) => () => {}),
   orderBy: vi.fn(),
   runTransaction: vi.fn(),
   serverTimestamp: vi.fn(() => 'server-timestamp'),
@@ -16,6 +18,7 @@ const firestoreMocks = vi.hoisted(() => ({
   transactionSet: vi.fn(),
   transactionDelete: vi.fn(),
   updateDoc: vi.fn(),
+  where: vi.fn(),
 }))
 
 vi.mock('firebase/firestore', () => ({
@@ -24,10 +27,10 @@ vi.mock('firebase/firestore', () => ({
       return Date.now()
     }
   },
-  addDoc: vi.fn(),
+  addDoc: firestoreMocks.addDoc,
   collection: firestoreMocks.collection,
   doc: firestoreMocks.doc,
-  getDoc: vi.fn(),
+  getDoc: firestoreMocks.getDoc,
   getDocs: firestoreMocks.getDocs,
   limit: firestoreMocks.limit,
   onSnapshot: firestoreMocks.onSnapshot,
@@ -36,7 +39,7 @@ vi.mock('firebase/firestore', () => ({
   runTransaction: firestoreMocks.runTransaction,
   serverTimestamp: firestoreMocks.serverTimestamp,
   updateDoc: firestoreMocks.updateDoc,
-  where: vi.fn(),
+  where: firestoreMocks.where,
   writeBatch: vi.fn(),
 }))
 
@@ -45,6 +48,67 @@ vi.mock('./firebaseAuth', () => ({
   getFirebaseFirestore: () => firestoreMocks.db,
   getFirebaseIdToken: vi.fn().mockResolvedValue('firebase-id-token'),
 }))
+
+describe('manual game activity', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('publishes the selected game or clears it from the public profile', async () => {
+    const { updateFirebaseGameActivity } = await import('./socialMessaging')
+    await updateFirebaseGameActivity('minecraft', 'Minecraft')
+    expect(firestoreMocks.updateDoc).toHaveBeenLastCalledWith(
+      { parts: [firestoreMocks.db, 'users', firestoreMocks.authUid] },
+      { gameId: 'minecraft', gameName: 'Minecraft' },
+    )
+    await updateFirebaseGameActivity('', '')
+    expect(firestoreMocks.updateDoc).toHaveBeenLastCalledWith(
+      { parts: [firestoreMocks.db, 'users', firestoreMocks.authUid] },
+      { gameId: '', gameName: '' },
+    )
+  })
+
+  it('propagates publication failures', async () => {
+    firestoreMocks.updateDoc.mockRejectedValueOnce(new Error('permission denied'))
+    const { updateFirebaseGameActivity } = await import('./socialMessaging')
+    await expect(updateFirebaseGameActivity('minecraft', 'Minecraft')).rejects.toThrow('permission denied')
+  })
+})
+
+describe('server member friend requests', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    firestoreMocks.getDoc.mockReset()
+    firestoreMocks.getDocs.mockReset()
+  })
+
+  it('sends a request using the member UID and the current public profile', async () => {
+    firestoreMocks.getDoc
+      .mockResolvedValueOnce({ exists: () => true, data: () => ({ nickname: 'Alice', username: 'alice' }) })
+      .mockResolvedValueOnce({ exists: () => false })
+    firestoreMocks.getDocs.mockResolvedValue({ docs: [] })
+    const { sendFirebaseFriendRequest } = await import('./socialMessaging')
+    await sendFirebaseFriendRequest({
+      id: 'alice', email: '', username: 'alice', nickname: 'Alice', createdAt: '',
+    }, { id: 'server-member' })
+    expect(firestoreMocks.addDoc).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      fromUid: 'alice', toUid: 'server-member', fromName: 'Alice', fromHandle: 'alice', status: 'pending',
+    }))
+  })
+
+  it('tracks only pending outgoing requests and removes declined requests from the list', async () => {
+    const { subscribeFirebaseFriendRequests } = await import('./socialMessaging')
+    const onRequests = vi.fn()
+    subscribeFirebaseFriendRequests('alice', onRequests, vi.fn(), 'outgoing')
+    expect(firestoreMocks.where).toHaveBeenCalledWith('fromUid', '==', 'alice')
+    const callback = firestoreMocks.onSnapshot.mock.calls[0][1]
+    const request = (status: string) => ({
+      id: 'request', data: () => ({ fromUid: 'alice', toUid: 'bob', fromName: 'Alice', fromHandle: 'alice', status }),
+    })
+    callback({ docs: [request('pending'), request('declined')] })
+    expect(onRequests).toHaveBeenCalledWith([expect.objectContaining({ toUid: 'bob', status: 'pending' })])
+    callback({ docs: [request('declined')] })
+    expect(onRequests).toHaveBeenLastCalledWith([])
+  })
+})
 
 describe('direct-message rate limit', () => {
   beforeEach(() => {
@@ -257,6 +321,7 @@ describe('profile avatar upload limits', () => {
     bannerScale: 1.2,
     bannerPositionX: 37,
     bannerPositionY: 58,
+    voiceDisplayMode: 'classic' as const,
     nameColor: '#202127',
     nameStyle,
     nameSize: 28,
@@ -310,12 +375,44 @@ describe('profile avatar upload limits', () => {
     expect(firestoreMocks.doc).toHaveBeenCalledWith(firestoreMocks.db, 'users', 'current-auth-uid')
   })
 
+  it('saves the chosen voice appearance and rejects invalid values', async () => {
+    const { updateFirebasePublicProfile } = await import('./socialMessaging')
+    await updateFirebasePublicProfile({ ...profileWithAvatar('avatar'), voiceDisplayMode: 'avatar' })
+    expect(firestoreMocks.updateDoc).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ voiceDisplayMode: 'avatar' }))
+    const invalid = { ...profileWithAvatar('avatar'), voiceDisplayMode: 'invalid' as const }
+    // @ts-expect-error Exercise validation of untrusted data.
+    await expect(updateFirebasePublicProfile(invalid)).rejects.toThrow('apparence')
+  })
+
   it('rejects avatars above the profile limit', async () => {
     const { updateFirebasePublicProfile } = await import('./socialMessaging')
 
     await expect(updateFirebasePublicProfile(profileWithAvatar('a'.repeat(500_001))))
       .rejects.toThrow('avatar est trop volumineux')
     expect(firestoreMocks.updateDoc).not.toHaveBeenCalled()
+  })
+
+  describe('voice appearance in public profiles', () => {
+    beforeEach(() => vi.clearAllMocks())
+
+    it('defaults older profiles to classic, synchronizes changes and rejects invalid values', async () => {
+      const { subscribeFirebasePublicProfile } = await import('./socialMessaging')
+      const onProfile = vi.fn()
+      const onError = vi.fn()
+      subscribeFirebasePublicProfile('uid', onProfile, onError)
+      const emit = firestoreMocks.onSnapshot.mock.calls[0][1]
+      const snapshot = (voiceDisplayMode?: string) => ({
+        docs: [],
+        exists: () => true,
+        data: () => ({ nickname: 'Alice', username: 'alice', publicId: '123', ...(voiceDisplayMode ? { voiceDisplayMode } : {}) }),
+      })
+      emit(snapshot())
+      expect(onProfile).toHaveBeenLastCalledWith(expect.objectContaining({ voiceDisplayMode: 'classic' }))
+      emit(snapshot('avatar'))
+      expect(onProfile).toHaveBeenLastCalledWith(expect.objectContaining({ voiceDisplayMode: 'avatar' }))
+      emit(snapshot('invalid'))
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('invalide') }))
+    })
   })
 
   it('rejects invalid crop values before writing the profile', async () => {

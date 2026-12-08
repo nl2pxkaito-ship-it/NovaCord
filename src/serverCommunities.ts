@@ -1,5 +1,6 @@
 import { COMMUNITY_SOUND_CATALOG } from '../shared/communityBoosts'
 import { isStoredCommunityPermission, type StoredCommunityPermission } from '../shared/communityPermissions'
+import type { CommunityBlueprint } from '../shared/communityBlueprint'
 
 export type CommunityPermission = StoredCommunityPermission
 
@@ -86,12 +87,59 @@ export type Community = {
   access?: CommunityAccessSettings
 }
 
+export function removeCommunityCategory(community: Community, categoryId: string): Community {
+  const category = community.categories?.find((item) => item.id === categoryId)
+  if (!category) throw new Error('Cette catégorie n’existe plus.')
+  const channels = community.channels.map((channel) => {
+    if (channel.categoryId !== categoryId) return channel
+    const inherited = channel.syncPermissions !== false ? category.overwrites ?? [] : []
+    const overwrites = [...inherited, ...(channel.overwrites ?? [])]
+    if (overwrites.length > 100) {
+      throw new Error(`Impossible de supprimer cette catégorie : trop de permissions à conserver pour « ${channel.name} ».`)
+    }
+    return {
+      ...channel,
+      categoryId: undefined,
+      ...(inherited.length ? { overwrites } : {}),
+    }
+  })
+  return { ...community, categories: community.categories?.filter((item) => item.id !== categoryId), channels }
+}
+
+export function createCommunityBlueprintStructure(blueprint: CommunityBlueprint): {
+  categories: CommunityChannelCategory[]
+  channels: CommunityChannel[]
+  roles: CommunityRole[]
+} {
+  const categories = blueprint.categories.map((category) => ({ id: crypto.randomUUID(), name: category.name.trim() }))
+  return {
+    categories,
+    channels: blueprint.channels.map((channel) => ({
+      id: crypto.randomUUID(),
+      name: channel.name.trim(),
+      type: channel.type,
+      ...(channel.category >= 0 ? { categoryId: categories[channel.category].id } : {}),
+    })),
+    roles: blueprint.roles.map((role) => ({
+      id: crypto.randomUUID(), name: role.name.trim(), color: '#aeb2bf', permissions: [],
+    })),
+  }
+}
+
 export type CommunityMember = {
   uid: string
   displayName: string
   username: string
   roleIds: string[]
   joinedAt: string
+}
+
+export function filterOnlineCommunityMembers(
+  members: readonly CommunityMember[],
+  onlineUids: readonly string[],
+): CommunityMember[] {
+  const online = new Set(onlineUids)
+  return members.filter((member) => online.has(member.uid))
 }
 
 export type CommunityMemberRoleGroup = {

@@ -1,6 +1,9 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "novacord-api",
+  "ai": {
+    "binding": "AI"
+  },
   "main": "worker/src/index.ts",
   "compatibility_date": "2026-12-02",
   "compatibility_flags": ["nodejs_compat"],
@@ -11,7 +14,7 @@
     "BOT_RUNNER_URL": "https://www.novacord.fr/api/bot-runner"
   },
   "triggers": {
-    "crons": ["0 * * * *"]
+    "crons": ["* * * * *", "0 * * * *"]
   },
   "d1_databases": [
     {
