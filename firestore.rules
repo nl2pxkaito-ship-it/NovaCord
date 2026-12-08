@@ -167,6 +167,23 @@ service cloud.firestore {
           || request.resource.data.hideFromSearch is bool);
       allow delete: if false;
 
+      match /legal/{consentId} {
+        allow get: if signedIn()
+          && request.auth.uid == uid
+          && consentId == 'terms';
+        allow list: if false;
+        allow create, update: if signedIn()
+          && request.auth.uid == uid
+          && consentId == 'terms'
+          && request.resource.data.keys().hasOnly(['version', 'acceptedAt'])
+          && request.resource.data.keys().hasAll(['version', 'acceptedAt'])
+          && request.resource.data.version is string
+          && request.resource.data.version.size() > 0
+          && request.resource.data.version.size() <= 32
+          && request.resource.data.acceptedAt == request.time;
+        allow delete: if false;
+      }
+
       match /friends/{friendUid} {
         allow get: if signedIn()
           && (request.auth.uid == uid || request.auth.uid == friendUid);

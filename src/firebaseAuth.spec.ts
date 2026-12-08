@@ -18,6 +18,8 @@ const firestoreMocks = vi.hoisted(() => ({
   getFirestore: vi.fn(),
   orderBy: vi.fn(),
   query: vi.fn(),
+  serverTimestamp: vi.fn(),
+  setDoc: vi.fn(),
 }))
 
 vi.mock('firebase/app', () => ({
@@ -50,6 +52,8 @@ vi.mock('firebase/firestore', () => ({
   getFirestore: firestoreMocks.getFirestore,
   orderBy: firestoreMocks.orderBy,
   query: firestoreMocks.query,
+  serverTimestamp: firestoreMocks.serverTimestamp,
+  setDoc: firestoreMocks.setDoc,
 }))
 
 vi.mock('firebase/functions', () => ({
@@ -66,7 +70,7 @@ function createLocalStorage() {
   }
 }
 
-describe('Firebase email verification', () => {
+describe('Firebase account flows', () => {
   beforeEach(() => {
     vi.resetModules()
     vi.stubEnv('VITE_FIREBASE_API_KEY', 'test-api-key')
@@ -92,6 +96,8 @@ describe('Firebase email verification', () => {
     firestoreMocks.getFirestore.mockReset().mockReturnValue({})
     firestoreMocks.orderBy.mockReset().mockReturnValue({})
     firestoreMocks.query.mockReset().mockReturnValue({})
+    firestoreMocks.serverTimestamp.mockReset().mockReturnValue('server-timestamp')
+    firestoreMocks.setDoc.mockReset().mockResolvedValue(undefined)
   })
 
   afterEach(() => {
@@ -166,6 +172,24 @@ describe('Firebase email verification', () => {
 
     await expect(signInFirebaseAccount('member@example.com', 'a-secure-password'))
       .rejects.toThrow('firestore.rules est déployé')
+  })
+
+  it('stores terms acceptance separately from the account profile', async () => {
+    const { acceptFirebaseTerms } = await import('./firebaseAuth')
+
+    await acceptFirebaseTerms('firebase-user-id', '2026-12-05')
+
+    expect(firestoreMocks.doc).toHaveBeenCalledWith(
+      expect.anything(),
+      'users',
+      'firebase-user-id',
+      'legal',
+      'terms',
+    )
+    expect(firestoreMocks.setDoc).toHaveBeenCalledWith(expect.anything(), {
+      version: '2026-12-05',
+      acceptedAt: 'server-timestamp',
+    })
   })
 
   it('explains how to diagnose an internal account-status function error', async () => {

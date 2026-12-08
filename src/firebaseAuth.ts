@@ -17,7 +17,7 @@ import {
   getFirestore,
   runTransaction,
   serverTimestamp,
-  updateDoc,
+  setDoc,
   type Firestore,
 } from 'firebase/firestore'
 import type { LocalAccount } from './localAuth'
@@ -2168,12 +2168,15 @@ export async function refreshFirebaseVerification(): Promise<LocalAccount | null
 }
 
 export async function acceptFirebaseTerms(uid: string, version: string): Promise<void> {
-  const acceptedAt = new Date().toISOString()
-  const db = getFirebaseFirestore()
-  await updateDoc(doc(db, 'users', uid), {
-    termsAcceptedVersion: version,
-    termsAcceptedAt: acceptedAt,
-  })
+  try {
+    const db = getFirebaseFirestore()
+    await setDoc(doc(db, 'users', uid, 'legal', 'terms'), {
+      version,
+      acceptedAt: serverTimestamp(),
+    })
+  } catch (error) {
+    throw firebaseError(error)
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {
