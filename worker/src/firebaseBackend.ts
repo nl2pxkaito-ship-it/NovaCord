@@ -3508,6 +3508,16 @@ const partnershipAssetColumns: Record<PartnershipAssetName, 'logo_key' | 'banner
 const partnershipImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const partnershipDurationMs = 24 * 60 * 60 * 1000
 
+function randomPartnershipIndex(length: number): number {
+  const range = 0x1_0000_0000
+  const limit = range - (range % length)
+  const value = new Uint32Array(1)
+  do {
+    crypto.getRandomValues(value)
+  } while (value[0] >= limit)
+  return value[0] % length
+}
+
 function isSafeHttpsUrl(value: string): boolean {
   try {
     const url = new URL(value)
@@ -3612,15 +3622,9 @@ async function getFeaturedPartnership(env: Env, origin: string): Promise<Respons
     }
 
     const previousId = state.current_partner_id ?? state.previous_partner_id
-    const currentIndex = eligible.results.findIndex((partnership) => partnership.id === state.current_partner_id)
-    let next: PartnershipRow
-    if (currentIndex >= 0 && eligible.results.length > 1) {
-      next = eligible.results[(currentIndex + 1) % eligible.results.length]
-    } else if (currentIndex >= 0) {
-      next = eligible.results[currentIndex]
-    } else {
-      next = eligible.results.find((partnership) => partnership.id !== previousId) ?? eligible.results[0]
-    }
+    const alternatives = eligible.results.filter((partnership) => partnership.id !== previousId)
+    const choices = alternatives.length ? alternatives : eligible.results
+    const next = choices[randomPartnershipIndex(choices.length)]
     const startedAt = new Date(now).toISOString()
     const expiresAt = new Date(now + partnershipDurationMs).toISOString()
     const rotation = await env.DB.prepare(

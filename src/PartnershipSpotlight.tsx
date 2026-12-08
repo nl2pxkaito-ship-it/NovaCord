@@ -355,7 +355,7 @@ export default function PartnershipSpotlight({ isAdmin }: { isAdmin: boolean }) 
             ) : (
               <>
                 <div className="partnership-admin-toolbar">
-                  <p>Les partenariats actifs alternent automatiquement toutes les 24 heures.</p>
+                  <p>Un partenariat actif est choisi au hasard pour tous les utilisateurs pendant 24 heures.</p>
                   <button type="button" className="partnership-primary-button" disabled={adminLoading || adminSaving} onClick={createDraft}><Plus size={14} /> Ajouter</button>
                 </div>
                 {adminLoading ? <p className="partnership-admin-loading"><LoaderCircle size={16} className="partnership-spinner" /> Chargement…</p> : (
@@ -367,7 +367,18 @@ export default function PartnershipSpotlight({ isAdmin }: { isAdmin: boolean }) 
                           {partnership.logoUrl ? <img src={partnership.logoUrl} alt="" /> : <span><Handshake size={17} /></span>}
                           <div className="partnership-admin-row-details"><strong>{partnership.name}</strong><small>{partnership.enabled ? 'Actif · rotation 24 h' : complete ? 'Désactivé' : 'Brouillon · images manquantes'}</small></div>
                           <button type="button" aria-label={`Modifier ${partnership.name}`} title="Modifier" disabled={adminSaving} onClick={() => editDraft(partnership)}><Pencil size={14} /></button>
-                          <button type="button" className={partnership.enabled ? 'is-enabled' : ''} aria-label={`${partnership.enabled ? 'Désactiver' : 'Activer'} ${partnership.name}`} title={partnership.enabled ? 'Désactiver' : 'Activer'} disabled={adminSaving || (!partnership.enabled && !complete)} onClick={() => void setPartnershipEnabled(partnership, !partnership.enabled)}><span /></button>
+                          <button
+                            type="button"
+                            className={`partnership-visibility-toggle ${partnership.enabled ? 'is-enabled' : ''}`}
+                            aria-label={`${partnership.enabled ? 'Masquer' : 'Afficher'} ${partnership.name}`}
+                            aria-pressed={partnership.enabled}
+                            title={!partnership.enabled && !complete ? 'Importe les trois images pour afficher ce partenariat' : partnership.enabled ? 'Masquer' : 'Afficher'}
+                            disabled={adminSaving || (!partnership.enabled && !complete)}
+                            onClick={() => void setPartnershipEnabled(partnership, !partnership.enabled)}
+                          >
+                            <span className="partnership-visibility-switch" aria-hidden="true"><span /></span>
+                            <span>{partnership.enabled ? 'Visible' : 'Masqué'}</span>
+                          </button>
                           <button type="button" className="partnership-delete-button" aria-label={`Supprimer ${partnership.name}`} title="Supprimer" disabled={adminSaving} onClick={() => void removePartnership(partnership)}><Trash2 size={14} /></button>
                         </article>
                       )

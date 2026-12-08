@@ -89,6 +89,7 @@ describe('partnership spotlight rotation', () => {
     const { db, call, seedEligible } = setup()
     seedEligible('partner-a', '2026-01-01T00:00:00.000Z')
     seedEligible('partner-b', '2026-01-02T00:00:00.000Z')
+    seedEligible('partner-c', '2026-01-03T00:00:00.000Z')
 
     const first = await (await call('/api/backend/partnerships', { action: 'featured' }))?.json() as {
       partnership: { id: string; startedAt: string; expiresAt: string }
