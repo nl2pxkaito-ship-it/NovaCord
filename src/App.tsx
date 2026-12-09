@@ -181,9 +181,14 @@ import {
   removeFirebaseFriend,
   reportFirebaseUser,
   searchFirebaseUsers,
+  addFirebaseGroupMembers,
+  createFirebaseGroupConversation,
   sendFirebaseDirectMessage,
+  sendFirebaseGroupMessage,
   sendFirebaseFriendRequest,
   subscribeFirebaseDirectMessages,
+  subscribeFirebaseGroupConversations,
+  subscribeFirebaseGroupMessages,
   editFirebaseDirectMessage,
   deleteFirebaseDirectMessage,
   createFirebaseDirectCall,
@@ -202,6 +207,7 @@ import {
   updateFirebasePublicProfileSearchVisibility,
   updateFirebaseUsername,
   type DirectMessage,
+  type GroupConversation,
   type FirebaseDirectCall,
   type FirebaseProfileAppearance,
   type FirebaseProfileFrame,
@@ -215,6 +221,7 @@ import {
   type NicknameStyle,
   type NicknameDecoration,
 } from './socialMessaging'
+import { createServerFolder, deleteServerFolder, moveCommunityToFolder, readServerFolders, type ServerFolder } from './serverFolders'
 import { fetchNitroSubscription, hasNitroFeature, openNitroCustomerPortal, startNitroCheckout, type NitroPlan } from './nitroBilling'
 import {
   createDirectMessageGifToken,
@@ -2779,6 +2786,16 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([])
   const [sentFriendRequests, setSentFriendRequests] = useState<FriendRequest[]>([])
   const [socialError, setSocialError] = useState('')
+  const [serverFolders, setServerFolders] = useState<ServerFolder[]>(() => readServerFolders(userStorageKey(authUser.id, 'server-folders')))
+  const [groupConversations, setGroupConversations] = useState<GroupConversation[]>([])
+  const [activeGroupId, setActiveGroupId] = useState('')
+  const [groupDialog, setGroupDialog] = useState<{ mode: 'create' } | { mode: 'add'; groupId: string } | null>(null)
+  const [groupNameDraft, setGroupNameDraft] = useState('')
+  const [groupMemberSelection, setGroupMemberSelection] = useState<string[]>([])
+  const [groupDialogError, setGroupDialogError] = useState('')
+  const [folderDialogOpen, setFolderDialogOpen] = useState(false)
+  const [folderNameDraft, setFolderNameDraft] = useState('')
+  const [folderDialogError, setFolderDialogError] = useState('')
   const [dmUnreadCounts, setDmUnreadCounts] = useState<Record<string, number>>({})
   const [dmNotificationPermission, setDmNotificationPermission] = useState<NotificationPermission>(
     typeof Notification === 'undefined' ? 'denied' : Notification.permission,
@@ -2810,6 +2827,12 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   const profileId = authUser.id
   const firebaseUid = authUser.authUid ?? authUser.id
   const publicProfileId = authUser.publicId ?? ''
+
+  useEffect(() => subscribeFirebaseGroupConversations(firebaseUid, setGroupConversations, (error) => {
+    console.error('Impossible de synchroniser les groupes privés.', error)
+    setSocialError(error.message)
+  }), [firebaseUid])
+
   useEffect(() => {
     let active = true
     try {
@@ -3256,7 +3279,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     const profileUids = [...new Set([
       ...friends.map((friend) => friend.id),
       ...friendRequests.map((request) => request.fromUid),
-      ...(activeDmFriend ? [activeDmFriend.id] : []),
+      ...(activeDmFriend && !activeGroupId ? [activeDmFriend.id] : []),
       ...(callPeer ? [callPeer.id] : []),
       ...(incomingCallerUid ? [incomingCallerUid] : []),
     ])]
@@ -3274,7 +3297,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       active = false
       unsubscribeProfiles.forEach((unsubscribe) => unsubscribe())
     }
-  }, [friends, friendRequests, activeDmFriend, callPeer, incomingCallerUid])
+  }, [friends, friendRequests, activeDmFriend, activeGroupId, callPeer, incomingCallerUid])
 
   useEffect(() => subscribeFirebasePublicProfile(firebaseUid, (publicProfile) => {
     setHideFromSearch(publicProfile.hideFromSearch)
@@ -3539,6 +3562,14 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   useEffect(() => {
     if (view !== 'dm' || !activeDmFriend) return
     setDmUnreadCounts((current) => ({ ...current, [activeDmFriend.id]: 0 }))
+    if (activeGroupId) {
+      return subscribeFirebaseGroupMessages(firebaseUid, activeGroupId, (messages) => {
+        setDirectMessages(messages)
+      }, (error) => {
+        console.error('Impossible de synchroniser les messages du groupe.', error)
+        setDmError(error.message)
+      })
+    }
     if (activeDmFriend.id !== NOVACORD_SYSTEM_UID && !friends.some((friend) => friend.id === activeDmFriend.id)) {
       setDirectMessages([])
       return
@@ -3557,7 +3588,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       console.error('Impossible de synchroniser les messages privés.', error)
       setDmError(error.message)
     })
-  }, [activeDmFriend, firebaseUid, friends, view])
+  }, [activeDmFriend, activeGroupId, firebaseUid, friends, view])
 
   useEffect(() => {
     if (!callPeer) return
@@ -4653,6 +4684,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
   }
 
   const openDirectMessage = (friend: Friend, showProfile = false) => {
+    setActiveGroupId('')
     setActiveDmFriend(friend)
     setDmUnreadCounts((current) => ({ ...current, [friend.id]: 0 }))
     setDirectMessages([])
@@ -4666,6 +4698,63 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     setFriendProfileOpenUid(showProfile ? friend.id : '')
     setView('dm')
     setMobileSidebarOpen(false)
+  }
+
+  const openGroupConversation = (group: GroupConversation) => {
+    setActiveGroupId(group.id)
+    setActiveDmFriend({ id: group.id, name: group.name, handle: `${group.memberUids.length} membres`, color: '#806cff' })
+    setDirectMessages([])
+    setDmDraft('')
+    setDmError('')
+    setCallPeer(null)
+    setDirectCall(null)
+    setFriendProfileOpenUid('')
+    setView('dm')
+    setMobileSidebarOpen(false)
+  }
+
+  const openGroupDialog = (mode: 'create' | 'add', groupId = '') => {
+    setGroupNameDraft('')
+    setGroupMemberSelection([])
+    setGroupDialogError('')
+    setGroupDialog(mode === 'create' ? { mode } : { mode, groupId })
+  }
+
+  const toggleGroupMember = (uid: string) => {
+    setGroupMemberSelection((current) => current.includes(uid)
+      ? current.filter((memberUid) => memberUid !== uid)
+      : current.length < (groupDialog?.mode === 'add'
+        ? Math.max(0, 20 - (groupConversations.find((group) => group.id === groupDialog.groupId)?.memberUids.length ?? 20))
+        : 19)
+        ? [...current, uid]
+        : current)
+  }
+
+  const submitGroupDialog = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!groupDialog) return
+    setGroupDialogError('')
+    try {
+      if (groupDialog.mode === 'create') {
+        const group = await createFirebaseGroupConversation(firebaseUid, groupNameDraft, groupMemberSelection)
+        setGroupConversations((current) => [...current.filter((item) => item.id !== group.id), group])
+        setGroupDialog(null)
+        openGroupConversation(group)
+      } else {
+        const group = groupConversations.find((item) => item.id === groupDialog.groupId)
+        if (!group) throw new Error('Ce groupe n’existe plus.')
+        await addFirebaseGroupMembers(firebaseUid, group.id, groupMemberSelection)
+        const updatedGroup = { ...group, memberUids: [...new Set([...group.memberUids, ...groupMemberSelection])] }
+        setGroupConversations((current) => current.map((item) => item.id === group.id ? updatedGroup : item))
+        setActiveDmFriend((current) => current?.id === group.id
+          ? { ...current, handle: `${updatedGroup.memberUids.length} membres` }
+          : current)
+        setGroupDialog(null)
+      }
+    } catch (error) {
+      console.error('Impossible de mettre à jour le groupe privé.', error)
+      setGroupDialogError(error instanceof Error ? error.message : 'Impossible de mettre à jour ce groupe.')
+    }
   }
 
   const startDirectCall = async (target: Friend) => {
@@ -4727,11 +4816,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     if (!activeDmFriend) return false
     const text = dmDraft.trim()
     if (!text && !file) return false
-    if (blockedUserIds.includes(activeDmFriend.id)) {
+    if (!activeGroupId && blockedUserIds.includes(activeDmFriend.id)) {
       setDmError('Tu as bloqué ce compte. Débloque-le depuis son profil pour envoyer un message.')
       return false
     }
-    if (!friends.some((friend) => friend.id === activeDmFriend.id)) {
+    if (!activeGroupId && !friends.some((friend) => friend.id === activeDmFriend.id)) {
       setDmError('Cette personne n’est plus dans tes amis. Envoie-lui une nouvelle demande pour reprendre la conversation.')
       return false
     }
@@ -4740,7 +4829,11 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
       const attachments = file
         ? [await uploadFirebaseMessageAttachment(file, { type: 'dm', peerUid: activeDmFriend.id })]
         : []
-      await sendFirebaseDirectMessage(firebaseUid, activeDmFriend.id, profile.name, text, attachments)
+      if (activeGroupId) {
+        await sendFirebaseGroupMessage(firebaseUid, activeGroupId, profile.name, text, attachments)
+      } else {
+        await sendFirebaseDirectMessage(firebaseUid, activeDmFriend.id, profile.name, text, attachments)
+      }
       setDmDraft('')
       return true
     } catch (error) {
@@ -5050,11 +5143,39 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     }
   }
 
+  const saveServerFolders = (nextFolders: ServerFolder[]) => {
+    try {
+      localStorage.setItem(userStorageKey(authUser.id, 'server-folders'), JSON.stringify(nextFolders))
+      setServerFolders(nextFolders)
+      setSocialError('')
+    } catch (error) {
+      console.error('Impossible d’enregistrer les dossiers de serveurs.', error)
+      setSocialError('Impossible d’enregistrer les dossiers de serveurs sur cet appareil.')
+    }
+  }
+
+  const createCommunityFolder = () => {
+    setFolderNameDraft('')
+    setFolderDialogError('')
+    setFolderDialogOpen(true)
+  }
+
+  const submitCommunityFolder = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setFolderDialogError('')
+    try {
+      saveServerFolders(createServerFolder(serverFolders, folderNameDraft))
+      setFolderDialogOpen(false)
+    } catch (error) {
+      setFolderDialogError(error instanceof Error ? error.message : 'Impossible de créer ce dossier.')
+    }
+  }
+
   return (
     <main
       className={`app text-zoom-${textZoom}${interfaceBackground ? ' interface-customized' : ''}${hasNitroFeature(nitroPlan, 'customCursor') ? ' perqui-custom-cursor' : ''}`}
       data-update-busy={view === 'voice' || view === 'settings' || view === 'serverSettings'
-        || Boolean(dialog || isStaffPanelOpen || aiOpen || joinedVoice || isStartingDirectCall
+        || Boolean(dialog || groupDialog || folderDialogOpen || isStaffPanelOpen || aiOpen || joinedVoice || isStartingDirectCall
           || incomingCalls.length || directCall?.status === 'ringing' || directCall?.status === 'accepted'
           || draft || dmDraft || selectedFile || isSendingServerMessage
           || profileHasUnsavedChanges || profileSaveState === 'saving')}
@@ -5067,6 +5188,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
     >
       <CommunityRail
         communities={communities}
+        serverFolders={serverFolders}
         activeCommunityId={view === 'friends' || view === 'dm' ? '' : activeCommunityId}
         homeActive={view === 'friends' || view === 'dm'}
         onHome={() => { setView('friends'); setMobileSidebarOpen(false) }}
@@ -5074,6 +5196,8 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         onCreateOrJoin={openCommunityDialog}
         onDiscover={openCommunityDirectory}
         onToggleSidebar={() => setMobileSidebarOpen((open) => !open)}
+        onCreateFolder={createCommunityFolder}
+        onDeleteFolder={(folderId) => saveServerFolders(deleteServerFolder(serverFolders, folderId))}
         onCommunityContextMenu={(communityId, event) => {
           event.preventDefault()
           setCommunityContextMenu({
@@ -5121,6 +5245,19 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
               selectCommunity(community)
               setCommunityContextMenu(null)
             }}>Ouvrir le serveur</button>
+            <div className="community-context-divider">Ranger dans un dossier</div>
+            {serverFolders.map((folder) => (
+              <button type="button" role="menuitem" key={folder.id} onClick={() => {
+                saveServerFolders(moveCommunityToFolder(serverFolders, community.id, folder.id))
+                setCommunityContextMenu(null)
+              }}>{folder.name}</button>
+            ))}
+            {serverFolders.some((folder) => folder.communityIds.includes(community.id)) && (
+              <button type="button" role="menuitem" onClick={() => {
+                saveServerFolders(moveCommunityToFolder(serverFolders, community.id, null))
+                setCommunityContextMenu(null)
+              }}>Retirer du dossier</button>
+            )}
             {!isOwner && (
               <button type="button" role="menuitem" className="danger" onClick={() => void leaveCommunity(community)}>
                 Quitter le serveur
@@ -5138,6 +5275,82 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
           </div>
         )
       })()}
+
+      {groupDialog && (
+        <div className="modal-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setGroupDialog(null)
+        }}>
+          <section className="create-dialog group-dialog" role="dialog" aria-modal="true" aria-labelledby="group-dialog-title">
+            <button type="button" className="dialog-close" aria-label="Fermer" onClick={() => setGroupDialog(null)}><X size={16} /></button>
+            <small>NOVACORD · MESSAGES PRIVÉS</small>
+            <h2 id="group-dialog-title">{groupDialog.mode === 'create' ? 'Créer un groupe' : 'Ajouter des membres'}</h2>
+            <p>{groupDialog.mode === 'create'
+              ? 'Choisis des amis à inviter. Le groupe peut réunir jusqu’à 20 personnes, toi compris.'
+              : 'Invite des amis à rejoindre ce groupe, dans la limite de 20 personnes.'}</p>
+            <form onSubmit={(event) => void submitGroupDialog(event)}>
+              {groupDialog.mode === 'create' && (
+                <label>Nom du groupe
+                  <input value={groupNameDraft} maxLength={64} required autoFocus onChange={(event) => setGroupNameDraft(event.target.value)} placeholder="Ex. Les amis" />
+                </label>
+              )}
+              {(() => {
+                const group = groupDialog.mode === 'add'
+                  ? groupConversations.find((item) => item.id === groupDialog.groupId)
+                  : undefined
+                const existingMembers = new Set(group?.memberUids ?? [])
+                const candidates = friends.filter((friend) => friend.id !== NOVACORD_SYSTEM_UID && !existingMembers.has(friend.id))
+                const selectedCount = group?.memberUids.length ?? 1
+                const selectionLimit = Math.max(0, 20 - selectedCount)
+                return (
+                  <>
+                    <p className="group-member-count">{selectedCount + groupMemberSelection.length}/20 membres sélectionnés</p>
+                    <div className="group-member-picker">
+                      {candidates.map((friend) => (
+                        <label key={friend.id} className="group-member-option">
+                          <input
+                            type="checkbox"
+                            checked={groupMemberSelection.includes(friend.id)}
+                            disabled={!groupMemberSelection.includes(friend.id) && groupMemberSelection.length >= selectionLimit}
+                            onChange={() => toggleGroupMember(friend.id)}
+                          />
+                          <span>{friend.name}</span><small>@{friend.handle}</small>
+                        </label>
+                      ))}
+                      {candidates.length === 0 && <p className="friend-sidebar-empty">Aucun ami disponible à ajouter.</p>}
+                    </div>
+                  </>
+                )
+              })()}
+              {groupDialogError && <p className="group-dialog-error" role="alert">{groupDialogError}</p>}
+              <button
+                type="submit"
+                className="dialog-submit"
+                disabled={!groupMemberSelection.length || (groupDialog.mode === 'create' && !groupNameDraft.trim())}
+              >{groupDialog.mode === 'create' ? 'Créer le groupe' : 'Ajouter au groupe'}</button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {folderDialogOpen && (
+        <div className="modal-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setFolderDialogOpen(false)
+        }}>
+          <section className="create-dialog" role="dialog" aria-modal="true" aria-labelledby="folder-dialog-title">
+            <button type="button" className="dialog-close" aria-label="Fermer" onClick={() => setFolderDialogOpen(false)}><X size={16} /></button>
+            <small>NOVACORD · ORGANISATION</small>
+            <h2 id="folder-dialog-title">Créer un dossier de serveurs</h2>
+            <p>Regroupe tes serveurs dans un dossier pour mieux les retrouver.</p>
+            <form onSubmit={submitCommunityFolder}>
+              <label>Nom du dossier
+                <input value={folderNameDraft} maxLength={32} required autoFocus onChange={(event) => setFolderNameDraft(event.target.value)} placeholder="Ex. Jeux" />
+              </label>
+              {folderDialogError && <p className="group-dialog-error" role="alert">{folderDialogError}</p>}
+              <button type="submit" className="dialog-submit">Créer le dossier</button>
+            </form>
+          </section>
+        </div>
+      )}
 
       <aside className={`channel-sidebar ${mobileSidebarOpen ? 'mobile-open' : ''}`}>
         {activeCommunity?.serverBanner && view !== 'friends' && view !== 'dm' && (
@@ -5271,6 +5484,21 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                   </div>
                 </>
               )}
+              <div className="friend-sidebar-heading">GROUPES
+                <button type="button" aria-label="Créer un groupe" title="Créer un groupe" onClick={() => openGroupDialog('create')}><Plus size={14} /></button>
+              </div>
+              {groupConversations.map((group) => (
+                <button
+                  type="button"
+                  className={`group-sidebar-row ${activeGroupId === group.id && view === 'dm' ? 'active' : ''}`}
+                  key={group.id}
+                  onClick={() => openGroupConversation(group)}
+                >
+                  <span className="group-sidebar-avatar"><Users size={15} /></span>
+                  <span><b>{group.name}</b><small>{group.memberUids.length} membres</small></span>
+                </button>
+              ))}
+              {groupConversations.length === 0 && <p className="friend-sidebar-empty">Aucun groupe pour le moment.</p>}
             </div>
           ) : activeCommunity ? (
             <>
@@ -5589,19 +5817,21 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
         ) : view === 'dm' && activeDmFriend ? (
           <DirectMessageView
             friend={activeDmFriend}
+            isGroup={Boolean(activeGroupId)}
+            groupMemberCount={groupConversations.find((group) => group.id === activeGroupId)?.memberUids.length ?? 0}
             communities={communities}
             canUseServerEmojis={nitroIsFree || hasNitroFeature(nitroPlan, 'serverEmojis')}
             profile={friendProfiles[activeDmFriend.id] ?? null}
             spotifyActivity={friendSpotifyActivities[activeDmFriend.id] ?? null}
             badges={[...dmFriendBadges]}
-            isBlocked={blockedUserIds.includes(activeDmFriend.id)}
-            hasFriendship={friends.some((friend) => friend.id === activeDmFriend.id)}
+            isBlocked={!activeGroupId && blockedUserIds.includes(activeDmFriend.id)}
+            hasFriendship={Boolean(activeGroupId) || friends.some((friend) => friend.id === activeDmFriend.id)}
             currentUserId={firebaseUid}
             currentAppearance={profileAppearance}
             messages={directMessages}
             draft={dmDraft}
             error={dmError}
-            isProfileOpen={friendProfileOpenUid === activeDmFriend.id}
+            isProfileOpen={!activeGroupId && friendProfileOpenUid === activeDmFriend.id}
             directCall={callPeer?.id === activeDmFriend.id ? directCall : null}
             hasOtherCall={Boolean(callPeer?.id !== activeDmFriend.id && (directCall?.status === 'ringing' || directCall?.status === 'accepted'))}
             directCallError={directCallError}
@@ -5618,6 +5848,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
             onCallStatus={(status) => {
               if (directCall) void updateDirectCall(directCall, status)
             }}
+            onAddGroupMembers={() => openGroupDialog('add', activeGroupId)}
           />
         ) : view === 'settings' ? (
           <SettingsView
@@ -6889,6 +7120,8 @@ function FriendsView({
 
 function DirectMessageView({
   friend,
+  isGroup,
+  groupMemberCount,
   communities,
   canUseServerEmojis,
   profile,
@@ -6916,8 +7149,11 @@ function DirectMessageView({
   onReport,
   onStartCall,
   onCallStatus,
+  onAddGroupMembers,
 }: {
   friend: Friend
+  isGroup: boolean
+  groupMemberCount: number
   communities: SharedCommunity[]
   canUseServerEmojis: boolean
   profile: FirebasePublicProfile | null
@@ -6945,6 +7181,7 @@ function DirectMessageView({
   onReport: (reason: UserReportReason, details: string) => Promise<void>
   onStartCall: () => void
   onCallStatus: (status: Extract<FirebaseDirectCall['status'], 'accepted' | 'declined' | 'cancelled' | 'ended'>) => void
+  onAddGroupMembers: () => void
 }) {
   const messageListRef = useRef<HTMLDivElement>(null)
   const cooldownTimer = useRef<number | null>(null)
@@ -7105,13 +7342,16 @@ function DirectMessageView({
         ) : null}
         <div className="channel-heading">
           <MessageCircle size={18} />
-          <button type="button" className="dm-profile-name-trigger" onClick={onOpenProfile}>{friendName}</button>
+          {isGroup
+            ? <strong className="dm-group-title">{friendName}</strong>
+            : <button type="button" className="dm-profile-name-trigger" onClick={onOpenProfile}>{friendName}</button>}
           {friend.id === NOVACORD_SYSTEM_UID && <img className="dm-system-bot-badge" src="/novacord-bot.png?v=20261204" alt="Bot officiel" />}
           <span className="heading-divider" />
-          <small>@{friendHandle}</small>
+          <small>{isGroup ? `${groupMemberCount} membres` : `@${friendHandle}`}</small>
         </div>
         <div className="top-actions">
-          {friend.id !== NOVACORD_SYSTEM_UID && <button
+          {isGroup && <button type="button" className="dm-call-button" aria-label="Ajouter des membres au groupe" title="Ajouter des membres" onClick={onAddGroupMembers}><UserPlus size={17} /></button>}
+          {!isGroup && friend.id !== NOVACORD_SYSTEM_UID && <button
             type="button"
             className="dm-call-button"
             title={activeCall ? 'Un appel est déjà en cours' : `Appeler ${friendName}`}
@@ -7153,7 +7393,18 @@ function DirectMessageView({
                 )}
               />
             ) : null}
-            <button
+            {isGroup ? <div className="dm-welcome-avatar">
+              <ProfileAvatar
+                image=""
+                overlay=""
+                frame="none"
+                effect="none"
+                effectColor="#8e7bff"
+                fallback="NC"
+                className="dm-avatar-content"
+                backgroundColor={friend.color}
+              />
+            </div> : <button
               type="button"
               className="dm-friend-avatar-trigger dm-welcome-avatar"
               onClick={onOpenProfile}
@@ -7172,10 +7423,10 @@ function DirectMessageView({
                 className="dm-avatar-content"
                 backgroundColor={friend.color}
               />
-            </button>
+            </button>}
             <h1 style={nicknameTextStyle(friendAppearance?.nameStyle ?? 'normal', friendAppearance?.nameColor, 16, 700, friendAppearance?.nameEffect, friendAppearance?.nameGradientEnd)}>{decorateNickname(friendName, friendAppearance?.nameDecoration)}</h1>
-            <small>@{friendHandle}</small>
-            <p>{friend.id === NOVACORD_SYSTEM_UID ? 'Les alertes de modération et informations officielles seront affichées ici.' : 'C’est le début de votre conversation privée.'}</p>
+            <small>{isGroup ? `${groupMemberCount} membres` : `@${friendHandle}`}</small>
+            <p>{isGroup ? 'C’est le début de votre conversation de groupe.' : friend.id === NOVACORD_SYSTEM_UID ? 'Les alertes de modération et informations officielles seront affichées ici.' : 'C’est le début de votre conversation privée.'}</p>
           </div>
           {messages.map((message, messageIndex) => {
             const isFriendMessage = message.senderUid === friend.id
@@ -7192,7 +7443,7 @@ function DirectMessageView({
             <article className={`message${isSystemMessage ? ' message-system' : ''}${isOwnMessage && !isSystemMessage ? ' message-sent' : ''}${hasMessageSeparator ? ' message-separated' : ''}`} key={message.id}>
               {isSystemMessage ? (
                 <img className="avatar message-avatar novacord-system-avatar" src="/novacord-bot.png?v=20261204" alt="NovaCord" />
-              ) : isFriendMessage ? (
+              ) : isFriendMessage && !isGroup ? (
                 <button
                   type="button"
                   className="dm-friend-avatar-trigger avatar message-avatar"
@@ -7215,17 +7466,17 @@ function DirectMessageView({
                 </button>
               ) : (
                 <ProfileAvatar
-                  image={currentAppearance.avatar}
-                  overlay={currentAppearance.avatarOverlay}
-                  frame={currentAppearance.avatarFrame}
-                  effect={currentAppearance.avatarEffect}
-                  effectColor={currentAppearance.effectColor}
-                  avatarScale={currentAppearance.avatarScale}
-                  avatarPositionX={currentAppearance.avatarPositionX}
-                  avatarPositionY={currentAppearance.avatarPositionY}
+                  image={isGroup ? '' : currentAppearance.avatar}
+                  overlay={isGroup ? '' : currentAppearance.avatarOverlay}
+                  frame={isGroup ? 'none' : currentAppearance.avatarFrame}
+                  effect={isGroup ? 'none' : currentAppearance.avatarEffect}
+                  effectColor={isGroup ? friend.color : currentAppearance.effectColor}
+                  avatarScale={isGroup ? 1 : currentAppearance.avatarScale}
+                  avatarPositionX={isGroup ? 50 : currentAppearance.avatarPositionX}
+                  avatarPositionY={isGroup ? 50 : currentAppearance.avatarPositionY}
                   fallback={message.author.slice(0, 2).toUpperCase()}
                   className="avatar message-avatar"
-                  backgroundColor="#7967c8"
+                  backgroundColor={isGroup ? friend.color : '#7967c8'}
                 />
               )}
               <div className="message-body">

@@ -1,4 +1,4 @@
-import type { NovaCordLanguage } from './languagePreferences'
+import { NOVACORD_LANGUAGES, type NovaCordLanguage } from './languagePreferences'
 
 export type UpdateAnnouncementCopy = {
   title: string
@@ -8,10 +8,10 @@ export type UpdateAnnouncementCopy = {
   saveError: string
 }
 
-export const updateAnnouncementCopy: Record<NovaCordLanguage, UpdateAnnouncementCopy> = {
+const baseUpdateAnnouncementCopy: Record<NovaCordLanguage, UpdateAnnouncementCopy> = {
   fr: {
     title: 'NovaCord a été mis à jour',
-    intro: 'Les serveurs se découvrent plus facilement et les partenariats NovaCord sont à la une.',
+    intro: 'Organise tes serveurs, crée des groupes de discussion et découvre les dernières nouveautés NovaCord.',
     features: [
       'Nouvelle barre latérale NovaCord : icônes de serveurs, sélection animée et infobulles.',
       'Accès direct à la découverte, à la création et à la jonction de serveurs.',
@@ -413,6 +413,143 @@ export const updateAnnouncementCopy: Record<NovaCordLanguage, UpdateAnnouncement
     saveError: 'לא ניתן לשמור שההודעה נקראה. כדאי לנסות שוב.',
   },
 }
+
+const groupAndFolderFeatures: Record<NovaCordLanguage, readonly [string, string]> = {
+  fr: [
+    'Crée des groupes de discussion privés et invite tes amis, jusqu’à 20 personnes par groupe.',
+    'Range tes serveurs dans des dossiers depuis la barre latérale.',
+  ],
+  en: [
+    'Create private group chats and invite friends, with up to 20 people per group.',
+    'Organize your servers into folders from the sidebar.',
+  ],
+  es: [
+    'Crea grupos privados e invita a tus amigos, con hasta 20 personas por grupo.',
+    'Organiza tus servidores en carpetas desde la barra lateral.',
+  ],
+  de: [
+    'Erstelle private Gruppenchats und lade Freunde ein – mit bis zu 20 Personen pro Gruppe.',
+    'Ordne deine Server in Ordnern in der Seitenleiste.',
+  ],
+  pt: [
+    'Cria grupos privados e convida os teus amigos, até 20 pessoas por grupo.',
+    'Organiza os teus servidores em pastas na barra lateral.',
+  ],
+  'pt-BR': [
+    'Crie grupos privados e convide seus amigos, com até 20 pessoas por grupo.',
+    'Organize seus servidores em pastas na barra lateral.',
+  ],
+  it: [
+    'Crea gruppi privati e invita i tuoi amici, fino a 20 persone per gruppo.',
+    'Organizza i server in cartelle dalla barra laterale.',
+  ],
+  nl: [
+    'Maak privégroepen en nodig vrienden uit, met maximaal 20 personen per groep.',
+    'Orden je servers in mappen vanuit de zijbalk.',
+  ],
+  ru: [
+    'Создавай приватные группы и приглашай друзей — до 20 участников в каждой.',
+    'Сортируй серверы по папкам на боковой панели.',
+  ],
+  uk: [
+    'Створюй приватні групи та запрошуй друзів — до 20 учасників у кожній.',
+    'Впорядковуй сервери за папками на бічній панелі.',
+  ],
+  pl: [
+    'Twórz prywatne grupy i zapraszaj znajomych — do 20 osób w każdej grupie.',
+    'Porządkuj serwery w folderach na pasku bocznym.',
+  ],
+  tr: [
+    'Özel grup sohbetleri oluştur ve arkadaşlarını davet et; her grupta en fazla 20 kişi.',
+    'Sunucularını kenar çubuğundaki klasörlerde düzenle.',
+  ],
+  ar: [
+    'أنشئ مجموعات خاصة وادعُ أصدقاءك، بحد أقصى 20 شخصًا في كل مجموعة.',
+    'نظّم خوادمك في مجلدات من الشريط الجانبي.',
+  ],
+  ja: [
+    'プライベートグループを作成して友達を招待できます。各グループは最大20人です。',
+    'サイドバーでサーバーをフォルダーに整理できます。',
+  ],
+  ko: [
+    '비공개 그룹을 만들고 친구를 초대하세요. 그룹당 최대 20명까지 참여할 수 있습니다.',
+    '사이드바에서 서버를 폴더별로 정리하세요.',
+  ],
+  'zh-CN': [
+    '创建私人群聊并邀请好友，每个群组最多 20 人。',
+    '在侧边栏中将服务器整理到文件夹。',
+  ],
+  'zh-TW': [
+    '建立私人群組並邀請好友，每個群組最多 20 人。',
+    '在側邊欄中將伺服器整理到資料夾。',
+  ],
+  hi: [
+    'निजी समूह चैट बनाएँ और दोस्तों को आमंत्रित करें; हर समूह में अधिकतम 20 लोग।',
+    'साइडबार से अपने सर्वर को फ़ोल्डरों में व्यवस्थित करें।',
+  ],
+  id: [
+    'Buat grup privat dan undang teman, hingga 20 orang per grup.',
+    'Atur server ke dalam folder dari bilah sisi.',
+  ],
+  th: [
+    'สร้างกลุ่มส่วนตัวและเชิญเพื่อนเข้าร่วมได้สูงสุด 20 คนต่อกลุ่ม',
+    'จัดระเบียบเซิร์ฟเวอร์เป็นโฟลเดอร์จากแถบด้านข้าง',
+  ],
+  vi: [
+    'Tạo nhóm riêng tư và mời bạn bè, tối đa 20 người mỗi nhóm.',
+    'Sắp xếp máy chủ vào thư mục từ thanh bên.',
+  ],
+  el: [
+    'Δημιούργησε ιδιωτικές ομάδες και κάλεσε φίλους, έως 20 άτομα ανά ομάδα.',
+    'Οργάνωσε τους διακομιστές σου σε φακέλους από την πλαϊνή γραμμή.',
+  ],
+  sv: [
+    'Skapa privata gruppchattar och bjud in vänner, upp till 20 personer per grupp.',
+    'Ordna dina servrar i mappar från sidofältet.',
+  ],
+  da: [
+    'Opret private gruppechats, og invitér venner — op til 20 personer pr. gruppe.',
+    'Organisér dine servere i mapper fra sidepanelet.',
+  ],
+  no: [
+    'Opprett private gruppechatter og inviter venner, med opptil 20 personer per gruppe.',
+    'Organiser serverne dine i mapper fra sidepanelet.',
+  ],
+  fi: [
+    'Luo yksityisiä ryhmäkeskusteluja ja kutsu ystäviä, enintään 20 henkilöä ryhmässä.',
+    'Järjestä palvelimet kansioihin sivupalkista.',
+  ],
+  cs: [
+    'Vytvářej soukromé skupinové chaty a pozvi přátele, až 20 osob ve skupině.',
+    'Uspořádej servery do složek na postranním panelu.',
+  ],
+  ro: [
+    'Creează grupuri private și invită prieteni, cu până la 20 de persoane în fiecare grup.',
+    'Organizează serverele în dosare din bara laterală.',
+  ],
+  hu: [
+    'Hozz létre privát csoportokat, és hívj meg barátokat — csoportonként legfeljebb 20 főt.',
+    'Rendezd mappákba a szervereidet az oldalsávon.',
+  ],
+  hr: [
+    'Stvori privatne grupne razgovore i pozovi prijatelje — do 20 osoba u grupi.',
+    'Organiziraj poslužitelje u mape na bočnoj traci.',
+  ],
+  he: [
+    'אפשר ליצור קבוצות פרטיות ולהזמין חברים, עד 20 אנשים בקבוצה.',
+    'אפשר לארגן את השרתים בתיקיות בסרגל הצד.',
+  ],
+}
+
+for (const { code } of NOVACORD_LANGUAGES) {
+  const copy = baseUpdateAnnouncementCopy[code]
+  baseUpdateAnnouncementCopy[code] = {
+    ...copy,
+    features: [...copy.features, ...groupAndFolderFeatures[code]],
+  }
+}
+
+export const updateAnnouncementCopy = baseUpdateAnnouncementCopy
 
 const updateAnnouncementStorageKey = (accountId: string) => `novacord:update-announcement:${accountId}`
 

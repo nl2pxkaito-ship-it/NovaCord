@@ -31,7 +31,7 @@ describe('update announcements', () => {
       const copy = updateAnnouncementCopy[code]
       expect(copy.title).not.toBe('')
       expect(copy.intro).not.toBe('')
-      expect(copy.features).toHaveLength(5)
+      expect(copy.features).toHaveLength(7)
       expect(copy.features.every(Boolean)).toBe(true)
       expect(copy.acknowledge).not.toBe('')
       expect(copy.saveError).not.toBe('')
@@ -47,5 +47,7 @@ describe('update announcements', () => {
     expect(frenchAnnouncement.features.join(' ')).toContain('Partenariats')
     expect(frenchAnnouncement.features.join(' ')).toContain('24 h')
     expect(frenchAnnouncement.features.join(' ')).toContain('staff')
+    expect(frenchAnnouncement.features.join(' ')).toContain('20 personnes')
+    expect(frenchAnnouncement.features.join(' ')).toContain('dossiers')
   })
 })

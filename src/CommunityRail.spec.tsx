@@ -33,4 +33,23 @@ describe('community navigation rail', () => {
     expect(markup).toContain('Découvrir les serveurs')
     expect(markup).toContain('Rejoindre ou créer un serveur')
   })
+
+  it('places servers into a collapsible folder', () => {
+    const markup = renderToStaticMarkup(createElement(CommunityRail, {
+      communities: [community],
+      serverFolders: [{ id: 'folder-a', name: 'Création', communityIds: [community.id] }],
+      activeCommunityId: '',
+      homeActive: true,
+      onHome: vi.fn(),
+      onSelectCommunity: vi.fn(),
+      onCreateOrJoin: vi.fn(),
+      onDiscover: vi.fn(),
+      onToggleSidebar: vi.fn(),
+      onCommunityContextMenu: vi.fn(),
+    }))
+
+    expect(markup).toContain('aria-label="Dossier Création"')
+    expect(markup).toContain('aria-label="Les créatifs"')
+    expect(markup).not.toContain('rail-folder-empty')
+  })
 })

@@ -21,6 +21,7 @@ import {
 import type { LocalAccount } from './localAuth'
 import { getFirebaseAuthUid, getFirebaseFirestore, getFirebaseIdToken, requestFirebaseBackend } from './firebaseAuth'
 import { isMessageAttachment, type MessageAttachment } from './serverCommunities'
+import { appendGroupMembers, createGroupMemberList } from './groupConversationRules'
 
 export type FriendContact = {
   id: string
@@ -59,6 +60,13 @@ export type DirectMessage = {
   author: string
   time: string
   attachments: MessageAttachment[]
+}
+
+export type GroupConversation = {
+  id: string
+  name: string
+  ownerUid: string
+  memberUids: string[]
 }
 
 export const NOVACORD_SYSTEM_UID = 'novacord-system'
@@ -214,6 +222,118 @@ function colorForUid(uid: string): string {
 
 export function directConversationId(firstUid: string, secondUid: string): string {
   return [firstUid, secondUid].sort().join('__')
+}
+
+function conversationDocumentId(uid: string, peerUid: string): string {
+  return peerUid.startsWith('group_') ? peerUid : directConversationId(uid, peerUid)
+}
+
+function mapDirectMessage(id: string, data: DocumentData): DirectMessage {
+  if (
+    typeof data.text !== 'string'
+    || typeof data.author !== 'string'
+    || data.text.length > 10000
+    || (data.attachments !== undefined
+      && (!Array.isArray(data.attachments) || data.attachments.length > 5 || !data.attachments.every(isMessageAttachment)))
+  ) {
+    throw new Error('Un message reçu dans Firestore est invalide.')
+  }
+  const sentAt = data.sentAt?.toDate?.()
+  return {
+    id,
+    senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
+    text: data.text,
+    author: data.author,
+    attachments: Array.isArray(data.attachments) ? data.attachments : [],
+    time: sentAt instanceof Date
+      ? sentAt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+      : '…',
+  }
+}
+
+function mapGroupConversation(id: string, data: DocumentData): GroupConversation {
+  if (
+    data.type !== 'group'
+    || typeof data.name !== 'string'
+    || data.name.trim().length < 1
+    || data.name.length > 64
+    || typeof data.ownerUid !== 'string'
+    || !Array.isArray(data.members)
+    || data.members.length < 2
+    || data.members.length > 20
+    || !data.members.every((member: unknown) => typeof member === 'string')
+    || new Set(data.members).size !== data.members.length
+  ) {
+    throw new Error('Un groupe reçu dans Firestore est invalide.')
+  }
+  return { id, name: data.name, ownerUid: data.ownerUid, memberUids: data.members }
+}
+
+export function subscribeFirebaseGroupConversations(
+  uid: string,
+  onGroups: (groups: GroupConversation[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  return onSnapshot(query(
+    collection(getFirebaseFirestore(), 'conversations'),
+    where('type', '==', 'group'),
+    where('members', 'array-contains', uid),
+  ), (snapshot) => {
+    try {
+      onGroups(snapshot.docs.map((group) => mapGroupConversation(group.id, group.data())))
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error('Impossible de lire les groupes privés.'))
+    }
+  }, onError)
+}
+
+export async function createFirebaseGroupConversation(
+  uid: string,
+  nameInput: string,
+  invitedUids: readonly string[],
+): Promise<GroupConversation> {
+  const name = nameInput.trim()
+  if (!name || name.length > 64) throw new Error('Le nom du groupe doit contenir de 1 à 64 caractères.')
+  const members = createGroupMemberList(uid, invitedUids)
+  const db = getFirebaseFirestore()
+  const groupRef = doc(collection(db, 'conversations'))
+  const group = { id: `group_${groupRef.id}`, name, ownerUid: uid, memberUids: members }
+  await runTransaction(db, async (transaction) => {
+    transaction.set(doc(db, 'conversations', group.id), {
+      type: 'group',
+      name,
+      ownerUid: uid,
+      members,
+      createdAt: serverTimestamp(),
+    })
+  })
+  return group
+}
+
+export async function addFirebaseGroupMembers(
+  uid: string,
+  groupId: string,
+  memberUids: readonly string[],
+): Promise<void> {
+  const db = getFirebaseFirestore()
+  const groupRef = doc(db, 'conversations', groupId)
+  await runTransaction(db, async (transaction) => {
+    const group = await transaction.get(groupRef)
+    if (!group.exists() || group.data().type !== 'group') {
+      throw new Error('Ce groupe n’est plus disponible.')
+    }
+    const members: unknown = group.data().members
+    if (!Array.isArray(members) || members.length > 20) {
+      throw new Error('La liste des membres du groupe est invalide.')
+    }
+    const currentMembers = members.filter((member): member is string => typeof member === 'string')
+    if (currentMembers.length !== members.length || !currentMembers.includes(uid)) {
+      throw new Error('La liste des membres du groupe est invalide.')
+    }
+    const nextMembers = appendGroupMembers(currentMembers, memberUids)
+    if (nextMembers.length === currentMembers.length) return
+    transaction.update(groupRef, { members: nextMembers })
+  })
 }
 
 function mapDirectCall(id: string, value: DocumentData): FirebaseDirectCall {
@@ -435,7 +555,7 @@ export async function editFirebaseDirectMessage(
   throw new Error('Le message ne peut pas être vide et doit contenir au maximum 10 000 caractères.')
   }
   const db = getFirebaseFirestore()
-  const conversationRef = doc(db, 'conversations', directConversationId(uid, friendUid))
+  const conversationRef = doc(db, 'conversations', conversationDocumentId(uid, friendUid))
   const messageRef = doc(conversationRef, 'messages', messageId)
   await runTransaction(db, async (transaction) => {
   const conversation = await transaction.get(conversationRef)
@@ -459,7 +579,7 @@ export async function deleteFirebaseDirectMessage(
   messageId: string,
 ): Promise<void> {
   const db = getFirebaseFirestore()
-  const conversationRef = doc(db, 'conversations', directConversationId(uid, friendUid))
+  const conversationRef = doc(db, 'conversations', conversationDocumentId(uid, friendUid))
   const messageRef = doc(conversationRef, 'messages', messageId)
   await runTransaction(db, async (transaction) => {
   const conversation = await transaction.get(conversationRef)
@@ -1260,29 +1380,7 @@ export function subscribeFirebaseDirectMessages(
       limit(100),
     ), (snapshot) => {
       try {
-        onMessages(snapshot.docs.map((message) => {
-          const data = message.data()
-          if (
-            typeof data.text !== 'string'
-            || typeof data.author !== 'string'
-            || (typeof data.text === 'string' && data.text.length > 10000)
-            || (data.attachments !== undefined
-              && (!Array.isArray(data.attachments) || data.attachments.length > 5 || !data.attachments.every(isMessageAttachment)))
-          ) {
-            throw new Error('Un message reçu dans Firestore est invalide.')
-          }
-          const sentAt = data.sentAt?.toDate?.()
-          return {
-            id: message.id,
-            senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
-            text: data.text,
-            author: data.author,
-            attachments: Array.isArray(data.attachments) ? data.attachments : [],
-            time: sentAt instanceof Date
-              ? sentAt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
-              : '…',
-          }
-        }).reverse())
+        onMessages(snapshot.docs.map((message) => mapDirectMessage(message.id, message.data())).reverse())
       } catch (error) {
         onError(error instanceof Error ? error : new Error('Impossible de lire les messages privés.'))
       }
@@ -1290,6 +1388,55 @@ export function subscribeFirebaseDirectMessages(
   }, onError)
   return () => {
     unsubscribeConversation()
+    unsubscribeMessages?.()
+  }
+}
+
+export function subscribeFirebaseGroupMessages(
+  uid: string,
+  groupId: string,
+  onMessages: (messages: DirectMessage[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  const groupRef = doc(getFirebaseFirestore(), 'conversations', groupId)
+  let unsubscribeMessages: Unsubscribe | undefined
+  let didSubscribeToMessages = false
+  const unsubscribeGroup = onSnapshot(groupRef, (group) => {
+    if (!group.exists() || group.data().type !== 'group') {
+      onMessages([])
+      unsubscribeMessages?.()
+      unsubscribeMessages = undefined
+      didSubscribeToMessages = false
+      return
+    }
+    const members: unknown = group.data().members
+    if (!Array.isArray(members) || !members.every((member) => typeof member === 'string')) {
+      onError(new Error('La liste des membres du groupe est invalide.'))
+      return
+    }
+    if (!members.includes(uid)) {
+      onMessages([])
+      unsubscribeMessages?.()
+      unsubscribeMessages = undefined
+      didSubscribeToMessages = false
+      return
+    }
+    if (didSubscribeToMessages) return
+    didSubscribeToMessages = true
+    unsubscribeMessages = onSnapshot(query(
+      collection(groupRef, 'messages'),
+      orderBy('sentAt', 'desc'),
+      limit(100),
+    ), (snapshot) => {
+      try {
+        onMessages(snapshot.docs.map((message) => mapDirectMessage(message.id, message.data())).reverse())
+      } catch (error) {
+        onError(error instanceof Error ? error : new Error('Impossible de lire les messages du groupe.'))
+      }
+    }, onError)
+  }, onError)
+  return () => {
+    unsubscribeGroup()
     unsubscribeMessages?.()
   }
 }
@@ -1323,6 +1470,45 @@ export async function sendFirebaseDirectMessage(
     }
 
     transaction.update(conversationRef, { lastMessageAt: serverTimestamp() })
+    transaction.set(messageRef, {
+      senderUid: uid,
+      author: author.slice(0, 32),
+      text,
+      ...(attachments.length ? { attachments } : {}),
+      sentAt: serverTimestamp(),
+    })
+  })
+}
+
+export async function sendFirebaseGroupMessage(
+  uid: string,
+  groupId: string,
+  author: string,
+  textInput: string,
+  attachments: MessageAttachment[] = [],
+): Promise<void> {
+  const text = textInput.trim()
+  if ((!text && attachments.length === 0) || text.length > 10000) {
+    throw new Error('Écris un message ou ajoute un fichier; le texte est limité à 10 000 caractères.')
+  }
+  if (attachments.length > 5 || !attachments.every(isMessageAttachment)) {
+    throw new Error('La liste des pièces jointes est invalide.')
+  }
+  const db = getFirebaseFirestore()
+  const groupRef = doc(db, 'conversations', groupId)
+  const messageRef = doc(collection(groupRef, 'messages'))
+  await runTransaction(db, async (transaction) => {
+    const group = await transaction.get(groupRef)
+    if (!group.exists() || group.data().type !== 'group') {
+      throw new Error('Ce groupe n’est plus disponible.')
+    }
+    const members: unknown = group.data().members
+    if (!Array.isArray(members) || !members.includes(uid)) throw new Error('Ce groupe n’est plus disponible.')
+    const lastMessageAt = group.data().lastMessageAt?.toDate?.()
+    if (lastMessageAt instanceof Date && Date.now() - lastMessageAt.getTime() < 1000) {
+      throw new Error('Attends une seconde avant d’envoyer un autre message.')
+    }
+    transaction.update(groupRef, { lastMessageAt: serverTimestamp() })
     transaction.set(messageRef, {
       senderUid: uid,
       author: author.slice(0, 32),

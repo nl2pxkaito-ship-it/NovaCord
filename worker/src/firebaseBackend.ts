@@ -1627,6 +1627,26 @@ async function requireCurrentFriendship(env: Env, firstUid: string, secondUid: s
   }
 }
 
+async function requireDirectConversationAccess(env: Env, uid: string, peerUid: string): Promise<void> {
+  if (!peerUid.startsWith('group_')) {
+    await requireCurrentFriendship(env, uid, peerUid)
+    return
+  }
+  if (!/^group_[A-Za-z0-9_-]{20,64}$/.test(peerUid)) {
+    throw new HttpError(400, 'Identifiant de groupe invalide.')
+  }
+  const accessToken = await getAdminAccessToken(env)
+  const group = await getFirestoreDocument(env, accessToken, `conversations/${peerUid}`)
+  const fields = group?.fields && isRecord(group.fields) ? firestoreFields(group.fields) : {}
+  if (
+    fields.type !== 'group'
+    || !Array.isArray(fields.members)
+    || !fields.members.includes(uid)
+  ) {
+    throw new HttpError(403, 'Tu n’as pas accès à cette conversation de groupe.')
+  }
+}
+
 async function getUploadedAttachment(
   env: Env,
   id: string,
@@ -2877,7 +2897,7 @@ async function uploadAttachment(request: Request, env: Env): Promise<Response> {
   if (scope === 'dm') {
     const peerUid = form.get('peerUid')
     if (typeof peerUid !== 'string') throw new HttpError(400, 'La conversation privée est invalide.')
-    await requireCurrentFriendship(env, user.uid, peerUid)
+    await requireDirectConversationAccess(env, user.uid, peerUid)
     scopeType = 'dm'
     recipientUid = peerUid
   } else if (scope === 'server') {
@@ -2932,13 +2952,16 @@ async function downloadAttachment(request: Request, env: Env): Promise<Response>
   if (!/^[\da-f-]{36}$/i.test(id)) throw new HttpError(400, 'Identifiant de pièce jointe invalide.')
   const attachment = await getUploadedAttachment(env, id)
   if (attachment.scope_type === 'dm') {
-    const peerUid = user.uid === attachment.sender_uid
+    const isGroupAttachment = attachment.recipient_uid?.startsWith('group_') ?? false
+    const peerUid = isGroupAttachment
       ? attachment.recipient_uid
-      : user.uid === attachment.recipient_uid
-        ? attachment.sender_uid
-        : null
+      : user.uid === attachment.sender_uid
+        ? attachment.recipient_uid
+        : user.uid === attachment.recipient_uid
+          ? attachment.sender_uid
+          : null
     if (!peerUid) throw new HttpError(403, 'Tu n’as pas accès à cette pièce jointe.')
-    await requireCurrentFriendship(env, user.uid, peerUid)
+    await requireDirectConversationAccess(env, user.uid, peerUid)
   } else {
     if (!attachment.community_id || !attachment.channel_id) {
       throw new HttpError(500, 'La destination de cette pièce jointe est invalide.')
