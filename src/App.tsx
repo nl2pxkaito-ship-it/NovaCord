@@ -5337,7 +5337,7 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                             className="group-member-avatar"
                             backgroundColor="#6259a9"
                           />
-                          <span>{friendProfiles[friend.id]?.name ?? friend.name}</span>
+                          <span className="group-member-name">{friendProfiles[friend.id]?.name ?? friend.name}</span>
                           <small>@{friendProfiles[friend.id]?.handle ?? friend.handle}</small>
                         </label>
                       ))}
