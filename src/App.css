@@ -898,9 +898,12 @@ button { border: 0; color: inherit; background: none; }
 .group-dialog form > label input { height:40px;padding:0 11px;border:1px solid var(--line);border-radius:7px;outline:0;background:#111218;color:var(--text);font-size:12px; }
 .group-member-count { margin:2px 0 0;color:#aeb2bc;font-size:9px; }
 .group-member-picker { max-height:250px;overflow:auto;display:grid;gap:4px; }
-.group-member-option { min-height:36px;padding:0 9px;border-radius:6px;display:flex!important;align-items:center;gap:8px;background:rgba(255,255,255,.035); }
+.group-member-option { min-height:48px;padding:0 9px;border-radius:6px;display:flex!important;align-items:center;gap:8px;background:rgba(255,255,255,.035);position:relative;overflow:hidden;isolation:isolate; }
+.group-member-banner { position:absolute;z-index:-1;inset:0;background-position:center;background-size:cover; }
+.group-member-banner::after { position:absolute;inset:0;content:"";background:linear-gradient(90deg,rgba(17,18,24,.82),rgba(17,18,24,.48)); }
 .group-dialog .group-member-option input { width:14px;height:14px;padding:0;border:0;border-radius:3px;accent-color:#806cff; }
-.group-member-option span { min-width:0;flex:1;overflow:hidden;color:#e5e7ee;font-size:10px;text-overflow:ellipsis;white-space:nowrap; }
+.group-member-option > span:not(.group-member-banner) { min-width:0;flex:1;overflow:hidden;color:#e5e7ee;font-size:10px;text-overflow:ellipsis;white-space:nowrap; }
+.group-member-avatar { width:30px;height:30px;flex:0 0 30px;border:2px solid rgba(255,255,255,.72);border-radius:50%;font-size:8px; }
 .group-member-option small { color:#9296a5;font-size:8px; }
 .group-dialog-error { margin:0;color:#ff9da4;font-size:10px; }
 .group-dialog .dialog-submit { margin:0; }

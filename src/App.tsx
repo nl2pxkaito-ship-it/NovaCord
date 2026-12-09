@@ -5307,13 +5307,38 @@ function AppWorkspace({ authUser, onLogout }: { authUser: LocalAccount; onLogout
                     <div className="group-member-picker">
                       {candidates.map((friend) => (
                         <label key={friend.id} className="group-member-option">
+                          <span
+                            className="group-member-banner"
+                            style={profileBannerStyle(
+                              friendProfiles[friend.id]?.banner ?? '',
+                              friendProfiles[friend.id]?.bannerColor ?? '#34314e',
+                              friendProfiles[friend.id]?.bannerScale ?? 1,
+                              friendProfiles[friend.id]?.bannerPositionX ?? 50,
+                              friendProfiles[friend.id]?.bannerPositionY ?? 50,
+                            )}
+                            aria-hidden="true"
+                          />
                           <input
                             type="checkbox"
                             checked={groupMemberSelection.includes(friend.id)}
                             disabled={!groupMemberSelection.includes(friend.id) && groupMemberSelection.length >= selectionLimit}
                             onChange={() => toggleGroupMember(friend.id)}
                           />
-                          <span>{friend.name}</span><small>@{friend.handle}</small>
+                          <ProfileAvatar
+                            image={friendProfiles[friend.id]?.avatar ?? ''}
+                            overlay={friendProfiles[friend.id]?.avatarOverlay ?? ''}
+                            frame={friendProfiles[friend.id]?.avatarFrame ?? 'none'}
+                            effect={friendProfiles[friend.id]?.avatarEffect ?? 'none'}
+                            effectColor={friendProfiles[friend.id]?.effectColor ?? '#8e7bff'}
+                            avatarScale={friendProfiles[friend.id]?.avatarScale ?? 1}
+                            avatarPositionX={friendProfiles[friend.id]?.avatarPositionX ?? 50}
+                            avatarPositionY={friendProfiles[friend.id]?.avatarPositionY ?? 50}
+                            fallback={(friendProfiles[friend.id]?.name ?? friend.name).slice(0, 2).toUpperCase()}
+                            className="group-member-avatar"
+                            backgroundColor="#6259a9"
+                          />
+                          <span>{friendProfiles[friend.id]?.name ?? friend.name}</span>
+                          <small>@{friendProfiles[friend.id]?.handle ?? friend.handle}</small>
                         </label>
                       ))}
                       {candidates.length === 0 && <p className="friend-sidebar-empty">Aucun ami disponible à ajouter.</p>}
