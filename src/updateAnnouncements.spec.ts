@@ -49,5 +49,6 @@ describe('update announcements', () => {
     expect(frenchAnnouncement.features.join(' ')).toContain('staff')
     expect(frenchAnnouncement.features.join(' ')).toContain('20 personnes')
     expect(frenchAnnouncement.features.join(' ')).toContain('dossiers')
+    expect(frenchAnnouncement.intro).toContain('synchronisation des groupes privés est résolu')
   })
 })

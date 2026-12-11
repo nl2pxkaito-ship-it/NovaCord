@@ -39,6 +39,26 @@ Depuis la liste des membres d’un serveur, ouvre un profil puis clique sur **Aj
 
 Dans **Paramètres → Activité de jeu**, choisis manuellement le jeu affiché sur ton profil et dans les widgets de tes amis, ou clique sur **Ne plus afficher de jeu**. Ce choix public est synchronisé avec ton compte et reste affiché jusqu’à modification : NovaCord ne détecte pas automatiquement le lancement ou l’arrêt des jeux. Les autres réglages de confidentialité locaux ne masquent pas encore cette activité.
 
+## Serveur Rust du runner de bots
+
+Le runner des bots NovaCord est également disponible dans une implémentation Rust sous `rust-server/`. Il conserve le contrat HTTP existant :
+
+- `GET /health`
+- `POST /api/bot-runner`
+
+Après avoir installé Rust, lance le serveur :
+
+```powershell
+$env:BOT_RUNNER_SECRET="<secret>"
+npm run server:rust
+```
+
+Le frontend React reste intact. Pour construire une version de production du serveur Rust :
+
+```powershell
+npm run server:rust:build
+```
+
 Les profils publiés dans Firestore ne contiennent pas l’adresse e-mail. Les règles Firestore autorisent seulement les participants à lire leurs demandes, leurs contacts, leurs appels et leurs messages; elles doivent être déployées pour que la fonctionnalité soit accessible. Les pièces jointes restent privées : leur téléchargement est autorisé par le Worker après vérification de l’amitié et de l’absence de blocage. Le bucket R2 `novacord` doit exister et rester privé; il est relié au Worker par le binding `ATTACHMENTS` de `wrangler.jsonc`. Les anciens contacts fictifs stockés uniquement dans le navigateur ne sont pas migrés. Les paramètres de confidentialité et notifications restent locaux; les filtres ne s’appliquent pas encore aux messages en ligne.
 
 L’application affiche une erreur si Firestore n’est pas créé, si les règles ne sont pas déployées ou si l’accès au service est refusé.

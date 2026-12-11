@@ -26,3 +26,5 @@ functions/.env.*
 
 .vercel
 *.tsbuildinfo
+
+.env*

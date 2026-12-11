@@ -333,7 +333,7 @@ service cloud.firestore {
         && hasFriendship(
           request.resource.data.members[0],
           request.resource.data.members[1]
-        ));
+        )));
       allow update: if signedIn() && (
         (('type' in resource.data && resource.data.type == 'group')
           && request.auth.uid in resource.data.members

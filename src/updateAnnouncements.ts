@@ -11,7 +11,7 @@ export type UpdateAnnouncementCopy = {
 const baseUpdateAnnouncementCopy: Record<NovaCordLanguage, UpdateAnnouncementCopy> = {
   fr: {
     title: 'NovaCord a été mis à jour',
-    intro: 'Organise tes serveurs, crée des groupes de discussion et découvre les dernières nouveautés NovaCord.',
+    intro: 'Organise tes serveurs, crée des groupes de discussion et découvre les dernières nouveautés NovaCord. Le bug de synchronisation des groupes privés est résolu.',
     features: [
       'Nouvelle barre latérale NovaCord : icônes de serveurs, sélection animée et infobulles.',
       'Accès direct à la découverte, à la création et à la jonction de serveurs.',
@@ -24,7 +24,7 @@ const baseUpdateAnnouncementCopy: Record<NovaCordLanguage, UpdateAnnouncementCop
   },
   en: {
     title: 'NovaCord has been updated',
-    intro: 'Here’s what’s new since your last visit.',
+    intro: 'Here’s what’s new since your last visit. The private group sync issue has been fixed.',
     features: [
       'Choose a language before signing in, with 31 languages available.',
       'Settings navigation and account sections have been redesigned.',

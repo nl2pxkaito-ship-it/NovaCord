@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "server:rust": "rustup run stable-x86_64-pc-windows-gnu cargo run --manifest-path rust-server/Cargo.toml",
+    "server:rust:build": "rustup run stable-x86_64-pc-windows-gnu cargo build --manifest-path rust-server/Cargo.toml --release",
+    "server:rust:test": "rustup run stable-x86_64-pc-windows-gnu cargo test --manifest-path rust-server/Cargo.toml",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test": "vitest run",
